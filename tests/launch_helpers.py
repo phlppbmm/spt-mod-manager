@@ -6,6 +6,7 @@ the poll-until helper and the fake clock the watcher tests drive, so
 own copy.
 """
 
+import shutil
 import time
 from collections.abc import Callable
 
@@ -42,6 +43,17 @@ def login_ok(router: respx.MockRouter) -> respx.Route:
     {"Response": true}, simulating a profile that the server accepts.
     """
     return router.put(LOGIN_PATH).respond(200, json={"Response": True})
+
+
+def sleep_program() -> str:
+    """Return a sleep program that also runs as a copy under another name.
+
+    Ubuntu 26.04 combines its core utilities in one program, which refuses to
+    run under a name it does not know; GNU sleep is called ``gnusleep`` there.
+    """
+    found = shutil.which("gnusleep") or shutil.which("sleep")
+    assert found is not None
+    return found
 
 
 def wait_until(predicate: Callable[[], bool], timeout: float = 4.0) -> None:

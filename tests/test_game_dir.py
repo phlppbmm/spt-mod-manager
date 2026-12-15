@@ -18,6 +18,7 @@ import psutil
 import pytest
 
 from fixture_types import SpawnProcess
+from launch_helpers import sleep_program
 from sptmod.core.errors import GameRunningError, NotAGameDirError
 from sptmod.core.game_dir import (
     PROCESS_SCAN_ENV,
@@ -255,10 +256,8 @@ def test_running_game_processes_reports_a_real_process_named_like_the_server(
 ) -> None:
     """A process whose executable is named like the SPT server is detected
     through the real process table and blocks operations."""
-    sleep = shutil.which("sleep")
-    assert sleep is not None
     fake_server = tmp_path / "SPT.Server.Linux"
-    shutil.copy(sleep, fake_server)
+    shutil.copy(sleep_program(), fake_server)
     spawn_process([str(fake_server), "30"])
 
     assert "SPT.Server.Linux" in running_game_processes()
@@ -575,10 +574,8 @@ def test_spt_process_sightings_reports_a_real_process_named_like_the_server(
     this machine end to end and report that process with its number, its name
     and the program it was started from.
     """
-    sleep = shutil.which("sleep")
-    assert sleep is not None
     fake_server = tmp_path / SERVER_LINUX_NAME
-    shutil.copy(sleep, fake_server)
+    shutil.copy(sleep_program(), fake_server)
     process = spawn_process([str(fake_server), "30"])
 
     assert (

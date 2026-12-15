@@ -57,6 +57,7 @@ class LaunchScenario:
 
         self.stubs.wait_until(noticed, "sptmod has noticed the running game")
         self.stubs.end(self.stubs.wait_for("game"))
+        self.stubs.wait_until(lambda: not self.stubs.running("umu"), "umu has ended after its game")
         self.stubs.wait_for_helpers()
 
     def status(self) -> dict[str, Json]:

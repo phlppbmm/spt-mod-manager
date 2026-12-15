@@ -18,6 +18,7 @@ import psutil
 import pytest
 
 from fixture_types import JsonDict, SpawnProcess, SpawnSleeper
+from launch_helpers import sleep_program
 from sptmod.core.game_dir import CLIENT_EXE_NAME, detect_layout
 from sptmod.core.launch import LAUNCH_STATE_FILE_NAME
 from sptmod.core.models import Json
@@ -321,10 +322,8 @@ def client_executable(tmp_path_factory: pytest.TempPathFactory) -> Path:
     monkeypatching it and without ever touching the real game. The path is a
     fixture of its own so a test can also have another process start it.
     """
-    sleep_bin = shutil.which("sleep")
-    assert sleep_bin is not None
     executable = tmp_path_factory.mktemp("game") / CLIENT_EXE_NAME
-    shutil.copy(sleep_bin, executable)
+    shutil.copy(sleep_program(), executable)
     return executable
 
 

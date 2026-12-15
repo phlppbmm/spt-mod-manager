@@ -37,6 +37,7 @@ from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, read_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     GAME_FILES_SNAPSHOT,
+    PROGRAM_FILES_SNAPSHOT,
     current_mods,
     mod_prefix_of,
     owning_mod_dir,
@@ -284,13 +285,34 @@ def secure_updated_files(repo: Repo, report: StatusReport) -> None:
     """Commit the game files an SPT update rewrote and the settings mods changed.
 
     Game files come first and the SPT version is read again and stored right
-    after them, because an update usually raises it.
+    after them, because an update usually raises it. Program files a repository
+    from an older version never tracked are recorded on their own, because
+    recording them is no update.
     """
     if report.game_files_changed:
-        repo.commit(GAME_FILES_SNAPSHOT, paths=report.game_files_changed)
+        first_recorded = _first_recorded(repo, report.game_files_changed)
+        updated = [file for file in report.game_files_changed if file not in first_recorded]
+        if first_recorded:
+            repo.commit(PROGRAM_FILES_SNAPSHOT, paths=first_recorded)
+        if updated:
+            repo.commit(GAME_FILES_SNAPSHOT, paths=updated)
         _store_detected_version(repo)
     if report.modified_mod_settings:
         repo.commit(_MOD_SETTINGS_MESSAGE, paths=report.modified_mod_settings)
+
+
+def _first_recorded(repo: Repo, changed: list[Path]) -> list[Path]:
+    """Return the files of ``changed`` only a newer whitelist made visible.
+
+    That is the case exactly when the server executable is there and was never
+    recorded; the rewritten whitelist itself goes with them.
+    """
+    head = repo.head()
+    recorded = repo.tree(head) if head else {}
+    programs = detect_layout(repo.path).server_programs
+    if any(program in recorded for program in programs) or not any(program in changed for program in programs):
+        return []
+    return [file for file in changed if file not in recorded or file == Path(".gitignore")]
 
 
 def check_installable(repo: Repo) -> None:
@@ -316,8 +338,8 @@ def ensure_installable(repo: Repo) -> None:
     mod rewrote inside its own directory are secured the same way, and so are
     game files an SPT update rewrote or deleted; after the latter the SPT
     version is read again and stored, because an update usually raises it. The
-    whitelist is refreshed first, so a repository from an older version brings
-    the program files it never tracked into that same commit. Files of a
+    whitelist is refreshed first, so a repository from an older version records
+    the program files it never tracked, in a commit of their own. Files of a
     disabled or removed mod an older version left behind are deleted.
     Only untracked files the manager cannot account for (manually copied mods)
     and changed mod files no active mod owns stop the operation, in plain

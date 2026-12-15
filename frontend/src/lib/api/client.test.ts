@@ -41,6 +41,7 @@ import {
 	planModInstall,
 	planModSet,
 	planProfileCleanup,
+	planSptUndo,
 	removeLocalSource,
 	removeMod,
 	renameModSet,
@@ -481,6 +482,12 @@ const wrapperCases: Array<{
 			allow_incompatible_mods: true,
 			operation_id: 'op-5'
 		}
+	},
+	{
+		id: 'planSptUndo forwards path',
+		call: () => planSptUndo('/game'),
+		command: 'plan_spt_undo',
+		payload: { path: '/game' }
 	},
 	{
 		id: 'revertSptUpdate forwards path',

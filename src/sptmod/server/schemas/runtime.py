@@ -221,6 +221,27 @@ class ApplySptReleaseResponse(SptApplyResult):
     operation_id: str
 
 
+class PlanSptUndoRequest(CoreModel):
+    """Parameters of ``plan_spt_undo``."""
+
+    path: Path
+
+
+class SptUndoPlan(CoreModel):
+    """What undoing the last SPT change would take back.
+
+    ``available`` is false when there is nothing to undo, and ``reason`` says
+    why. ``date`` is missing for an update made outside sptmod that is not
+    secured yet.
+    """
+
+    available: bool
+    from_version: str = ""
+    to_version: str = ""
+    date: datetime | None = None
+    reason: str = ""
+
+
 class RevertSptUpdateRequest(CoreModel):
     """Parameters of ``revert_spt_update``."""
 

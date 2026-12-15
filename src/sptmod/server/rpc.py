@@ -314,6 +314,11 @@ RPC_FUNCTIONS: Final[dict[str, RpcSpec]] = {
         schemas.ApplySptReleaseResponse,
         operation_id=True,
     ),
+    "plan_spt_undo": RpcSpec(
+        services.plan_spt_undo,
+        schemas.PlanSptUndoRequest,
+        schemas.SptUndoPlan,
+    ),
     "revert_spt_update": RpcSpec(
         services.revert_spt_update,
         schemas.RevertSptUpdateRequest,

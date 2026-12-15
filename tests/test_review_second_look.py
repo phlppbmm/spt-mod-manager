@@ -11,11 +11,13 @@ and a setting that moves to a place for settings is carried along (in
 """
 
 import json
+import os
 import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
+import py7zr
 import pytest
 import respx
 
@@ -38,7 +40,7 @@ from game_sequences import (
     write_files,
 )
 from sptmod.core import services
-from sptmod.core.errors import ConflictError, ModFileWriteError
+from sptmod.core.errors import ConflictError, DirtyTreeError, GitError, ModFileWriteError
 
 CODE = f"{MODS}/CoolMod/mod.js"
 LIBRARY = f"{PLUGINS}/CoolMod/cool.dll"
@@ -448,3 +450,214 @@ def test_an_unreadable_file_that_cannot_be_moved_keeps_the_mod_in_place(
     _lock_generated(game, 0o000)
     through_services(game, operation, "CoolMod")
     assert files_below(game, "CoolMod") == set()
+
+
+# --- putting everything back, against resistance ------------------------------
+
+
+def test_a_change_git_cannot_finish_puts_every_file_back(game: Path, shelf: ForgeShelf) -> None:
+    """The files were switched already when the last step of git is refused.
+
+    The folder in which git notes the newest state takes no file. The mod has
+    to be there again as if nothing had happened, and disabling it works once
+    the folder allows it.
+    """
+    shelf.install(game, "CoolMod", "1.0.0", FIRST)
+    before = capture(game)
+    heads = game / ".git/refs/heads"
+    heads.chmod(0o555)
+
+    try:
+        with pytest.raises(GitError):
+            services.disable_mod(game, "CoolMod")
+    finally:
+        heads.chmod(0o755)
+
+    assert not capture(game).differences(before)
+    services.disable_mod(game, "CoolMod")
+    assert files_below(game, "CoolMod") == set()
+
+
+def test_files_that_could_not_be_put_back_at_once_come_back_later(
+    game: Path, shelf: ForgeShelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error promises the files with the next operation, and that keeps it.
+
+    A folder that takes no change stops the disabling partway, and the disk
+    refuses to bring the files deleted before that back.
+    """
+    shelf.install(game, "CoolMod", "1.0.0", FIRST)
+    real_replace = os.replace
+
+    def disk_is_full(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if ".git" not in Path(target).parts:
+            raise OSError(28, "No space left on device")
+        real_replace(source, target)
+
+    folder = game / MODS / "CoolMod"
+    folder.chmod(0o555)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", disk_is_full)
+        try:
+            with pytest.raises(ModFileWriteError, match="come back with the next thing you do"):
+                services.disable_mod(game, "CoolMod")
+        finally:
+            folder.chmod(0o755)
+    assert files_below(game, "CoolMod") != {f"{MODS}/CoolMod/package.json", *FIRST}
+
+    services.disable_mod(game, "Neighbour")
+
+    assert files_below(game, "CoolMod") == {f"{MODS}/CoolMod/package.json", *FIRST}
+    assert mod_states(game) == {"CoolMod": ("1.0.0", "installed"), "Neighbour": ("1.0.0", "disabled")}
+
+
+@pytest.mark.timeout(120)
+def test_settling_waits_for_a_folder_that_takes_no_files(game: Path, shelf: ForgeShelf, tmp_path: Path) -> None:
+    """Recovering stops in plain words and is made up for once the folder opens.
+
+    Nothing may be recorded meanwhile, or the half-finished state would count
+    as the player's own work.
+    """
+    scenario = _interrupted_disabling(game, shelf, tmp_path / "scratch")
+    history = capture(game).history
+    mods = game / MODS
+    folders = [mods, *(folder for folder in mods.rglob("*") if folder.is_dir())]
+    for folder in folders:
+        folder.chmod(0o555)
+
+    try:
+        with pytest.raises(ModFileWriteError, match="could not be undone yet"):
+            scenario.follow_up(game)
+    finally:
+        for folder in folders:
+            folder.chmod(0o755)
+
+    assert capture(game).history == history
+    scenario.follow_up(game)
+    assert files_below(game, "CoolMod") == {f"{MODS}/CoolMod/package.json", *FIRST}
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("content", [(), ("foreign.txt",)], ids=["empty-folder", "second-time-in-the-way"])
+def test_a_folder_in_the_way_never_replaces_what_was_kept_before(
+    game: Path, shelf: ForgeShelf, tmp_path: Path, content: tuple[str, ...]
+) -> None:
+    """An empty folder just goes; one with content finds a name that is still free.
+
+    The name a kept folder usually gets is taken by an earlier one, which must
+    survive as well.
+    """
+    scenario = _interrupted_disabling(game, shelf, tmp_path / "scratch")
+    one = f"{MODS}/CoolMod/a/one.txt"
+    assert not (game / one).exists()
+    (game / one).mkdir(parents=True)
+    write_files(game, {f"{one}/{name}": "somebody's" for name in content})
+    write_files(game, {f"{one}.kept/earlier.txt": "kept before"})
+
+    scenario.follow_up(game)
+
+    assert files_below(game, "CoolMod") == {
+        f"{MODS}/CoolMod/package.json",
+        *FIRST,
+        f"{one}.kept/earlier.txt",
+        *(f"{one}.kept2/{name}" for name in content),
+    }
+    assert (game / one).read_bytes() == b"one"
+
+
+@pytest.mark.timeout(120)
+def test_an_operation_killed_after_its_last_step_counts_as_done(
+    game: Path, shelf: ForgeShelf, tmp_path: Path
+) -> None:
+    """Only the note about the operation is left, and everything it did is there.
+
+    The next operation must not take it back: the mod stays disabled. The note
+    is the one an interrupted disabling really left; the same disabling then
+    ran to its end, and the note speaks of that result.
+    """
+    _interrupted_disabling(game, shelf, tmp_path / "scratch")
+    note = json.loads((game / NOTE).read_text(encoding="utf-8"))
+    services.disable_mod(game, "CoolMod")
+    done = capture(game)
+    note["after_commit"] = git(game, "rev-parse", "HEAD").strip()
+    (game / NOTE).parent.mkdir(exist_ok=True)
+    (game / NOTE).write_text(json.dumps(note), encoding="utf-8")
+
+    services.disable_mod(game, "Neighbour")
+
+    after = capture(game)
+    assert after.files == _without(done.files, "Neighbour")
+    assert after.mods == {"CoolMod": ("1.0.0", "disabled"), "Neighbour": ("1.0.0", "disabled")}
+    assert len(after.history) == len(done.history) + 1
+    assert not (game / NOTE).exists()
+
+
+# --- traces of older versions and of other tools ------------------------------
+
+
+def test_a_folder_recorded_only_as_a_link_is_not_taken_out(game: Path, shelf: ForgeShelf) -> None:
+    """A developer copy an older version recorded without its files stays in place.
+
+    None of its files are in the history, so disabling the mod would lose them
+    for good. The refusal names the folder and changes nothing.
+    """
+    copy = f"{MODS}/CoolMod/developer"
+    write_files(game, {f"{copy}/code.js": "unpublished work"})
+    git(game / copy, "init", "--quiet")
+    git(game / copy, "add", "--", "code.js")
+    git(game / copy, "commit", "--quiet", "-m", "work in progress")
+    _install_the_old_way(game, "CoolMod", {})
+    git(game, "add", "--", copy)
+    git(game, "commit", "--quiet", "--amend", "--no-edit")
+    assert git(game, "ls-files", "--stage", "--", copy).startswith("160000")
+    before = capture(game)
+
+    with pytest.raises(ConflictError, match=copy):
+        services.disable_mod(game, "CoolMod")
+
+    assert not capture(game).differences(before)
+
+
+def test_a_file_in_the_place_of_a_leftover_folder_is_kept(game: Path, shelf: ForgeShelf) -> None:
+    """Cleaning up after an older version does not touch what replaced its leftovers.
+
+    The player put a file of their own where a folder of the disabled mod had
+    been. The leftovers go, the file stays and is named as one nobody manages.
+    """
+    shelf.install(game, "CoolMod", "1.0.0", FIRST)
+    shelf.upgrade(game, "CoolMod", "2.0.0", SECOND)
+    legacy_take_out(game, "CoolMod", "disabled")
+    folder = game / MODS / "CoolMod/a"
+    (folder / "one.txt").unlink()
+    folder.rmdir()
+    folder.write_text("the player's own", encoding="utf-8")
+
+    with pytest.raises(DirtyTreeError, match="CoolMod"):
+        services.disable_mod(game, "Neighbour")
+
+    assert files_below(game, "CoolMod") == {f"{MODS}/CoolMod/a"}
+    assert folder.read_text(encoding="utf-8") == "the player's own"
+
+
+def test_a_program_stays_one_when_only_the_archive_says_so(game: Path, tmp_path: Path) -> None:
+    """The permission an archive stores is enough to make a file runnable.
+
+    The content gives no hint here, unlike a script with an interpreter line.
+    The bit has to survive disabling and enabling as well.
+    """
+    source = tmp_path / "tool"
+    source.write_text("no interpreter named", encoding="utf-8")
+    source.chmod(0o755)
+    package = tmp_path / "package.json"
+    package.write_text(package_json("CoolMod", "1.0.0"), encoding="utf-8")
+    archive = tmp_path / "CoolMod.7z"
+    with py7zr.SevenZipFile(archive, "w") as target:
+        target.write(source, f"{MODS}/CoolMod/tool")
+        target.write(package, f"{MODS}/CoolMod/package.json")
+
+    services.install_from_archive(game, archive)
+    services.disable_mod(game, "CoolMod")
+    services.enable_mod(game, "CoolMod")
+
+    runnable = {path: entry[1] for path, entry in managed_files(game).items() if "CoolMod" in path}
+    assert runnable == {f"{MODS}/CoolMod/tool": True, f"{MODS}/CoolMod/package.json": False}

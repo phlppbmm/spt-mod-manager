@@ -23,6 +23,7 @@
 		listModSets,
 		listSptReleases,
 		planFikaInstall,
+		planSptUndo,
 		removeLocalSource,
 		renameModSet,
 		revertSptUpdate,
@@ -56,8 +57,10 @@
 		modCheckView,
 		needsModCheck,
 		releaseState,
+		undoView,
 		type ChangeKind,
-		type ModCheck
+		type ModCheck,
+		type UndoLookup
 	} from '$lib/spt';
 	import {
 		applyTheme,
@@ -165,13 +168,17 @@
 	let sptBusy = $state(false);
 	let sptProgress: ProgressEvent | null = $state(null);
 	let pendingKind: ChangeKind | null = $state(null);
+	let undoLookup = $state<UndoLookup>({ kind: 'pending' });
+	let undoLookups = 0;
 	let pendingRelease: SptReleaseInfo | null = $state(null);
 	let modCheck: ModCheck | null = $state(null);
 	let allowIncompatible = $state(false);
 
 	const currentVersion = $derived(installedVersion());
+	const undoPlan = $derived(undoLookup.kind === 'ready' ? undoLookup.plan : null);
+	const undoCheck = $derived(pendingKind === 'undo' ? undoView(undoLookup) : null);
 	const confirmation = $derived(
-		pendingKind === null ? null : confirmationFor(pendingRelease, currentVersion, pendingKind)
+		pendingKind === null ? null : confirmationFor(pendingRelease, currentVersion, pendingKind, undoPlan)
 	);
 	const modVerdict = $derived(modCheck === null ? null : modCheckView(modCheck));
 
@@ -189,6 +196,7 @@
 		path = loadGameDir();
 		void readVersion();
 		void loadReleases();
+		void loadUndoPlan();
 		void loadSets();
 		void loadLocalSources();
 		void loadFika();
@@ -724,11 +732,36 @@
 		}
 	}
 
+	/**
+	 * Look up what an undo would take back, dropping what was known before.
+	 * Only the answer to the newest lookup counts.
+	 */
+	async function loadUndoPlan(): Promise<void> {
+		if (path === null) {
+			return;
+		}
+		undoLookups += 1;
+		const current = undoLookups;
+		undoLookup = { kind: 'pending' };
+		let answer: UndoLookup;
+		try {
+			answer = { kind: 'ready', plan: await planSptUndo(path) };
+		} catch {
+			answer = { kind: 'failed' };
+		}
+		if (current === undoLookups) {
+			undoLookup = answer;
+		}
+	}
+
 	function ask(release: SptReleaseInfo | null, kind: ChangeKind): void {
 		pendingRelease = release;
 		pendingKind = kind;
 		modCheck = null;
 		allowIncompatible = false;
+		if (kind === 'undo') {
+			void loadUndoPlan();
+		}
 		if (needsModCheck(release, kind)) {
 			void checkInstalledMods(release.version);
 		}
@@ -787,6 +820,7 @@
 		} finally {
 			sptBusy = false;
 			sptProgress = null;
+			void loadUndoPlan();
 		}
 	}
 
@@ -1081,9 +1115,16 @@
 					{/if}
 
 					<div class="row">
-						<button type="button" disabled={sptBusy} onclick={() => ask(null, 'undo')}>
+						<button
+							type="button"
+							disabled={sptBusy || undoPlan?.available === false}
+							onclick={() => ask(null, 'undo')}
+						>
 							Undo the last SPT change
 						</button>
+						{#if undoPlan?.available === false}
+							<span class="note">{undoPlan.reason}</span>
+						{/if}
 					</div>
 				{/if}
 			</section>
@@ -1586,6 +1627,9 @@
 {#if confirmation !== null}
 	<Dialog title={confirmation.title} onclose={closeConfirmation}>
 		<p>{confirmation.body}</p>
+		{#if undoCheck !== null && undoCheck.message !== ''}
+			<p class={undoLookup.kind === 'pending' ? 'note' : 'warn-text'}>{undoCheck.message}</p>
+		{/if}
 		{#if modVerdict !== null}
 			<p class={modVerdict.tone === 'warn' ? 'warn-text' : 'note'}>{modVerdict.message}</p>
 			{#if modVerdict.incompatible.length > 0}
@@ -1609,7 +1653,7 @@
 			<button
 				type="button"
 				class="btn-primary"
-				disabled={confirmBlocked(modVerdict, allowIncompatible)}
+				disabled={undoCheck?.blocked || confirmBlocked(modVerdict, allowIncompatible)}
 				onclick={() => void runPending()}
 			>
 				Continue

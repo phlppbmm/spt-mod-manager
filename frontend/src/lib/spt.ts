@@ -1,4 +1,9 @@
-import type { SptCompatibilityReport, SptReleaseInfo, SptReleaseList } from './api/client';
+import type {
+	SptCompatibilityReport,
+	SptReleaseInfo,
+	SptReleaseList,
+	SptUndoPlan
+} from './api/client';
 
 export const DISMISSED_RELEASE_KEY = 'sptmod.dismissedSptRelease';
 
@@ -23,6 +28,16 @@ export type ModCheck =
 	| { kind: 'pending' }
 	| { kind: 'failed' }
 	| { kind: 'ready'; report: SptCompatibilityReport };
+
+export type UndoLookup =
+	| { kind: 'pending' }
+	| { kind: 'failed' }
+	| { kind: 'ready'; plan: SptUndoPlan };
+
+export interface UndoView {
+	message: string;
+	blocked: boolean;
+}
 
 export interface ModCheckView {
 	tone: 'note' | 'warn';
@@ -91,7 +106,8 @@ export function noticeFor(list: SptReleaseList, dismissedVersion: string | null)
 export function confirmationFor(
 	release: SptReleaseInfo | null,
 	current: string,
-	kind: ChangeKind
+	kind: ChangeKind,
+	undoPlan: SptUndoPlan | null = null
 ): Confirmation {
 	const currentName = current === '' ? 'the version you have now' : `SPT ${current}`;
 	const target = release === null ? 'another SPT version' : `SPT ${release.version}`;
@@ -101,13 +117,40 @@ export function confirmationFor(
 	if (kind === 'undo') {
 		return {
 			title: 'Undo the last SPT change?',
-			body: `Your game folder goes back to how it was before the last SPT change. ${keeps} ${safety} ${warning}`
+			body: `${undoSentence(undoPlan)} ${keeps} ${safety} ${warning}`
 		};
 	}
 	return {
 		title: kind === 'update' ? `Update to ${target}?` : `Go back to ${target}?`,
 		body: `${keeps} ${safety} ${warning}`
 	};
+}
+
+/**
+ * An undo waits until it is known what it takes back. Only a lookup that
+ * failed leaves it possible, because the undo itself checks again.
+ */
+export function undoView(lookup: UndoLookup): UndoView {
+	if (lookup.kind === 'pending') {
+		return { message: 'Looking up the last SPT change…', blocked: true };
+	}
+	if (lookup.kind === 'failed') {
+		return {
+			message: 'The last SPT change could not be looked up. The undo can still go ahead.',
+			blocked: false
+		};
+	}
+	return { message: lookup.plan.reason, blocked: !lookup.plan.available };
+}
+
+function undoSentence(plan: SptUndoPlan | null): string {
+	if (plan === null || !plan.available) {
+		return 'Your game folder goes back to how it was before the last SPT change.';
+	}
+	const from = plan.from_version === '' ? 'the version you have now' : `SPT ${plan.from_version}`;
+	const to = plan.to_version === '' ? 'the version before it' : `SPT ${plan.to_version}`;
+	const made = plan.date == null ? '' : `, a change from ${formatReleaseDate(plan.date)}`;
+	return `Your game folder goes back from ${from} to ${to}${made}.`;
 }
 
 /**

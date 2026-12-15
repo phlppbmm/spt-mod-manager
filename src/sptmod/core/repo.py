@@ -722,6 +722,14 @@ class Repo(ObjectStore):
             for status, name in zip(fields[::2], fields[1::2], strict=True)
         ]
 
+    def show_file_bytes(self, commit_hash: str, path: Path) -> bytes:
+        """Return the content of ``path`` as of ``commit_hash``, whatever it holds.
+
+        Raises:
+            GitError: the commit or path does not exist, or git failed.
+        """
+        return _encoded(self._git("show", f"{commit_hash}:{path.as_posix()}"))
+
     def show_file_content(self, commit_hash: str, path: Path) -> str:
         """Return the content of ``path`` as of ``commit_hash``.
 

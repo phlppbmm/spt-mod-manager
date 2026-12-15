@@ -11,10 +11,16 @@ import {
 	needsModCheck,
 	noticeFor,
 	releaseState,
-	saveDismissedRelease
+	saveDismissedRelease,
+	undoView
 } from './spt';
 import type { ChangeKind } from './spt';
-import type { SptCompatibilityReport, SptReleaseInfo, SptReleaseList } from './api/client';
+import type {
+	SptCompatibilityReport,
+	SptReleaseInfo,
+	SptReleaseList,
+	SptUndoPlan
+} from './api/client';
 
 /**
  * The release rows come from the RPC schema, but only `version` and
@@ -31,6 +37,17 @@ function makeRelease(overrides: Partial<SptReleaseInfo> = {}): SptReleaseInfo {
 		content_length: 1024,
 		installed: false,
 		newer: true,
+		...overrides
+	};
+}
+
+function makeUndoPlan(overrides: Partial<SptUndoPlan> = {}): SptUndoPlan {
+	return {
+		available: true,
+		from_version: '4.1.3',
+		to_version: '4.1.0',
+		date: '2026-01-02T12:00:00Z',
+		reason: '',
 		...overrides
 	};
 }
@@ -292,6 +309,37 @@ describe('confirmationFor', () => {
 		);
 	});
 
+	it.each([
+		{
+			id: 'both versions and the date of the change',
+			plan: makeUndoPlan(),
+			expected: `Your game folder goes back from SPT 4.1.3 to SPT 4.1.0, a change from ${new Date('2026-01-02T12:00:00Z').toLocaleDateString()}. `
+		},
+		{
+			id: 'no date for an update made outside sptmod',
+			plan: makeUndoPlan({ date: null }),
+			expected: 'Your game folder goes back from SPT 4.1.3 to SPT 4.1.0. '
+		},
+		{
+			id: 'no version it could not read',
+			plan: makeUndoPlan({ from_version: '', to_version: '', date: null }),
+			expected:
+				'Your game folder goes back from the version you have now to the version before it. '
+		}
+	])('tells what an undo takes back, with $id', ({ plan, expected }) => {
+		const { body } = confirmationFor(null, '4.1.3', 'undo', plan);
+
+		expect(body.startsWith(`${expected}Your profiles, settings`)).toBe(true);
+	});
+
+	it('names no versions for an undo that is not available', () => {
+		const plan = makeUndoPlan({ available: false, reason: 'An update was recorded in parts.' });
+
+		expect(confirmationFor(null, '4.1.3', 'undo', plan)).toEqual(
+			confirmationFor(null, '4.1.3', 'undo')
+		);
+	});
+
 	it('gives the downgrade the same explanation as the update', () => {
 		const release = makeRelease({ version: '4.0.1' });
 
@@ -314,6 +362,38 @@ describe('confirmationFor', () => {
 		const text = `${confirmation.title} ${confirmation.body}`.toLowerCase();
 
 		expect(GIT_WORDS.filter((word) => text.includes(word))).toEqual([]);
+	});
+});
+
+describe('undoView', () => {
+	it('holds the undo back while the last change is being looked up', () => {
+		expect(undoView({ kind: 'pending' })).toEqual({
+			message: 'Looking up the last SPT change…',
+			blocked: true
+		});
+	});
+
+	it('lets the undo go ahead after a failed lookup, but says it failed', () => {
+		const view = undoView({ kind: 'failed' });
+
+		expect(view.blocked).toBe(false);
+		expect(view.message).toContain('could not be looked up');
+	});
+
+	it('has nothing to add when there is a change to take back', () => {
+		expect(undoView({ kind: 'ready', plan: makeUndoPlan() })).toEqual({
+			message: '',
+			blocked: false
+		});
+	});
+
+	it('gives the reason and holds the undo back when there is nothing to take back', () => {
+		const plan = makeUndoPlan({ available: false, reason: 'An update was recorded in parts.' });
+
+		expect(undoView({ kind: 'ready', plan })).toEqual({
+			message: 'An update was recorded in parts.',
+			blocked: true
+		});
 	});
 });
 

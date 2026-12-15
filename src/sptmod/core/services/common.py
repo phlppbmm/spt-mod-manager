@@ -89,6 +89,10 @@ UNSET_DATE: Final = datetime.min
 # The subject of the snapshot securing game files an SPT update rewrote; both
 # the snapshot and the undo of a version change go by it.
 GAME_FILES_SNAPSHOT: Final = f"{SNAPSHOT_PREFIX}game files updated"
+# The subject of the snapshot that records the program files of a repository
+# from before they were tracked. They were there all along, so it is no
+# version change and nothing to undo.
+PROGRAM_FILES_SNAPSHOT: Final = f"{SNAPSHOT_PREFIX}program files recorded"
 
 
 def current_mods(repo: Repo) -> list[ModInfo]:

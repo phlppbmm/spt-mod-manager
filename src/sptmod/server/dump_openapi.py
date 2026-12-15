@@ -107,6 +107,7 @@ ROUTES: Final[list[tuple[str, type[BaseModel], Any]]] = [
         schemas.ApplySptReleaseRequest,
         schemas.ApplySptReleaseResponse,
     ),
+    ("plan_spt_undo", schemas.PlanSptUndoRequest, schemas.SptUndoPlan),
     ("revert_spt_update", schemas.RevertSptUpdateRequest, schemas.SptApplyResult),
     ("get_fika_settings", schemas.GetFikaSettingsRequest, schemas.FikaSettings),
     ("set_fika_settings", schemas.SetFikaSettingsRequest, schemas.FikaSettings),

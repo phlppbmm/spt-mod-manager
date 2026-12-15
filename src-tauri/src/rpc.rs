@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::driver;
 
-pub const FUNCTIONS: [&str; 56] = [
+pub const FUNCTIONS: [&str; 57] = [
     "list_directories",
     "locate_directory",
     "init_game_dir",
@@ -56,6 +56,7 @@ pub const FUNCTIONS: [&str; 56] = [
     "list_spt_releases",
     "check_spt_compatibility",
     "apply_spt_release",
+    "plan_spt_undo",
     "revert_spt_update",
     "get_fika_settings",
     "set_fika_settings",

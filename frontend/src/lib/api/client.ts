@@ -60,6 +60,7 @@ export type SptReleaseInfo = Schemas['SptReleaseInfo'];
 export type SptReleaseList = Schemas['SptReleaseList'];
 export type SptApplyResult = Schemas['SptApplyResult'];
 export type SptCompatibilityReport = Schemas['SptCompatibilityReport'];
+export type SptUndoPlan = Schemas['SptUndoPlan'];
 export type ApplySptReleaseResponse = Schemas['ApplySptReleaseResponse'];
 export type FikaSettings = Schemas['FikaSettings'];
 export type FikaRole = Schemas['FikaRole'];
@@ -492,6 +493,12 @@ export function applySptRelease(
 		allow_incompatible_mods: allowIncompatibleMods,
 		operation_id: operationId
 	} satisfies Schemas['ApplySptReleaseRequest']);
+}
+
+export function planSptUndo(path: string): Promise<SptUndoPlan> {
+	return call<SptUndoPlan>('plan_spt_undo', {
+		path
+	} satisfies Schemas['PlanSptUndoRequest']);
 }
 
 export function revertSptUpdate(path: string): Promise<SptApplyResult> {

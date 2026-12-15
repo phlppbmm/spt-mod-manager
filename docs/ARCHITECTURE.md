@@ -79,7 +79,8 @@ src/sptmod/
       modsets.py        mod set CRUD, sharing, profile binding, plan and apply
       localsources.py   register project folders, read the mods they offer, install one
       fika.py           Fika role of a game folder, profiles of its host
-      spt.py            list, apply and undo a published SPT release
+      spt.py            list and apply a published SPT release
+      spt_undo.py       describe and undo the last SPT change
     workspace.py        staging dir for downloads/extraction, apply lock
     favorites.py        list and persist per-user favorited mod IDs
     forge/
@@ -166,7 +167,7 @@ tests/                  Python test suite
   spt_installation.py   complete SPT installations and releases for both layouts
   data/bcj2-*.7z        committed BCJ2 7z samples (py7zr cannot read them)
   test_sptrelease_client.py  release source parsing and failures
-  test_services_spt_*.py  releases, apply, refusals and revert of an SPT release
+  test_services_spt_*.py  releases, apply, refusals and undo of an SPT release
   test_cli_spt.py       `sptmod spt list|update|downgrade`
   test_version_agreement.py  the version single-source rule
   test_*.py             individual test modules
@@ -264,7 +265,7 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   generates per-layout patterns with `**` re-inclusions, including
   `BepInEx/patchers/**`.
 - The whitelist tracks the SPT program set too, so an SPT update is one commit
-  and a downgrade one revert: `!<runtime>/*` covers every file directly in the
+  and so is its undo: `!<runtime>/*` covers every file directly in the
   runtime directory (executables, `.dll`, `.so`, `.json`, `.xml`),
   `!<runtime>/SPT_Data/**` the static release data (including the ~670 MB
   `database/`), `!BepInEx/core/**` the BepInEx runtime an SPT release ships,
@@ -291,10 +292,12 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   otherwise never see the newly visible files). The program files then surface
   as untracked; `status` classifies them via `game_dir.is_game_program_path`
   under `game_files_changed` — never as `other_untracked`, never as a
-  `ManualMod` adopt hint — so the next mod operation sweeps them, together
-  with the rewritten `.gitignore`, into the `snapshot: game files updated`
-  commit instead of blocking. Untracked files below mod prefixes keep their
-  adopt behaviour.
+  `ManualMod` adopt hint — so they do not block. The next mod operation records
+  them, together with the rewritten `.gitignore`, in a commit of their own,
+  `snapshot: program files recorded`. It applies exactly when the server program
+  is there and was never recorded, and it is no version change, so the SPT undo
+  never selects it. Untracked files below mod prefixes keep their adopt
+  behaviour.
 - Before any git call, `repo.ensure_git_available()` checks that git exists and
   runs (`shutil.which` plus one `git --version` probe, remembered per process;
   `recheck=True` probes again). Without it every entry point raises
@@ -1551,14 +1554,38 @@ message of `SptModsIncompatibleError`, which names the mods and says to update o
 version anyway: one and the same core text is read in the terminal and rendered verbatim in the desktop window, so a
 hint only one of them can act on belongs to that transport rather than to the core (the CLI adds its own, see below).
 
-**Undoing** (`services.revert_spt_update`): under the game lock, the youngest commit whose subject is
-`spt: <version>` or `snapshot: game files updated` and that a later `Revert "…"` commit has not already taken back
-(so undoing twice reaches the change before instead of the same one again); when there is none, a plain `GitError`
-("There is no SPT version change to undo."). Otherwise `ensure_installable`, then one revert and the version stored
-again. A revert git cannot apply is reported the same way: "Going back to the previous SPT version did not work:
-these files have changed since then: <paths>" — or "…: the game folder no longer matches that state" when git names
-no path — with the conflicting paths carried on the error. Installed mods keep their files, because such a commit
-never contains any.
+**Undoing** (`services.revert_spt_update`): under the game lock, `ensure_installable` secures pending changes first, so
+an SPT update made outside sptmod a moment ago can be undone itself. Then the target is selected: the youngest commit
+with the subject `spt: <version>` or `snapshot: game files updated` that changes a server program and was not taken back
+yet. That change decides alone; the undo never reaches for an older one instead. The undo is one commit
+`Revert "<subject>"` with the trailer `Undoes: <commit>`, which is how a second undo knows to look at the change before.
+An undo by an older version has no such trailer and is matched by its subject. Installed mods keep their files, because
+such a change never contains any. The version is read from the restored files and stored; when they name none, the result
+carries an empty version instead of the old stored one.
+
+The undo refuses with a `GitError` and changes nothing when:
+
+- there is no such change, or the state before it holds no server program, as in a folder set up before program files
+  were tracked: "There is no SPT version change to undo.";
+- the state before it is no complete SPT by the rule of step 7 (a server program, `SPT_Data`, `BepInEx/core` and the
+  named files the game folder has now). The message names what is missing;
+- other SPT files changed separately from it, so the versions would be mixed. That is a `snapshot: game files updated`
+  without a server program, recorded after the change or within a day before it. For a `spt:` change only later ones
+  count, because sptmod wrote the whole program set. `SPT_Data/configs/**`, the JSON files directly in the runtime
+  directory and `doorstop_config.ini` never count, because players edit them, and neither does a file that is back to
+  what it was. Outside changes within a day of each other that replace different server programs are parts of one update
+  and are refused the same way;
+- files have changed since: "Going back to the previous SPT version did not work: these files have changed since then:
+  <paths>", with the paths carried on the error, or "…: the game folder no longer matches that state" when nothing is
+  left to put back.
+
+Accepted limits, both only after an update made outside sptmod was recorded while it was half copied: configuration files
+of `SPT_Data/configs/` recorded separately keep the newer version after an undo, and an undo that leads back to such a
+half-copied state restores that state.
+
+`services.plan_spt_undo` describes without changing anything what the undo would take back — installed version, version
+it goes back to, date — or gives the reason why it is not available, by the same rules. Files in the game folder that
+belong to nobody are reported only by the undo itself.
 
 **What a version change never touches:** player profiles and everything else under `<runtime>/user/`,
 `BepInEx/config/**` (BepInEx and mod settings), and every plugin or patcher that is not SPT's own. These are
@@ -1584,7 +1611,8 @@ prompt: the incompatible mods by name, the unjudgeable ones as a secondary note,
 could not run, and nothing at all when it came back clean — the player reads which mods will break before deciding,
 not after. The verdict is asked for the resolved release version rather than the string that was typed, so `4.1` is
 reported against `4.1.0`, and what resolves it is the release list the direction check has already fetched.
-Bare `sptmod spt downgrade`, the undo, knows no target version in advance and is deliberately not guarded. Exit
+Bare `sptmod spt downgrade`, the undo, has no mod check. Its prompt names the versions and the date from
+`plan_spt_undo`, and with nothing to undo it prints the reason instead of asking. Exit
 codes: 18 `SptReleaseUnavailableError`, 19 `ClientBuildMismatchError`, 20 `SptReleaseWriteError`,
 22 `SptModsIncompatibleError`, plus the inherited 3/4/5/10. Beside `EXIT_CODES` and keyed the same way, `ERROR_HINTS`
 in `cli/base.py` maps an error type to a suffix that `handled()` appends to the printed `error: <message>`; its one
@@ -1595,8 +1623,8 @@ which names the file it stopped at, what the system said, and that the previous 
 
 **RPC:** `list_spt_releases` (request field `refresh`, response fields `source_ok` and `notice` beside the
 releases), `check_spt_compatibility`, `apply_spt_release` (declares `operation_id`, reports
-download/extract/copy progress via the existing `InstallStep` steps) and `revert_spt_update`. New error codes
-`SPT_RELEASE_UNAVAILABLE` (503 in prose), `CLIENT_BUILD_MISMATCH` (409) and `SPT_MODS_INCOMPATIBLE`, whose
+download/extract/copy progress via the existing `InstallStep` steps), `plan_spt_undo` and `revert_spt_update`. Error
+codes `SPT_RELEASE_UNAVAILABLE` (503 in prose), `CLIENT_BUILD_MISMATCH` (409) and `SPT_MODS_INCOMPATIBLE`, whose
 `error_details()` carries `spt_version` and `mods` so the frontend can name them; "nothing to undo" reuses `GIT_ERROR`.
 
 **UI:** the Settings page gains an "SPT version" section (installed version, installed EFT build, a "Check for new
@@ -1617,9 +1645,11 @@ milder secondary note that gates nothing. While mods are incompatible, Continue 
 "Change the SPT version anyway" checkbox, which resets when the dialog closes or another release is picked and passes
 `allow_incompatible_mods` when it is ticked; Continue is disabled while the verdict is still being fetched as well,
 so a fast click cannot slip past the gate. A verdict that could not be fetched fails soft, saying so while leaving
-the change possible. The undo asks for no verdict, having no target version. The logic behind all of it
-(`needsModCheck`, `modCheckView`, `confirmBlocked`) sits in `frontend/src/lib/spt.ts`, under the 100% `src/lib`
-coverage gate. The app shell
+the change possible. The undo asks for no mod verdict. Its button is disabled with the reason while `plan_spt_undo`
+answers that nothing can be undone. Opening its dialog looks the plan up again, Continue stays disabled until an
+available one is there, and the text names the versions and the date. Only a lookup that failed leaves the undo possible,
+and the dialog says so. The logic behind all of it (`needsModCheck`, `modCheckView`, `undoView`, `confirmBlocked`)
+sits in `frontend/src/lib/spt.ts`, under the 100% `src/lib` coverage gate. The app shell
 (`src/routes/+layout.svelte`) shows a dismissible startup banner when the newest release of the line is above the
 installed version; the dismissal is stored in `localStorage` under `sptmod.dismissedSptRelease` as the version
 string, so a later release shows the banner again. A failing release list keeps the shell quiet — only the Settings
@@ -1649,9 +1679,9 @@ not read from a live install — the first live run should confirm it.
   is never parsed.
 - Rust-only error codes: `unknown_function` (not in FUNCTIONS list), `unreachable`
   (binary not found / spawn failed), `bad_output` (no parseable final result line).
-- RPC functions: 52 service functions (declared as `FUNCTIONS: [&str; 52]` in
-  rpc.rs); the frontend client.ts has 50 camelCase wrappers (`adopt_mod` and
-  `install_from_archive` are RPC-exposed but have no wrapper or frontend caller).
+- The RPC functions are declared as `FUNCTIONS` in rpc.rs. `client.ts` has one
+  camelCase wrapper per function the frontend calls; `install_from_archive` has
+  none.
 - Plugins: dialog (native folder/save/open), fs (write text file), opener (URLs),
   clipboard-manager (copy), plus process and updater registered in `setup`.
   Capabilities in `src-tauri/capabilities/default.json`.
@@ -2125,6 +2155,9 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   source URLs, and a damaged or unwritable store behaving as none),
   `_apply.py`, `_refusals.py` and `_revert.py` (list/apply/undo, include and
   exclude set, stale deletion, build check, re-apply without a commit),
+  `tests/test_spt_release_check.py` (incomplete releases),
+  `tests/test_spt_undo_targets.py`, `tests/test_spt_undo_refusals.py` and
+  `tests/test_spt_second_look.py` (what an undo takes back and refuses),
   `tests/test_cli_spt.py` (`sptmod spt
   list|update|downgrade`, confirmation, direction refusal, exit codes, `--refresh`, and the refusal of a version
   change while no listing can judge it),

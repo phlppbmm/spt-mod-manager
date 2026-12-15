@@ -12,7 +12,7 @@ from sptmod.cli.base import console, spt_app
 from sptmod.cli.base import handled as _handled
 from sptmod.cli.base import report_progress as _report_progress
 from sptmod.core import services
-from sptmod.core.errors import SptReleaseUnavailableError
+from sptmod.core.errors import GitError, SptReleaseUnavailableError
 from sptmod.core.sptrelease.apply import compare_versions
 
 # What a version change is refused with when the release source answered and
@@ -75,12 +75,22 @@ def _confirm_spt_change(wanted: str, current: str, yes: bool) -> None:
 
 
 def _confirm_spt_undo(yes: bool) -> None:
-    """Ask before the last SPT change is taken back."""
+    """Ask before the last SPT change is taken back, saying which one that is.
+
+    Raises:
+        GitError: there is nothing to undo.
+    """
     if yes:
         return
+    plan = services.plan_spt_undo(Path.cwd())
+    if not plan.available:
+        raise GitError(plan.reason)
+    made = f", a change from {plan.date.strftime(_DATE_FORMAT)}" if plan.date else ""
     if not _confirmed(
-        "Undo the last SPT change? sptmod secures the current state of your "
-        "game folder first"
+        f"Undo the last SPT change? SPT goes back from "
+        f"{plan.from_version or 'the installed version'} to "
+        f"{plan.to_version or 'the version before it'}{made}. sptmod secures "
+        f"the current state of your game folder first"
     ):
         raise typer.Abort()
 

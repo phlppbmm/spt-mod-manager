@@ -665,8 +665,9 @@ def test_install_secures_the_program_files_an_older_repo_never_tracked(
 
     A repository created before the whitelist covered the program set has the
     server executable and the SPT_Data tree untracked; installing a mod must
-    sweep them into a 'snapshot: game files updated' commit instead of
-    rejecting them as files sptmod does not manage.
+    record them in a commit of their own, 'snapshot: program files recorded',
+    instead of rejecting them as files sptmod does not manage. Recording what
+    was there all along is no SPT update, so it does not carry that subject.
     """
     program_files = {Path("SPT/SPT.Server.exe"), Path("SPT/SPT_Data/database/locales/en.json")}
     for relative in program_files:
@@ -680,7 +681,7 @@ def test_install_secures_the_program_files_an_older_repo_never_tracked(
     assert result.mod.name == "CoolPlugin"
     history = services.history(fake_game_dir)
     assert history[0].subject.startswith("mod: CoolPlugin")
-    assert history[1].subject == "snapshot: game files updated"
+    assert history[1].subject == "snapshot: program files recorded"
     assert program_files <= {mod_file.path for mod_file in repo.show_files(history[1].hash)}
     assert repo.is_clean()
 

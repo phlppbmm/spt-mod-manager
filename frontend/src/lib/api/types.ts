@@ -871,6 +871,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plan_spt_undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plan Spt Undo */
+        post: operations["plan_spt_undo_api_plan_spt_undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/revert_spt_update": {
         parameters: {
             query?: never;
@@ -2751,6 +2768,17 @@ export interface components {
             mod_name: string;
         };
         /**
+         * PlanSptUndoRequest
+         * @description Parameters of ``plan_spt_undo``.
+         */
+        PlanSptUndoRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+        };
+        /**
          * ProfileBinding
          * @description The mod set one player profile is played with.
          */
@@ -3176,6 +3204,35 @@ export interface components {
              * @default
              */
             notice: string;
+        };
+        /**
+         * SptUndoPlan
+         * @description What undoing the last SPT change would take back.
+         *
+         *     ``available`` is false when there is nothing to undo, and ``reason`` says
+         *     why. ``date`` is missing for an update made outside sptmod that is not
+         *     secured yet.
+         */
+        SptUndoPlan: {
+            /** Available */
+            available: boolean;
+            /**
+             * From Version
+             * @default
+             */
+            from_version: string;
+            /**
+             * To Version
+             * @default
+             */
+            to_version: string;
+            /** Date */
+            date?: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
         };
         /**
          * StatusReport
@@ -5146,6 +5203,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApplySptReleaseResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_spt_undo_api_plan_spt_undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanSptUndoRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SptUndoPlan"];
                 };
             };
             /** @description Default Response */

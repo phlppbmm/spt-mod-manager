@@ -124,6 +124,10 @@ from sptmod.core.services.spt import (
     apply_spt_release,
     check_spt_compatibility,
     list_spt_releases,
+)
+from sptmod.core.services.spt_undo import (
+    SptUndoPlan,
+    plan_spt_undo,
     revert_spt_update,
 )
 from sptmod.core.services.state import (
@@ -210,6 +214,7 @@ __all__ = [
     "SptCompatibilityReport",
     "SptReleaseInfo",
     "SptReleaseList",
+    "SptUndoPlan",
     "StatusReport",
     "StopResult",
     "ToggleResult",
@@ -260,6 +265,7 @@ __all__ = [
     "plan_mod_install",
     "plan_mod_set",
     "plan_profile_cleanup",
+    "plan_spt_undo",
     "remove_local_source",
     "remove_mod",
     "rename_mod_set",

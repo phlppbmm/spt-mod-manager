@@ -1984,6 +1984,44 @@
         }
       }
     },
+    "/api/plan_spt_undo": {
+      "post": {
+        "summary": "Plan Spt Undo",
+        "operationId": "plan_spt_undo_api_plan_spt_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanSptUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SptUndoPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/revert_spt_update": {
       "post": {
         "summary": "Revert Spt Update",
@@ -5652,6 +5690,21 @@
         "title": "PlanProfileCleanupRequest",
         "type": "object"
       },
+      "PlanSptUndoRequest": {
+        "description": "Parameters of ``plan_spt_undo``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "PlanSptUndoRequest",
+        "type": "object"
+      },
       "ProfileBinding": {
         "description": "The mod set one player profile is played with.",
         "properties": {
@@ -6406,6 +6459,47 @@
           }
         },
         "title": "SptReleaseList",
+        "type": "object"
+      },
+      "SptUndoPlan": {
+        "description": "What undoing the last SPT change would take back.\n\n``available`` is false when there is nothing to undo, and ``reason`` says\nwhy. ``date`` is missing for an update made outside sptmod that is not\nsecured yet.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "from_version": {
+            "default": "",
+            "title": "From Version",
+            "type": "string"
+          },
+          "to_version": {
+            "default": "",
+            "title": "To Version",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "SptUndoPlan",
         "type": "object"
       },
       "StatusReport": {

@@ -747,10 +747,10 @@ def _write_pre_existing_mod(fake_game_dir: Path, name: str = "CoolMod") -> Path:
     ("extra_args", "stdin", "expected_text", "expected_commits"),
     [
         ([], "y\n", "adopted CoolMod 1.0.0", 2),
-        ([], "n\n", "left untracked, run 'sptmod adopt SPT/user/mods/CoolMod' later", 1),
+        ([], "n\n", "left as it is, run 'sptmod adopt SPT/user/mods/CoolMod' later", 1),
         (["--yes"], "", "adopted CoolMod 1.0.0", 2),
     ],
-    ids=["prompt-yes-adopts", "prompt-no-leaves-untracked", "yes-flag-adopts-without-prompt"],
+    ids=["prompt-yes-adopts", "prompt-no-leaves-the-mod-alone", "yes-flag-adopts-without-prompt"],
 )
 def test_init_asks_about_every_pre_existing_mod_and_follows_the_answer(
     extra_args: list[str],

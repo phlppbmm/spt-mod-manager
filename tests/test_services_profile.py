@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from conftest import clean_repo_at
 from fixture_types import InstallCommit, JsonDict
 from fixtures_profile import profile_with_item
+from spt_database import write_vanilla_database
 from sptmod.cli import app
 from sptmod.core import services
 from sptmod.core.errors import ProfileResidueError
@@ -443,6 +444,7 @@ def test_cli_remove_clean_profiles_flag_actually_cleans_the_profile(
     leaves the profile with an empty items array and names the cleaned
     profile ID 'abc' on stdout.
     """
+    write_vanilla_database(fake_game_dir)
     repo = clean_repo_at(fake_game_dir)
     item_id = "5c0d1b8b86f7744bb2683cf7"
     _install_server_mod_with_item(repo, install_commit, item_id)
@@ -470,6 +472,7 @@ def test_cli_remove_clean_profiles_reports_no_cleaning_needed_and_untouched_coun
     # structured container: sptmod can only find it via the string
     # fallback, so nothing is removed but something stays untouched.
     item_id = "5c0d1b8b86f7744bb2683cfb"
+    write_vanilla_database(fake_game_dir)
     repo = clean_repo_at(fake_game_dir)
     _install_server_mod_with_item(repo, install_commit, item_id)
     profile: JsonDict = {

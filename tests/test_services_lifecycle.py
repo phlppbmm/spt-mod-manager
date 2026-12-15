@@ -116,13 +116,12 @@ def test_lifecycle_action_raises_mod_not_found_for_unknown_name(
 def test_disable_mod_conflict_with_an_unowned_later_change_names_no_mod(
     clean_repo: Repo, install_commit: InstallCommit
 ) -> None:
-    """A conflicting path whose last-touching commit carries no ``Mod``
-    trailer (a manual/foreign commit, unlike another mod's install commit)
-    cannot be blamed on a mod name; the message falls back to naming just
-    the files. If `if name:` (skipping the empty owner) or the final `if not
-    blockers: return ConflictError(...)` branch were removed, this fails:
-    the message would wrongly claim the file 'is now provided by' nothing,
-    or KeyError on an empty-named blocker group."""
+    """A file somebody else recorded over the mod's own is not blamed on a mod.
+
+    The later change carries no ``Mod`` trailer, so there is no mod to name;
+    the message names just the file instead of claiming it is now provided by
+    nothing.
+    """
     install_commit(clean_repo, "ModA", files={"BepInEx/plugins/shared.dll": "base"}, minute=1)
     (clean_repo.path / "BepInEx/plugins/shared.dll").write_text("manually-edited", encoding="utf-8")
     clean_repo.commit("chore: manual edit", paths=[Path("BepInEx/plugins/shared.dll")])
@@ -156,6 +155,25 @@ def test_disable_mod_conflict_names_the_later_mod_and_leaves_tree_clean(
     assert "ModB" in str(exc_info.value)
     assert clean_repo.is_clean() is True
     assert (clean_repo.path / "BepInEx/plugins/shared.dll").read_text(encoding="utf-8") == "overwritten-by-modb"
+
+
+def test_toggling_a_mod_records_nothing_another_mod_wrote(clean_repo: Repo, install_commit: InstallCommit) -> None:
+    """Files another active mod generated stay out of both steps and stay in place.
+
+    Only what belongs to the toggled mod may appear in its steps; a file of
+    ModB recorded with ModA would disappear and return together with ModA.
+    """
+    install_commit(clean_repo, "ModA", files={"BepInEx/plugins/ModA/a.dll": "a"}, minute=1)
+    install_commit(clean_repo, "ModB", files={"BepInEx/plugins/ModB/b.dll": "b"}, minute=2)
+    generated = Path("BepInEx/plugins/ModB/generated.txt")
+    (clean_repo.path / generated).write_text("written while playing", encoding="utf-8")
+
+    results = [services.disable_mod(clean_repo.path, "ModA"), services.enable_mod(clean_repo.path, "ModA")]
+
+    recorded = [[file.path for file in clean_repo.show_files(result.commit)] for result in results]
+    assert recorded == [[Path("BepInEx/plugins/ModA/a.dll")]] * 2
+    assert clean_repo.status().untracked == [generated]
+    assert (clean_repo.path / generated).read_text(encoding="utf-8") == "written while playing"
 
 
 # --- enable_mod --------------------------------------------------------------
@@ -237,16 +255,13 @@ def test_enable_mod_conflict_names_the_later_mod_and_leaves_tree_clean(
 def test_enable_mod_conflict_with_no_conflicting_paths_still_raises_plainly(
     clean_repo: Repo, install_commit: InstallCommit
 ) -> None:
-    """A cherry-pick can fail with *no* merge conflict at all: here the
-    working tree already has byte-identical content (restored by an
-    unrelated commit), so the cherry-pick's diff is empty and git refuses it
-    outright -- `error.conflicting_paths` is then empty, distinct from the
-    'later mod' test above. `_sequencer_conflict`'s `if not
-    error.conflicting_paths: return ConflictError(...)` branch must still
-    turn this into a plain ConflictError. If that guard were removed, this
-    fails: `blockers` would stay empty and the function would fall through
-    to the 'later changes ... conflict' message with an empty path list, or
-    the raw GitError would need to be handled some other way."""
+    """A file that is there without belonging to a mod blocks enabling, too.
+
+    Somebody recorded the disabled mod's file by hand, with the very content
+    the mod would write. No mod can be named, but taking the file over would
+    still claim something that is not the mod's, so the refusal has to be a
+    plain ConflictError and leave the folder clean.
+    """
     install_commit(clean_repo, "ModA", files={"BepInEx/plugins/ModA.dll": "content"})
     services.disable_mod(clean_repo.path, "ModA")
     dll = clean_repo.path / "BepInEx/plugins/ModA.dll"

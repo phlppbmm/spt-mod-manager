@@ -6,9 +6,7 @@ Nothing here is part of the public service surface; the package facade does not
 re-export it.
 """
 
-import shutil
 import sqlite3
-import stat
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
@@ -20,11 +18,11 @@ from sptmod.core.archive import (
     CLIENT_PATCHERS_TARGET,
     SERVER_MODS_TARGET,
     ArchiveLayout,
+    mod_files_in,
 )
 from sptmod.core.errors import (
     AmbiguousModError,
     CatalogUnavailableError,
-    ModFileWriteError,
     ModNotFoundError,
     NotAGameDirError,
 )
@@ -50,6 +48,7 @@ from sptmod.core.models import (
     Progress,
 )
 from sptmod.core.modmeta import mod_info_from_commit
+from sptmod.core.ownership import SNAPSHOT_PREFIX
 from sptmod.core.repo import Repo
 
 
@@ -87,10 +86,6 @@ DEPENDENCY_KINDS: Final[tuple[ConflictKind, ...]] = (
 
 UNSET_DATE: Final = datetime.min
 
-# Snapshot commits secure profiles, mod settings and updated game files; they
-# carry no trailers and must not take a path's owner away from it.
-SNAPSHOT_PREFIX: Final = "snapshot: "
-
 # The subject of the snapshot securing game files an SPT update rewrote; both
 # the snapshot and the undo of a version change go by it.
 GAME_FILES_SNAPSHOT: Final = f"{SNAPSHOT_PREFIX}game files updated"
@@ -99,9 +94,9 @@ GAME_FILES_SNAPSHOT: Final = f"{SNAPSHOT_PREFIX}game files updated"
 def current_mods(repo: Repo) -> list[ModInfo]:
     """Return one entry per mod, newest first.
 
-    Commits that only change a mod's state -- reverts and cherry-picks --
-    carry ``Mod`` and ``Mod-State`` but none of the descriptive trailers, so
-    a mod is described by its youngest full mod commit while state, commit
+    Commits that only change a mod's state -- disabling and removing -- carry
+    ``Mod`` and ``Mod-State`` but none of the descriptive trailers, so a mod is
+    described by its youngest full mod commit while state, commit
     hash and date come from its youngest commit of any kind.
     """
     heads: dict[str, CommitInfo] = {}
@@ -161,36 +156,6 @@ def resolve_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
     return matches[0]
 
 
-def install_commit(repo: Repo, name: str) -> str:
-    """Return the youngest commit of ``name`` carrying the full trailer set.
-
-    That is the commit an ``enable`` cherry-picks: the install commit, the
-    commit of the newest update, or the cherry-pick of a previous ``enable``,
-    which copies the message it was picked from. State-only commits -- reverts
-    from ``disable`` and ``remove`` -- carry no ``Mod-Type`` and are skipped.
-    """
-    return next(
-        commit.hash
-        for commit in repo.log(trailer_filter={TRAILER_MOD: name})
-        if _described_mod(commit) is not None
-    )
-
-
-def last_touching_mod(repo: Repo, path: Path) -> str:
-    """Return the mod name of the youngest mod commit touching ``path``, or ``""``.
-
-    Snapshot commits are skipped, because securing a profile, a mod's own
-    settings or an updated game file must not take a path's owner away from
-    it. A path only snapshots ever touched stays without an owner, and so does
-    one whose youngest other commit carries no ``Mod`` trailer.
-    """
-    for commit in repo.commits_touching(path):
-        if commit.subject.startswith(SNAPSHOT_PREFIX):
-            continue
-        return commit.trailers.get(TRAILER_MOD, "")
-    return ""
-
-
 def mod_prefixes(layout: GameLayout) -> tuple[Path, ...]:
     """Return the game-dir-relative paths mod content lives under."""
     return (layout.mods_dir, PLUGINS_DIR)
@@ -225,73 +190,13 @@ def mod_prefix_of(entry: Path, layout: GameLayout) -> Path | None:
     )
 
 
-def prune_empty(root: Path, directory: Path, boundary: tuple[Path, ...]) -> None:
-    """Delete ``directory`` and its empty parents, stopping at ``boundary``."""
-    current = directory
-    while (
-        current != root
-        and current.relative_to(root) not in boundary
-        and current.is_dir()
-        and not any(current.iterdir())
-    ):
-        current.rmdir()
-        current = current.parent
-
-
-# Leading bytes of the files Linux runs or maps as program code: a native
-# binary or shared library (ELF) and a script naming its interpreter (shebang).
-_PROGRAM_MAGIC: Final[tuple[bytes, ...]] = (b"\x7fELF", b"#!")
-_EXECUTE_BITS: Final = 0o111
-
-
-def copy_game_file(source: Path, destination: Path) -> None:
-    """Copy ``source`` to ``destination``, keeping it executable when it has to run.
-
-    The copy takes the mode ``source`` was extracted with, which carries no
-    executable bit whenever the archive stored none or its extractor restores
-    none (zip never does). So the file also comes out executable when the file
-    it replaces was executable, or when its content is an ELF binary or shared
-    library or a shebang script: content says reliably what Linux runs, a name
-    such as ``SPT.Server.Linux`` or ``*.so`` does not. Execute permission goes
-    to whoever may read the file.
-    """
-    was_executable = destination.is_file() and bool(destination.stat().st_mode & _EXECUTE_BITS)
-    shutil.copy2(source, destination)
-    with source.open("rb") as handle:
-        is_program = handle.read(len(_PROGRAM_MAGIC[0])).startswith(_PROGRAM_MAGIC)
-    if was_executable or is_program:
-        mode = stat.S_IMODE(destination.stat().st_mode)
-        destination.chmod(mode | (mode & 0o444) >> 2)
-
-
-def write_mod_files(
-    root: Path, layout: ArchiveLayout, removed: Sequence[Path] = ()
-) -> None:
-    """Delete the ``removed`` files below ``root`` and copy ``layout`` in.
-
-    Raises:
-        ModFileWriteError: a file could not be deleted or written; the message
-            names the file it stopped at and what the system said.
-    """
-    reached = Path()
-    try:
-        for entry in removed:
-            reached = entry
-            (root / entry).unlink(missing_ok=True)
-        for mapping in layout.mappings:
-            for source in sorted(mapping.source.rglob("*")):
-                if not source.is_file():
-                    continue
-                reached = mapping.target / source.relative_to(mapping.source)
-                destination = root / reached
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                copy_game_file(source, destination)
-    except OSError as error:
-        raise ModFileWriteError(
-            f"The mod files could not be written: {error.strerror}. The change "
-            f"stopped at {reached.as_posix()}; your previous files are one "
-            f"snapshot back."
-        ) from error
+def layout_sources(layout: ArchiveLayout) -> dict[Path, Path]:
+    """Return the extracted file behind every target path of ``layout``."""
+    return {
+        mapping.target / source.relative_to(mapping.source): source
+        for mapping in layout.mappings
+        for source in mod_files_in(mapping.source)
+    }
 
 
 def for_game_layout(layout: ArchiveLayout, game_layout: GameLayout) -> ArchiveLayout:

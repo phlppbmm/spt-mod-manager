@@ -15,8 +15,9 @@ specification. Read order for a new session:
 
 A mod manager for Single Player Tarkov (SPT) that turns the game directory
 into a git repository with a whitelist `.gitignore`. Every mod install is one
-commit with structured trailers; remove = revert, disable = revert, enable =
-cherry-pick. Player profiles are versioned together with mods so both roll
+commit with structured trailers. Removing or disabling a mod is a commit that
+deletes the files the mod owns; enabling it is a commit that puts its last
+active files back. Player profiles are versioned together with mods so both roll
 back as one. Git is the only source of truth about the installation — there
 is no separate registry. Targets Linux and Windows; git must never surface in
 user-facing language (the Windows audience does not know git).
@@ -44,11 +45,14 @@ src/sptmod/
       process.py        starting, finding and closing the processes of a launch
     sptserver.py        SPT launcher API of this machine or a Fika host (address, ping, profiles, login)
     repo.py             THE git layer; the ONLY module allowed to use subprocess
+    records.py          what the history records: file entries, commits, trailer text
+    ownership.py        who owns which file, replayed from the history
+    change.py           switching the game directory to a new state, rollback, recovery
     archive.py          extraction (.7z/.zip/.rar), traversal guard, anchor search
     modmeta.py          package.json parsing, trailer mapping, npm-style semver
     conflicts.py        file/DLL/dependency/SPT-version checks (HANDOFF §6)
     profile/
-      __init__.py       facade: the ten names the rest of the tree uses
+      __init__.py       facade: the names the rest of the tree uses
       nodes.py          JSON container primitives (lookup, hits, filtered removal)
       ids.py            a mod's content IDs collected from its install commit (§7)
       files.py          profile files: listing, parsing, summaries, atomic write
@@ -65,9 +69,11 @@ src/sptmod/
       profiles.py       profile listing, residue detection, cleanup
       lifecycle.py      remove, disable, enable, adopt
       install_archive.py  install from a local archive, archive metadata
+      removal.py        what goes and what comes back when a mod leaves
       install_forge.py  Forge install planning and execution
       update.py         update discovery and application
       catalog.py        catalog sync/search/browse, mod details, favorites
+      update_files.py   what an update does with every file and edited setting of a mod
       transfer.py       export and import of mod lists
       modsets.py        mod set CRUD, sharing, profile binding, plan and apply
       localsources.py   register project folders, read the mods they offer, install one
@@ -151,10 +157,14 @@ tests/                  Python test suite
   forge_json.py         Forge API mock payload builders
   github_json.py        SPT release source mock payload builders
   launch_helpers.py     launch respx routes, progress capture, poll-until helper
+  fault_injection.py    kills or hinders an operation at every step it takes
+  game_sequences.py     whole-folder comparison, a multi-release Forge, legacy histories
   pe_builder.py         PE file assembly helpers
   profile_cleanup_corpus.py  content IDs and profiles of the cleanup tests
   data/bcj2-*.7z        committed BCJ2 7z samples (py7zr cannot read them)
   test_sptrelease_client.py  release source parsing and failures
+  spt_database.py       a minimal SPT database for the cleanup tests
+  spt_installation.py   complete SPT installations and releases for both layouts
   test_services_spt_*.py  releases, apply, refusals and revert of an SPT release
   test_cli_spt.py       `sptmod spt list|update|downgrade`
   test_version_agreement.py  the version single-source rule
@@ -292,18 +302,135 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   failed git call into an operation-specific message cannot swallow it; the
   setup screen offers the download link through the opener plugin
   (`frontend/src/lib/githint.ts`).
-- Trailers are written via `git interpret-trailers` and read via
-  `git log --format=%(trailers:...)`; never regex over the body. Trailer
-  values reject `\n`/`\r` (injection guard). Keys per HANDOFF §5 plus
-  `Mod-Previous-Version` on updates.
-- `commit(paths=…)` stages only those paths; `status()`/`is_clean()` see the
-  index column; revert/cherry-pick never absorb untracked files and check the
-  `--abort` result. `show_file_content` raises `GitError` on binary content.
+- Every git call names the repository and the game directory explicitly, drops
+  the inherited `GIT_*` variables that could point it elsewhere, and carries its
+  own settings (`_SETTINGS` in repo.py): no line ending conversion, no user
+  ignore or attributes file, no hooks, no signing, long paths on Windows, and
+  the sptmod identity. A user's or machine's git configuration therefore changes
+  nothing. Calls run with `GIT_OPTIONAL_LOCKS=0`, so a status query never blocks
+  an operation.
+- Files are recorded and written back byte for byte. `.git/info/attributes`
+  overrules every `.gitattributes` a mod ships; it is written when it is
+  missing. Untracked files are listed by the whitelist alone, so a `.gitignore`
+  inside a mod hides nothing. Files below a `.git` folder in an archive are not
+  installed, because git cannot record them.
+- Commits are built from stored objects (`hash-object`, `update-index` on a
+  separate index, `write-tree`, `commit-tree`) and `HEAD` moves last. The
+  trailers are part of the message from the start, so there is no commit without
+  them.
+- Trailers are read via `git log --format=%(trailers:...)`; never regex over the
+  body. Trailer values reject `\n`/`\r` (injection guard). Keys per HANDOFF §5.
+- `commit(paths=…)` records only those paths and raises `GitError` when they did
+  not change; `status()`/`is_clean()` see the index column. `show_file_content`
+  raises `GitError` on content that is not UTF-8.
 - Mod state = the youngest commit carrying the mod's `Mod:` trailer; the
-  describing metadata comes from the youngest FULL-trailer commit (revert
-  commits carry only `Mod` + `Mod-State`). Documented deviation: `enable`
-  cherry-picks the youngest full-trailer commit (current version incl.
-  updates), not the literal original install commit.
+  describing metadata comes from the youngest FULL-trailer commit, because the
+  commits of `disable` and `remove` carry only `Mod` + `Mod-State`. `enable`
+  writes the full set again with `Mod-State: enabled`.
+
+## File ownership and the switch
+
+`core/ownership.py` answers which mod owns a file. `core/change.py` takes the
+game directory from one complete state to the next; every mod operation, SPT
+change and profile cleanup that writes game files goes through it.
+
+### Who owns a file
+
+`read_ledger` replays the history up to a commit, oldest first, over the mods
+directory, `BepInEx/plugins`, `BepInEx/patchers` and `BepInEx/config`. Per path
+it keeps a stack of layers: the owner, the content last recorded while the layer
+was on top, and the content the mod itself delivered. The top layer is the
+owner. An empty owner stands for content no mod accounts for. Nothing is stored;
+git stays the only truth.
+
+- Installing, updating and enabling put the mod on top of every file they write.
+  Disabling and removing take its layers out.
+- A snapshot changes the content of the top layer and never the owner, so
+  securing a mod's settings takes nothing away from the mod.
+- Two changes of hands leave no difference in a commit, so trailers name them,
+  each as a JSON list on one line and only when the list is not empty.
+  `Mod-Shared-Files` lists files the mod ships that were there already with the
+  same bytes; the mod goes on top of them. `Mod-Dropped-Files` lists files an
+  update no longer ships that stay in place for somebody else; the mod's layer
+  goes.
+
+What the operations do with it:
+
+| Operation | Files |
+|---|---|
+| `remove_mod`, `disable_mod` | Deletes every file the mod owns, whichever of its versions brought it, and its runtime data. What lay beneath comes back when no mod or an active mod put it there. |
+| `enable_mod` | Writes the files the mod owned right before it was disabled, edited settings included. |
+| `update_mod` | Writes the new files and deletes owned files the new version does not ship; what lay beneath comes back as above. `BepInEx/config/` stays. |
+| `install_from_archive` | Writes the archive's files. Another mod's file needs `force`, identical or not, and so does an active mod of the same name in other files. A removed or disabled mod's own unedited leftovers do not. |
+
+A mod beneath another one with the same bytes hands the file over: removing,
+disabling or updating it leaves the file to the mod on top, and enabling it joins
+the layers. With different bytes, removing, disabling and enabling raise
+`ConflictError` naming the other mod. Runtime data is deleted only in folders in
+which no other active mod owns files.
+
+**Edited settings.** An update keeps a settings file whose content differs from
+what the mod delivered, without `force`, and warns when the new version ships
+another default. Settings files are `.json`, `.jsonc`, `.json5`, `.cfg`, `.ini`,
+`.toml`, `.yaml`, `.yml`, `.xml`, `.txt` and `.conf`, never `package.json`. For
+an adopted mod the delivered content is unknown. There only `.cfg`, `.ini`,
+`.toml` and `.conf` count as edited, and the other suffixes where the file name
+or a folder inside the mod contains `config`, `cfg` or `setting`; never anything
+below a `db` folder. Edited settings move along when the new version keeps the
+file at the same path in another spelling, or when exactly one dropped and one
+new file share the name, and only to a path that counts as settings by the same
+rule. The moved content is recorded as `snapshot: settings of <mod> moved`, and a
+warning names both paths. Edited settings without a new place are named in a
+warning. When an update gives a shared settings file back to the other mod, the
+edited content stays if both mods shipped the same default.
+
+**Leftovers of older versions.** Older versions could leave files of a disabled
+or removed mod in place. `ensure_installable` deletes them in one commit per mod
+with the mod's unchanged state. It leaves them alone when one of them was edited,
+when an active mod owns files in the same folder, or when a mod active now was
+installed, updated or enabled after they appeared.
+
+### How an operation switches over, commits and recovers
+
+`apply_change` takes a list of steps, each of which becomes one commit:
+
+1. The complete new state is stored in the repository: the file contents and the
+   chain of commits. Nothing points at them yet, and no game file has changed.
+2. The state before is stored as well, including files that were never recorded
+   and will be overwritten or deleted.
+3. The new files are written to `.git/sptmod/staged/`, and the marker
+   `.git/sptmod/operation.json` names the operation and both states.
+4. Files are deleted, emptied folders are removed (never the mod roots), and the
+   staged files are moved into place one by one. A runtime file that cannot be
+   read is moved into `.git/sptmod/` instead of being deleted.
+5. The index and then `HEAD` move to the last commit, and the marker goes.
+
+A failure in steps 3 to 5 puts the previous files back at once. A refused write
+raises `ModFileWriteError`, or `SptReleaseWriteError` for an SPT change, with the
+file and the reason. When putting them back fails as well, the marker stays and
+the message says that the files come back with the next thing done in sptmod.
+
+`recover` runs whenever the apply lock is taken, before the operation itself, and
+`launch_profile` takes the lock for it when a marker is there. If `HEAD` is
+already at the new commit, it only cleans up. Otherwise it restores the state
+before. The operation is refused with `GameRunningError` while the game runs.
+
+- A file that is in both states and holds a third content was changed since and
+  stays. A file the switch had deleted comes back in any case.
+- A foreign file or folder that stands in the way is renamed to `<name>.kept`,
+  never deleted.
+- A marker that cannot be opened stops the operation with a message to try again
+  and changes nothing. A damaged marker, or one naming states the repository does
+  not have, counts as none.
+- Lock files of a killed git process are deleted, and an index that differs from
+  `HEAD` is reset. A repository sptmod did not create is left alone.
+
+Accepted limits:
+
+- An identical file that an older version force-installed over another mod's file
+  left no trace in the history. Removing the mod beneath still deletes it.
+- A single trader folder missing from SPT's own database is not noticed, so the
+  profile cleanup takes that trader for mod content if a mod ships its ID.
 
 ## Dirty-tree UX (deviates from a literal reading of HANDOFF §4b)
 
@@ -330,10 +457,7 @@ an SPT update the user snapshots is committed instead of being left behind.
 config changed. Only a call that commits nothing at all raises.
 Untracked files an active mod writes inside its own directory (settings a mod
 generates while playing) are runtime data: `status` leaves them out of the
-report, so they never block and are never snapshotted. Ownership of a path is
-the youngest NON-snapshot commit touching it (`last_touching_mod`), so
-securing a mod's settings or a game file never takes a directory's owner
-away from it. `remove` and `disable`
+report, so they never block and are never snapshotted. `remove` and `disable`
 delete them together with the mod, because a leftover file would otherwise
 keep the directory alive and resurface as a foreign manual install.
 
@@ -351,7 +475,8 @@ backup / snapshot protocol.
 The category table below names 16 structured residue kinds and one report-only
 fallback. Each category specifies the JSON path(s) where the content lives, the
 character scope (``pmc``, ``scav``, or shared sections), and the cleanup action.
-IDs are collected from db files of the mod's install commit: items (24-character
+IDs are collected from the db files the mod owns, or owned last when it is
+disabled or removed, however many updates brought them: items (24-character
 hex object keys and `_id` entries), traders (directory names below `db/traders/`
 and the `_id` of `base.json`), quests (`_id` entries below a `quests` path
 segment), recipes (`_id` entries below a `hideout` path segment, plus entries of
@@ -404,28 +529,28 @@ the report — so the preview never disagrees with the real run.
 
 When a profile changes, it is backed up to `<runtime>/user/profiles/backups/
 <YYYY-MM-DD_HH-MM-SS>/<profileId>.json` (SPT's own convention, UTC timestamp),
-then written in place. The backup happens first, so a crash leaves the game's
-own backup unaware of the cleanup but post-cleanup recovery is still possible
-via git History. Serialization uses `json.dumps(data, ensure_ascii=False,
-separators=(",", ":"))` with no indentation or trailing newline, byte-identical
-to SPT's own format when the profile is unchanged.
+then all changed profiles are written as one switch (see "File ownership and the
+switch"): either every profile is cleaned or none, and the backup copies of a
+cleanup that failed are deleted again. Serialization uses
+`json.dumps(data, ensure_ascii=False, separators=(",", ":"))` with no indentation
+or trailing newline, byte-identical to SPT's own format when the profile is
+unchanged.
 
 After any profile changes, a snapshot commit is created with the message
 `snapshot: cleaned profiles for <mod>` and **no Mod trailers**. A `Mod:` trailer
 would make the profile commit look like a mod's own commit, so `current_mods` (services/common.py)
-would take it as the mod's head and forget its db files.
+would take it as the mod's head and lose the state the mod is in.
 
 ### `remove_mod(clean_profiles=True)` ordering
 
 When removing a mod with profile cleanup enabled:
 1. Ensure the game is closed and the tree is installable (auto-snapshot dirty
    profiles/configs if needed).
-2. Clean the profiles of the mod: collect its ids from the youngest commit
-   carrying the full trailer set (not from the revert if the mod was already
-   disabled/removed), back up and write changed profiles, snapshot if any
-   changed.
-3. Revert the mod's install commit with `Mod-State: removed`.
-4. Delete runtime data (untracked files the mod wrote while the game ran).
+2. Work out the removal. A file another mod was written over refuses here, before
+   any profile is touched.
+3. Work out the cleaned profiles and back up the ones that change.
+4. Switch once: the profile snapshot and the removal are two commits of one
+   change, so either both happen or neither. The runtime data goes with it.
 
 The residue check is skipped: what survives a cleanup is what no cleanup can
 attribute (the ``string`` category), and blocking the removal on it would defeat
@@ -451,12 +576,14 @@ recoverable as long as the server hasn't rotated it past its `maxBackups` limit
 Each RPC call is its own process, so several operations can run at once.
 Downloads land in a persistent cache (reused across runs), extraction unpacks
 into a staging directory below the user cache dir (swept after a day). Only the
-final apply step — conflict check, copy/delete, commit — holds an exclusive
-lock (`.sptmod-lock` in the game directory, ignored by the whitelist gitignore).
+final apply step — recovery of an interrupted change, conflict check, switch,
+commit — holds an exclusive lock (`.sptmod-lock` in the game directory, ignored
+by the whitelist gitignore).
 The file is created once and then stays; exclusivity is an operating-system
 lock on it (`fcntl.flock`, `msvcrt.locking` on Windows), which the system
 releases when the holding process ends, so a crash leaves nothing behind that
-blocks — a lock file nobody holds is simply taken. Its JSON content only names
+blocks — a lock file nobody holds is simply taken, and what that process left
+half done is undone before the new holder starts. Its JSON content only names
 the running operation for the waiter's message. A colliding apply waits (up to
 five minutes, reporting that operation through the progress callback) before
 raising `OperationInProgressError` (`OPERATION_IN_PROGRESS`); read-only calls
@@ -556,9 +683,12 @@ download cache.
   `id:version` pairs). Mid-plan failure raises `PartialInstallError`
   (`PARTIAL_INSTALL`, 409, `details.installed`). The plan is re-resolved at
   execution (documented TOCTOU acceptance).
-- `update_mod`: ONE commit replacing the tracked files, subject
-  `mod: NAME OLD → NEW`, `Mod-Previous-Version`, `BepInEx/config/` untouched,
-  clean-tree guard runs before the Forge query.
+- `update_mod`: ONE commit that replaces every file the mod owns, whichever of
+  its versions brought it, subject `mod: NAME OLD → NEW`, `Mod-Previous-Version`,
+  `BepInEx/config/` untouched, edited settings kept (see "File ownership and the
+  switch"). The clean-tree guard runs before the Forge query. The mod is looked up
+  again under the lock, so one that was disabled or removed during the download
+  raises `ModNotFoundError` and stays that way.
 - `get_mod_details`: cached mod + versions + description (HTML stripped to
   text server-side — never render Forge HTML). The description is served from
   the cache while its stored stamp equals the mod row's `updated_at`, so a
@@ -856,33 +986,15 @@ mean guessing, and a wrong guess overwrites a player's own work.
 compares versions: what the folder offers now replaces what is installed,
 whether or not the version string, the file names or the file count changed --
 during development a rebuild usually carries the same version. Where the mod is
-currently active, `install_local_source` removes it and then installs the new
-build; installing on top would raise `ConflictError` for every tracked file, and
-`force=True` would leave behind the files the new build no longer ships. It
-takes NO lock of its own: it calls the public `remove_mod` and
-`install_from_archive`, each of which takes the apply lock for itself, exactly
-as `apply_mod_set` does -- nesting `game_lock` would self-deadlock. A mod that
-is disabled, removed or never installed needs no removal. The History shows the
-removal and the install as the two commits they are.
+currently active, `install_local_source` hands its name to the install core as
+the mod to replace. Removal and install are then two commits of one switch under
+one lock, and the conflict checks ignore the files that go with the old build. A
+mod that is disabled, removed or never installed needs no removal.
 
-An install that fails after the removal -- a conflict with another mod, a git
-failure, an unreadable archive -- puts the previous build back, so a build that
-cannot be installed costs the player nothing but the attempt. The rollback is a
-revert of the removal commit, and that is the only mechanism available: the new
-build cannot simply be installed on top of the old one for the reason above, so
-the removal has to go first, which leaves undoing it as the way back. The
-restore takes the apply lock for itself, as every other step on this path does,
-and deliberately does not re-check installability first -- the tree was
-installable moments ago and `install_from_archive` leaves it clean on every
-failure path, so refusing to put the player's own mod back because the game
-happened to start in between would be exactly the harm the rollback exists to
-prevent. Its revert carries only `Mod` and `Mod-State: installed`, the way
-`disable_mod` and `enable_mod` mark theirs, because `current_mods` reads a mod's
-descriptive trailers from its youngest full mod commit -- still the original
-install -- and only state, hash and date from its youngest commit of any kind.
-The History then shows the removal followed by the restoring revert; the failed
-install left no commit at all. The folder keeps offering the mod either way, so
-installing again once the build is fixed is still the normal way forward.
+A build that cannot be installed -- a conflict with another mod, a refused write,
+an unreadable archive -- leaves the installed build, its runtime data and the
+History untouched. The folder keeps offering the mod, so installing again once the
+build is fixed is the normal way forward.
 
 **In the mod list.** A mod installed from a local source needs no handling of its
 own to appear on the Mods page: it is one of the mods no cached catalog row
@@ -1105,8 +1217,8 @@ builds — this has not been checked against a live Fika session.
 
 All three game-launch service functions (`launch_profile`, `launch_status`,
 `stop_game`) delegate to `core/launch/` and `core/sptserver.py`. The sequence
-is: apply the mod set the profile is bound to → port probe via GET
-`/launcher/v2/ping` → start `SPT.Server.*` if the port is free → poll readiness every 1 second with a 120-second bound → PUT
+is: undo an interrupted change, if there is one → apply the mod set the profile
+is bound to → port probe via GET `/launcher/v2/ping` → start `SPT.Server.*` if the port is free → poll readiness every 1 second with a 120-second bound → PUT
 `/launcher/v2/login` (zlib-compressed body, `responsecompressed: 0` header) →
 spawn the game client with the exact argv, cwd and environment from the official
 launcher's logic → spawn a detached watcher that polls the process table every
@@ -1456,9 +1568,8 @@ codes: 18 `SptReleaseUnavailableError`, 19 `ClientBuildMismatchError`, 20 `SptRe
 in `cli/base.py` maps an error type to a suffix that `handled()` appends to the printed `error: <message>`; its one
 entry today points `SptModsIncompatibleError` at `--allow-incompatible-mods`, so a terminal user still learns the
 exact flag while the shared message stays neutral.
-A refused write of mod files (install, update, profile cleanup) is `ModFileWriteError` (`MOD_FILE_WRITE_FAILED`,
-CLI exit 21), which names the file it stopped at, what the system said, and that the previous files are one snapshot
-back.
+A refused write or deletion of mod files or profiles is `ModFileWriteError` (`MOD_FILE_WRITE_FAILED`, CLI exit 21),
+which names the file it stopped at, what the system said, and that the previous files are back.
 
 **RPC:** `list_spt_releases` (request field `refresh`, response fields `source_ok` and `notice` beside the
 releases), `check_spt_compatibility`, `apply_spt_release` (declares `operation_id`, reports
@@ -1920,10 +2031,14 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `tests/forge_json.py` (Forge API mock payloads), `tests/github_json.py` (SPT
   release payloads), `tests/pe_builder.py` (PE file assembly),
   `tests/launch_helpers.py` (the respx routes, progress capture and poll helper of
-  the launch modules), `tests/forge_install_env.py` (seeded catalogs, dependency
-  nodes and download mocks of the Forge install modules) and
+  the launch modules), `tests/fault_injection.py` (runs an operation in a child
+  process and kills or hinders it at every step), `tests/game_sequences.py`
+  (compares complete game folders and records what older versions did),
+  `tests/forge_install_env.py` (seeded catalogs, dependency nodes and download mocks of the Forge install modules),
   `tests/profile_cleanup_corpus.py` (the content IDs and profile documents of the
-  cleanup modules). The area fixture modules `tests/fixtures_forge.py`,
+  cleanup modules), `tests/spt_database.py` (a minimal SPT database) and
+  `tests/spt_installation.py` (complete SPT installations and releases).
+  The area fixture modules `tests/fixtures_forge.py`,
   `tests/fixtures_launch.py`, `tests/fixtures_profile.py`, `tests/fixtures_rpc.py`,
   `tests/fixtures_spt.py` are registered by `tests/conftest.py` through
   `pytest_plugins`. Fixture types: `tests/fixture_types.py` (Protocols for typed
@@ -2004,6 +2119,13 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
 | Variable | Effect |
 |---|---|
 | `SPTMOD_FORGE_URL` | Forge API base URL (mirrors/testing) |
+- Ownership and switch tests: `tests/test_sequences_take_out.py` (install, update,
+  disable, enable and remove in sequence), `tests/test_sequences_settings.py`
+  (edited settings), `tests/test_sequences_git_environment.py` (foreign git
+  settings and a mod's own git files), `tests/test_faults_at_every_step.py` (every
+  operation ends in the old or the new state), `tests/test_interrupted_folders.py`
+  (leftover locks, parallel operations) and `tests/test_review_sequences.py` with
+  `tests/test_review_second_look.py` (shared files, leftovers, recovery).
 | `SPTMOD_SPT_RELEASE_URL` | SPT release list endpoint (mirrors/testing); keys its own stored listing |
 | `SPTMOD_CLI` | path to `sptmod` binary (Tauri RPC driver); wins over the bundled sidecar |
 | `SPTMOD_DOWNLOAD_CACHE_MAX_GB` | cap for the download cache (default 20, fractional allowed, non-finite/invalid/≤0 falls back) |

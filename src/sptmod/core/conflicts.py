@@ -4,14 +4,15 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from sptmod.core.game_dir import PLUGINS_DIR
-from sptmod.core.models import TRAILER_MOD, Conflict, ModInfo
+from sptmod.core.game_dir import PLUGINS_DIR, detect_layout
+from sptmod.core.models import Conflict, ModInfo
 from sptmod.core.modmeta import (
     DLL_SUFFIX,
     ModMeta,
     UnsupportedRangeError,
     version_matches,
 )
+from sptmod.core.ownership import read_ledger
 from sptmod.core.repo import Repo
 
 
@@ -23,42 +24,41 @@ def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Confl
     produce no finding. For an existing file:
 
     ``tracked-file``
-        The mod of the youngest commit touching the file (``Mod`` trailer of
-        ``repo.last_touching``) owns it; the message names that mod and
-        ``mod`` carries its name. A tracked file whose last commit carries no
-        ``Mod`` trailer -- the initial commit, a snapshot -- is reported with
-        an empty ``mod`` and a message naming only the file.
+        The file is recorded; the message names the mod owning it and ``mod``
+        carries its name. A file no mod accounts for is reported with an empty
+        ``mod`` and a message naming only the file.
     ``untracked-file``
-        The file is present but not tracked; the message hints at ``adopt``.
+        The file was put there by hand; the message hints at ``adopt``.
 
     Both are errors. Findings keep the order of ``target_files``.
 
     Raises:
         GitError: git failed.
     """
+    present = [target for target in target_files if (repo.path / target).exists()]
+    if not present:
+        return []
+    ledger = read_ledger(repo, detect_layout(repo.path))
     findings: list[Conflict] = []
-    for target in target_files:
-        if not (repo.path / target).exists():
-            continue
-        commit = repo.last_touching(target)
-        if commit is None:
+    for target in present:
+        if target not in ledger.tree:
             findings.append(
                 Conflict(
                     kind="untracked-file",
                     severity="error",
                     message=(
-                        f"{target.as_posix()} is manually present and not tracked, "
-                        f"adopt it first"
+                        f"{target.as_posix()} was put there by hand, adopt it "
+                        f"as a mod or move it away first"
                     ),
                     path=target,
                 )
             )
             continue
-        owner = commit.trailers.get(TRAILER_MOD, "")
+        owner = ledger.owner(target)
         message = (
             f"{target.as_posix()} is already provided by mod {owner}"
             if owner
-            else f"{target.as_posix()} is already tracked in the repository"
+            else f"{target.as_posix()} is already there and belongs to no mod"
         )
         findings.append(
             Conflict(

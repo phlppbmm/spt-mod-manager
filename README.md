@@ -1,14 +1,13 @@
 # sptmod
 
 A mod manager for SPT (Single Player Tarkov) that keeps the whole game directory in a git
-repository, so every install, update, removal and profile change is a commit you can inspect
-and revert.
+repository, so every install, update, removal and profile change is a commit you can inspect.
 
 ## ⚠️ Prototype — back up your game directory first
 
-sptmod is an early prototype. It writes into your SPT installation, creates commits and reverts
-files. **Make a full backup of the game directory before you point sptmod at it**, and do not
-run it against an installation you cannot afford to lose.
+sptmod is an early prototype. It writes into your SPT installation, creates commits, and replaces
+and deletes files. **Make a full backup of the game directory before you point sptmod at it**, and
+do not run it against an installation you cannot afford to lose.
 
 ## What it is
 
@@ -17,9 +16,12 @@ run it against an installation you cannot afford to lose.
   `<runtime>/user/profiles/*.json`, `BepInEx/plugins/**`, `BepInEx/config/**`,
   and `BepInEx/patchers/**` (where `<runtime>` is detected per game version:
   `SPT_Runtime/` for 4.1+ or `SPT/` for 4.0).
-- **Every install is revertible.** Each mod is one commit with `Mod-*` trailers; removing or
-  disabling a mod is a revert, enabling it again is a cherry-pick. Nothing is moved into a
+- **Every install can be taken back.** Each mod is one commit with `Mod-*` trailers. Removing or
+  disabling a mod deletes every file it owns, whichever of its versions brought it, and enabling
+  it again puts the last active version back, edited settings included. Nothing is moved into a
   `.disabled` folder, the history is the state.
+- **All or nothing.** A change that fails or is interrupted is undone, at the latest with the next
+  sptmod operation. Settings files you edited inside a mod survive its updates.
 - **Profiles are versioned along.** `sptmod snapshot` commits the player profiles and the
   BepInEx configs, and `sptmod check` reports mod content (items, traders, quests) that a
   profile still references before you remove a mod.
@@ -170,7 +172,7 @@ cache resets and game directory switches.
 | `sptmod update [NAME...] [--check] [--force] [--yes]` | Update installed mods to the versions Forge recommends; `--check` only reports them. |
 | `sptmod list [--all]` | Active mods; `--all` includes disabled and removed ones. |
 | `sptmod files NAME` | Files belonging to a mod. |
-| `sptmod remove NAME [--force] [--yes]` | Revert the mod's files after the profile check. |
+| `sptmod remove NAME [--force] [--yes]` | Delete the mod's files after the profile check. |
 | `sptmod disable NAME` / `sptmod enable NAME` | Take a mod out of the game directory and bring it back. |
 | `sptmod adopt PATH [--name] [--version]` | Take a manually installed mod folder or DLL into the repository. |
 | `sptmod status` | Interpret the working tree: changed profiles, changed configs, manually installed mods. |

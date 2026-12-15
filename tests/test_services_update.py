@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from conftest import forge_trailers
 from fixture_types import InstallCommit, JsonDict, MakeArchive
 from forge_json import current_version_json, success_envelope
+from game_sequences import capture
 from sptmod.cli import app as cli_app
 from sptmod.core import services
 from sptmod.core.errors import (
@@ -843,7 +844,7 @@ def test_cli_update_applies_only_when_the_user_agrees(
     assert download.call_count == expected_new_commits
 
 
-def test_update_mod_says_which_file_it_could_not_replace_and_commits_nothing(
+def test_update_mod_says_which_file_it_could_not_replace_and_changes_nothing(
     clean_repo: Repo,
     client_factory: Callable[..., ForgeClient],
     respx_router: respx.MockRouter,
@@ -855,8 +856,8 @@ def test_update_mod_says_which_file_it_could_not_replace_and_commits_nothing(
 
     The folder of the installed mod is read-only, so the update cannot delete the file the
     new version no longer ships. The message has to name that file and what the system said
-    instead of letting the raw operating system error reach the caller, and nothing may be
-    committed.
+    instead of letting the raw operating system error reach the caller, and the previous
+    version has to be in place as the message says.
     """
     install_commit(
         clean_repo,
@@ -882,7 +883,7 @@ def test_update_mod_says_which_file_it_could_not_replace_and_commits_nothing(
         return_value=httpx.Response(200, content=body, headers={"Content-Length": str(len(body))})
     )
     client = client_factory()
-    commits_before = len(clean_repo.log())
+    before = capture(clean_repo.path)
     obstacle = clean_repo.path / "SPT/user/mods/CoolMod"
     obstacle.chmod(0o555)
 
@@ -894,7 +895,6 @@ def test_update_mod_says_which_file_it_could_not_replace_and_commits_nothing(
 
     assert str(failure.value) == (
         "The mod files could not be written: Permission denied. The change stopped at "
-        "SPT/user/mods/CoolMod/old_only.txt; your previous files are one snapshot back."
+        "SPT/user/mods/CoolMod/old_only.txt; your previous files are back."
     )
-    assert len(clean_repo.log()) == commits_before
-    assert (clean_repo.path / "SPT/user/mods/CoolMod/old_only.txt").read_text() == "old text"
+    assert not capture(clean_repo.path).differences(before)

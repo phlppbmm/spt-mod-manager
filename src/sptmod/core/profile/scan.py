@@ -14,6 +14,7 @@ from sptmod.core.models import (
     ProfileResidue,
     ResidueCategory,
 )
+from sptmod.core.ownership import read_ledger
 from sptmod.core.profile.categories import (
     CATEGORIES,
     CHARACTERS,
@@ -22,7 +23,7 @@ from sptmod.core.profile.categories import (
     Scope,
 )
 from sptmod.core.profile.files import ParsedProfile, parse_profile, profile_paths
-from sptmod.core.profile.ids import ModIds, all_ids, collect_mod_ids
+from sptmod.core.profile.ids import ModIds, all_ids, collect_file_ids
 from sptmod.core.profile.nodes import Hits, dict_at, item_closure, list_at
 from sptmod.core.repo import Repo
 
@@ -123,7 +124,7 @@ def find_residues(profile_path: Path, ids: ModIds) -> list[ProfileResidue]:
 def check_all(repo: Repo, layout: GameLayout) -> CheckResult:
     """Check every active mod against every profile without changing anything.
 
-    Collects the IDs of each active mod from its install commit and searches
+    Collects the IDs of each active mod from the files it owns and searches
     them in every profile returned by :func:`profile_paths`. Neither the
     repository nor the profiles are modified.
 
@@ -136,8 +137,12 @@ def check_all(repo: Repo, layout: GameLayout) -> CheckResult:
         if (parsed := parse_profile(path)) is not None
     ]
     result = CheckResult()
-    for name, commit in _active_mod_commits(repo).items():
-        ids = collect_mod_ids(repo, commit, layout)
+    names = _active_mods(repo)
+    if not names:
+        return result
+    ledger = read_ledger(repo, layout)
+    for name in names:
+        ids = collect_file_ids(repo, ledger.commit, ledger.owned(name), layout)
         result.warnings.extend(f"{name}: {warning}" for warning in ids.warnings)
         residues = [
             residue for profile in profiles for residue in _residues_in(profile, ids)
@@ -287,15 +292,15 @@ def _string_residue(
     ]
 
 
-def _active_mod_commits(repo: Repo) -> dict[str, str]:
-    """Return the newest commit hash per active mod, newest mod first."""
+def _active_mods(repo: Repo) -> list[str]:
+    """Return the names of the active mods, newest first."""
     heads: dict[str, CommitInfo] = {}
     for commit in repo.log():
         name = commit.trailers.get(TRAILER_MOD, "")
         if name:
             heads.setdefault(name, commit)
-    return {
-        name: head.hash
+    return [
+        name
         for name, head in heads.items()
         if head.trailers.get(TRAILER_MOD_STATE, "") in ACTIVE_STATES
-    }
+    ]

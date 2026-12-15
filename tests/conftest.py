@@ -15,6 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from fixture_types import InstallCommit, JsonDict, MakeArchive
+from spt_database import write_vanilla_database
 from sptmod.cli import app
 from sptmod.core import game_dir, services
 from sptmod.core.game_dir import GameProcess, ProcessSighting, detect_layout
@@ -274,7 +275,10 @@ def clean_repo(initialized_repo: Repo, monkeypatch: pytest.MonkeyPatch) -> Repo:
     (stubbed) service. Reused by tests of ``install_from_archive``,
     ``list_mods``, ``mod_files``, ``remove_mod`` and ``history``, which all
     need a clean tree with a known "time zero" to build further commits on.
+    SPT's own database is part of the baseline, as in every real installation;
+    a profile cleanup needs it to tell mod content from vanilla content.
     """
+    write_vanilla_database(initialized_repo.path)
     date = "2024-01-01T00:00:00+00:00"
     monkeypatch.setenv("GIT_AUTHOR_DATE", date)
     monkeypatch.setenv("GIT_COMMITTER_DATE", date)

@@ -16,6 +16,7 @@ import pytest
 
 from conftest import clean_repo_at, legacy_whitelist_repo
 from fixture_types import InstallCommit, MakeArchive
+from game_sequences import capture
 from sptmod.core import game_dir, services, workspace
 from sptmod.core.errors import (
     ArchiveError,
@@ -403,7 +404,7 @@ def test_install_cleans_up_the_temp_dir_after_failure(
     """install_from_archive cleans up the staging directory even when it raises ArchiveError.
 
     When anchor search fails (archive has no mod anchor), staging_dir() is empty and the
-    game directory unchanged.
+    game directory unchanged, apart from the lock file the first operation creates.
     """
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     # No SPT/user/mods or BepInEx/plugins anchor in this archive: extraction
@@ -415,7 +416,8 @@ def test_install_cleans_up_the_temp_dir_after_failure(
         services.install_from_archive(clean_repo.path, archive)
 
     assert not list(workspace.staging_dir().iterdir())
-    assert _tree_listing(clean_repo.path) == before
+    assert _tree_listing(clean_repo.path) - before <= {Path(workspace.LOCK_FILE_NAME)}
+    assert before <= _tree_listing(clean_repo.path)
     assert clean_repo.is_clean() is True
 
 
@@ -427,7 +429,8 @@ def test_install_leaves_the_game_dir_untouched_when_extraction_fails_partway(
 ) -> None:
     """A traversal member fails inside ``extract()`` itself (before the
     anchor step even runs), proving staging -- not the game dir -- takes the
-    partial write of a failing extraction.
+    partial write of a failing extraction. Only the lock file the first
+    operation creates may have appeared.
     """
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     archive = make_archive({"../evil.txt": "pwned"}, "zip")
@@ -436,7 +439,8 @@ def test_install_leaves_the_game_dir_untouched_when_extraction_fails_partway(
     with pytest.raises(ArchiveError):
         services.install_from_archive(clean_repo.path, archive)
 
-    assert _tree_listing(clean_repo.path) == before
+    assert _tree_listing(clean_repo.path) - before <= {Path(workspace.LOCK_FILE_NAME)}
+    assert before <= _tree_listing(clean_repo.path)
     assert clean_repo.is_clean() is True
     assert not list(workspace.staging_dir().iterdir())
 
@@ -762,7 +766,7 @@ def test_install_blocks_on_untracked_files_without_naming_changed_game_files(
         ),
     ],
 )
-def test_install_says_which_file_it_could_not_write_and_where_the_previous_ones_are(
+def test_install_says_which_file_it_could_not_write_and_leaves_everything_as_it_was(
     clean_repo: Repo, make_archive: MakeArchive, blocked: str, expected_file: str
 ) -> None:
     """install_from_archive turns a refused write into a plain ModFileWriteError.
@@ -770,8 +774,9 @@ def test_install_says_which_file_it_could_not_write_and_where_the_previous_ones_
     The game directory is made unwritable at one place -- the folder that has to take the
     new mod directory and the folder that has to take a new plugin file -- so copying the
     hybrid archive stops there. The message has to name that file and what the system said
-    instead of letting the raw operating system error reach the caller, and nothing may be
-    committed.
+    instead of letting the raw operating system error reach the caller. It also says the
+    previous files are back, so what was already copied has to be gone again, and the same
+    install works as soon as the folder takes files.
     """
     archive = make_archive(
         {
@@ -780,6 +785,7 @@ def test_install_says_which_file_it_could_not_write_and_where_the_previous_ones_
         },
         "zip",
     )
+    before = capture(clean_repo.path)
     obstacle = clean_repo.path / blocked
     obstacle.chmod(0o555)
 
@@ -791,6 +797,8 @@ def test_install_says_which_file_it_could_not_write_and_where_the_previous_ones_
 
     assert str(failure.value) == (
         "The mod files could not be written: Permission denied. The change stopped at "
-        f"{expected_file}; your previous files are one snapshot back."
+        f"{expected_file}; your previous files are back."
     )
-    assert [commit.subject for commit in clean_repo.log()] == ["chore: clean SPT 4.1.0"]
+    assert not capture(clean_repo.path).differences(before)
+    services.install_from_archive(clean_repo.path, archive)
+    assert (clean_repo.path / expected_file).is_file()

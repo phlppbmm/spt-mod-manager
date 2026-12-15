@@ -58,7 +58,8 @@ def test_apply_toggles_exactly_the_planned_mods_and_leaves_no_lock_held(
     assert mods["ToDisable"] == "disabled"
     assert mods["ToEnable"] == "enabled"
     assert mods["Untouched"] == "installed"
-    assert workspace.is_locked(clean_repo.path) is False
+    with workspace.game_lock(clean_repo.path, "the next operation", timeout=0.0):
+        assert not services.status(clean_repo.path).manual_mods
 
 
 def test_apply_disables_before_it_enables(

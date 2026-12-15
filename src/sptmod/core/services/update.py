@@ -7,7 +7,7 @@ rather than touched.
 """
 
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -16,6 +16,7 @@ from sptmod.core.archive import (
     extract,
     find_anchor,
 )
+from sptmod.core.change import Step, apply_change, record_files
 from sptmod.core.conflicts import (
     apply_force,
     check_dependencies,
@@ -30,7 +31,6 @@ from sptmod.core.errors import (
 from sptmod.core.forge.catalog import Catalog
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
 from sptmod.core.game_dir import (
-    BEPINEX_CONFIG_DIR,
     GameLayout,
     detect_layout,
     resolve_spt_version,
@@ -48,6 +48,7 @@ from sptmod.core.modmeta import (
     ModMeta,
     build_trailers,
 )
+from sptmod.core.ownership import SNAPSHOT_PREFIX, handover_trailers, read_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
@@ -55,14 +56,11 @@ from sptmod.core.services.common import (
     blocked_message,
     current_mods,
     for_game_layout,
-    install_commit,
-    mod_prefixes,
+    layout_sources,
     prefixed_progress,
-    prune_empty,
     report_step,
     required_spt_version,
     resolve_mod,
-    write_mod_files,
 )
 from sptmod.core.services.install_archive import (
     read_meta,
@@ -71,9 +69,11 @@ from sptmod.core.services.install_forge import (
     download_entry,
 )
 from sptmod.core.services.state import (
+    check_installable,
     ensure_installable,
     list_mods,
 )
+from sptmod.core.services.update_files import agreed_files, plan_file_update
 from sptmod.core.workspace import (
     game_lock,
     staging_dir,
@@ -81,7 +81,6 @@ from sptmod.core.workspace import (
 
 # The public surface of this module: the service functions behind the CLI and
 # the RPC adapter, their result types, and the constants consumers read.
-
 
 @dataclass(frozen=True)
 class UpdateCandidate:
@@ -225,8 +224,10 @@ def update_mod(
     carries the full trailer set with ``Mod-State: updated``,
     ``Mod-Previous-Version`` set to the old version, ``Mod-Source`` set to the
     download URL and the Forge IDs of the new version. Files below
-    ``BepInEx/config/`` are never touched, so the settings of the mod survive
-    the update.
+    ``BepInEx/config/`` are never touched, and a settings file inside the mod
+    that was edited since the mod brought it keeps its content, also where the
+    new version keeps it at another place. Warnings name the edited files the new
+    version ships other defaults for, moved or does not have any more.
 
     A mod Forge reports no applicable update for is left untouched and reported
     as a no-op through ``notice``, which also covers a blocked update and a mod
@@ -248,7 +249,8 @@ def update_mod(
     Raises:
         NotAGameDirError: ``path`` is no SPT game directory or its SPT version
             cannot be determined.
-        ModNotFoundError: no active mod matches ``name``.
+        ModNotFoundError: no active mod matches ``name``, or it was disabled or
+            removed while the new version was downloaded.
         AmbiguousModError: several mods match ``name``.
         ArchiveError: the update has no download link, or its archive is
             incomplete, unreadable or unsafe.
@@ -259,7 +261,7 @@ def update_mod(
         DependencyError: a dependency check blocks the update and ``force`` is
             not set.
         ModFileWriteError: a file of the new version could not be written
-            into the game directory.
+            into the game directory; the previous version is in place.
         ForgeUnavailableError: the Forge API or the download URL is
             unreachable.
         ForgeApiError: the Forge API answered with an error envelope.
@@ -366,9 +368,8 @@ def _apply_update(
 ) -> UpdateResult:
     game_layout = detect_layout(path)
     repo = Repo(path)
-    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
-    mod = resolve_mod(active, name)
-    ensure_installable(repo)
+    mod = _active_mod(repo, name)
+    check_installable(repo)
 
     report = _query_updates(path, [mod.name], db_path, client)
     candidate = next(
@@ -382,7 +383,6 @@ def _apply_update(
         )
 
     reporter = prefixed_progress(progress, f"{mod.name} {candidate.new_version}")
-    obsolete = _replaceable_files(repo, mod)
 
     with tempfile.TemporaryDirectory(prefix="sptmod-", dir=staging_dir()) as temp_name:
         temp = Path(temp_name)
@@ -410,24 +410,28 @@ def _apply_update(
 
         with game_lock(path, f"updating {mod.name}", reporter):
             ensure_installable(repo)
+            mod = _active_mod(repo, mod.name)
 
             report_step(
                 reporter, InstallStep.CONFLICTS, "checking conflicts and dependencies"
             )
+            ledger = read_ledger(repo, game_layout)
+            shipped = record_files(repo, layout_sources(layout))
             warnings = _check_update_conflicts(
-                repo, game_layout, layout, meta, mod, force
+                repo, game_layout, layout, meta, mod, force, agreed_files(ledger, mod.name, shipped)
             )
 
-            removed = [file for file in obsolete if file not in set(layout.files)]
+            files = plan_file_update(
+                ledger,
+                game_layout,
+                mod.name,
+                shipped,
+                {other.name for other in list_mods(path)} - {mod.name},
+            )
+            warnings.extend(files.warnings)
             report_step(
                 reporter, InstallStep.COPY, f"copying {len(layout.files)} files"
             )
-            write_mod_files(path, layout, removed)
-            for directory in sorted(
-                {(path / file).parent for file in removed}, reverse=True
-            ):
-                prune_empty(path, directory, mod_prefixes(game_layout))
-
             report_step(
                 reporter,
                 InstallStep.COMMIT,
@@ -444,14 +448,26 @@ def _apply_update(
                 guid=meta.guid,
                 source=candidate.link,
             )
-            commit_hash = repo.commit(
-                f"mod: {mod.name} {mod.version} → {candidate.new_version}",
-                trailers={
-                    **build_trailers(draft),
-                    TRAILER_MOD_PREVIOUS_VERSION: mod.version,
-                },
-                paths=[*removed, *layout.files],
-            )
+            steps = [
+                Step(
+                    message=f"mod: {mod.name} {mod.version} → {candidate.new_version}",
+                    trailers={
+                        **build_trailers(draft),
+                        TRAILER_MOD_PREVIOUS_VERSION: mod.version,
+                        **handover_trailers(ledger, mod.name, files.changes, dropped=files.dropped),
+                    },
+                    changes=files.changes,
+                )
+            ]
+            if files.carried:
+                # On their own, so the new defaults stay known as such.
+                steps.append(
+                    Step(
+                        message=f"{SNAPSHOT_PREFIX}settings of {mod.name} moved",
+                        changes=files.carried,
+                    )
+                )
+            commit_hash = apply_change(repo, f"updating {mod.name}", steps)[0]
 
     report_step(
         reporter,
@@ -469,18 +485,15 @@ def _apply_update(
     )
 
 
-def _replaceable_files(repo: Repo, mod: ModInfo) -> list[Path]:
-    """Return the files of ``mod`` an update may delete.
+def _active_mod(repo: Repo, name: str) -> ModInfo:
+    """Return the active mod ``name``.
 
-    These are the files its youngest descriptive commit added, without the
-    BepInEx configs, which an update never touches.
+    Raises:
+        ModNotFoundError: no active mod carries that name.
+        AmbiguousModError: several mods differ only in casing.
     """
-    return [
-        entry.path
-        for entry in repo.show_files(install_commit(repo, mod.name))
-        if entry.change != "deleted"
-        and not entry.path.is_relative_to(BEPINEX_CONFIG_DIR)
-    ]
+    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
+    return resolve_mod(active, name)
 
 
 def _check_update_conflicts(
@@ -490,11 +503,13 @@ def _check_update_conflicts(
     meta: ModMeta,
     mod: ModInfo,
     force: bool,
+    agreed: Collection[Path],
 ) -> list[Conflict]:
     """Run the install checks of an update, ignoring the mod's own files.
 
     The new version overwrites the files of the old one by design, so file
-    conflicts with the mod being updated are not findings.
+    conflicts with the mod being updated are not findings, and neither are the
+    files ``agreed`` a mod written over it has just the same.
     """
     active = [
         other
@@ -506,7 +521,7 @@ def _check_update_conflicts(
             *[
                 finding
                 for finding in check_file_conflicts(repo, layout.files)
-                if finding.mod != mod.name
+                if finding.mod != mod.name and finding.path not in agreed
             ],
             *check_dll_duplicates(repo.path, layout.files),
             *check_dependencies(active, meta),

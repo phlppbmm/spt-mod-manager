@@ -50,6 +50,11 @@ TRAILER_MOD_FORGE_VERSION_ID: Final = "Mod-Forge-Version-Id"
 TRAILER_MOD_GUID: Final = "Mod-Guid"
 TRAILER_MOD_STATE: Final = "Mod-State"
 TRAILER_MOD_PREVIOUS_VERSION: Final = "Mod-Previous-Version"
+# Files whose owner changes although their content does not, which the commit
+# itself cannot show: ones the mod ships just as they were there already, and
+# ones it does not ship any more but somebody else does.
+TRAILER_MOD_SHARED_FILES: Final = "Mod-Shared-Files"
+TRAILER_MOD_DROPPED_FILES: Final = "Mod-Dropped-Files"
 
 MOD_TRAILER_KEYS: Final[tuple[str, ...]] = (
     TRAILER_MOD,

@@ -6,13 +6,17 @@ status. The guard :func:`ensure_installable` and the lock-free
 :func:`take_snapshot` live here too, because both build on :func:`status`.
 """
 
-from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.errors import DirtyTreeError, GitError
+from sptmod.core.errors import (
+    DirtyTreeError,
+    GitError,
+    OperationInProgressError,
+)
 from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
     GameLayout,
@@ -29,16 +33,16 @@ from sptmod.core.models import (
     ModFile,
     ModInfo,
 )
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, read_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     GAME_FILES_SNAPSHOT,
-    SNAPSHOT_PREFIX,
     current_mods,
-    last_touching_mod,
     mod_prefix_of,
     owning_mod_dir,
     resolve_mod,
 )
+from sptmod.core.services.removal import mod_folders, remove_leftovers
 from sptmod.core.workspace import game_lock
 
 _SNAPSHOT_TIME_FORMAT: Final = "%Y-%m-%d %H:%M:%S"
@@ -119,7 +123,7 @@ def mod_files(path: Path, name: str) -> list[ModFile]:
     """Return the files touched by the youngest commit of mod ``name``.
 
     For an active mod these are the files its install commit added; for a
-    disabled or removed mod they are the deletions of the revert commit.
+    disabled or removed mod they are the files that were deleted with it.
 
     Raises:
         ModNotFoundError: no mod matches ``name``.
@@ -178,6 +182,11 @@ def status(path: Path) -> StatusReport:
     repo = Repo(path)
     repo.write_whitelist(layout)
     raw = repo.status()
+    ledger = read_ledger(repo, layout) if repo.head() else Ledger("", {})
+    # Mods write runtime data -- editor defaults, generated overrides -- into
+    # their own directory while the game runs. Those files are neither a manual
+    # install nor tampering.
+    active = mod_folders(ledger, layout, {mod.name for mod in current_mods(repo) if mod.state in ACTIVE_STATES})
     modified_profiles: list[Path] = []
     modified_configs: list[Path] = []
     changed_rest: list[Path] = []
@@ -191,18 +200,16 @@ def status(path: Path) -> StatusReport:
         _group_snapshot_path(
             entry, layout, modified_profiles, modified_configs, changed_rest
         )
-    changed_in = _active_mod_dirs(repo, changed_rest, layout)
     for entry in changed_rest:
-        if owning_mod_dir(entry, layout) in changed_in:
+        if owning_mod_dir(entry, layout) in active:
             modified_mod_settings.append(entry)
-        elif last_touching_mod(repo, entry):
+        elif ledger.owner(entry):
             other_modified.append(entry)
         else:
             game_files_changed.append(entry)
 
-    owned = _active_mod_dirs(repo, raw.untracked, layout)
     for entry in raw.untracked:
-        if owning_mod_dir(entry, layout) in owned:
+        if owning_mod_dir(entry, layout) in active:
             continue
         prefix = mod_prefix_of(entry, layout)
         if prefix is not None:
@@ -286,6 +293,20 @@ def secure_updated_files(repo: Repo, report: StatusReport) -> None:
         repo.commit(_MOD_SETTINGS_MESSAGE, paths=report.modified_mod_settings)
 
 
+def check_installable(repo: Repo) -> None:
+    """Run :func:`ensure_installable` before a download or an extraction starts.
+
+    Skipped while another operation holds the game directory: its unfinished
+    files are nothing to judge, and the check runs again before anything is
+    changed.
+    """
+    with (
+        suppress(OperationInProgressError),
+        game_lock(repo.path, "checking the game folder", timeout=0),
+    ):
+        ensure_installable(repo)
+
+
 def ensure_installable(repo: Repo) -> None:
     """Ensure the game is closed and the working tree is clean.
 
@@ -296,13 +317,16 @@ def ensure_installable(repo: Repo) -> None:
     game files an SPT update rewrote or deleted; after the latter the SPT
     version is read again and stored, because an update usually raises it. The
     whitelist is refreshed first, so a repository from an older version brings
-    the program files it never tracked into that same commit.
+    the program files it never tracked into that same commit. Files of a
+    disabled or removed mod an older version left behind are deleted.
     Only untracked files the manager cannot account for (manually copied mods)
     and changed mod files no active mod owns stop the operation, in plain
-    language.
+    language. The caller holds the lock of the game directory.
     """
     ensure_game_not_running()
-    repo.write_whitelist(detect_layout(repo.path))
+    layout = detect_layout(repo.path)
+    repo.write_whitelist(layout)
+    remove_leftovers(repo, layout)
     if repo.is_clean():
         return
     report = status(repo.path)
@@ -345,27 +369,3 @@ def _group_snapshot_path(
         configs.append(entry)
     else:
         rest.append(entry)
-
-
-def _active_mod_dirs(
-    repo: Repo, entries: Sequence[Path], layout: GameLayout
-) -> set[Path]:
-    """Return the directories among ``entries`` an active mod provides.
-
-    Mods write runtime data -- editor defaults, generated overrides -- into
-    their own directory while the game runs. Those files are neither a manual
-    install nor tampering, so callers drop them.
-    """
-    candidates = {
-        directory
-        for entry in entries
-        if (directory := owning_mod_dir(entry, layout)) is not None
-    }
-    if not candidates:
-        return candidates
-    active = {mod.name for mod in current_mods(repo) if mod.state in ACTIVE_STATES}
-    return {
-        directory
-        for directory in candidates
-        if last_touching_mod(repo, directory) in active
-    }

@@ -4,7 +4,7 @@ Registered through ``pytest_plugins`` in :mod:`conftest`.
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import httpx
@@ -15,6 +15,7 @@ from conftest import clean_repo_at
 from fixture_types import JsonDict, MakeArchive, MakeSptRelease
 from github_json import asset_json, release_json, release_without_asset_json
 from pe_builder import build_synthetic_exe, write_server_exe
+from spt_database import database_files, write_vanilla_database
 from sptmod.core import services
 from sptmod.core.sptrelease.client import DEFAULT_RELEASES_URLS
 
@@ -35,6 +36,19 @@ OTHER_SERIES = "4.2.0"
 BUILD = "40743"
 OTHER_BUILD = "40999"
 
+# The BepInEx runtime and the loader in the game root: without them an
+# installation starts no mod, so every complete one has them.
+LOADER_AND_CORE_FILES = (
+    "BepInEx/core/BepInEx.dll",
+    "winhttp.dll",
+    "doorstop_config.ini",
+    "LICENSE-BepInEx.txt",
+)
+
+# The server next to ``SPT.Server.exe``: the one for Linux and the library both
+# of them start.
+SERVER_FILES = ("SPT_Runtime/SPT.Server.Linux", "SPT_Runtime/SPT.Server.dll")
+
 # A file of the program set that lies below a mod path too, so a force-install
 # can write over it.
 SPT_OWN_PLUGIN = "BepInEx/plugins/spt/spt-core.dll"
@@ -44,7 +58,7 @@ def spt_release_members(version: str, client_build: str) -> dict[str, str | byte
     """Return the members an SPT release archive ships, keyed by member name.
 
     Mirrors what the published archives hold: the runtime directory with the
-    server executable, the core configuration naming the Escape from Tarkov
+    server for both systems and its library, the core configuration naming the Escape from Tarkov
     version and the static database, SPT's own client files below
     ``BepInEx``, the BepInEx runtime and the Doorstop loader files of the
     archive root. The last four members are the ones an installation must
@@ -57,6 +71,9 @@ def spt_release_members(version: str, client_build: str) -> dict[str, str | byte
     """
     return {
         "SPT_Runtime/SPT.Server.exe": build_synthetic_exe(version),
+        "SPT_Runtime/SPT.Server.Linux": f"\x7fELF server of {version}",
+        "SPT_Runtime/SPT.Server.dll": f"server code of {version}",
+        **database_files("SPT_Runtime"),
         "SPT_Runtime/SPT_Data/configs/core.json": json.dumps(
             {"projectName": "SPT", "compatibleTarkovVersion": f"0.16.9.{client_build}"}
         ),
@@ -235,15 +252,34 @@ def spt_release_sources(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[SptRe
         yield tuple(SptReleaseSource(router, url) for url in DEFAULT_RELEASES_URLS)
 
 
+def write_loader_and_core(root: Path, version: str = INSTALLED) -> None:
+    """Write the BepInEx runtime and the loader files of SPT ``version`` into ``root``."""
+    _write_members(root, version, LOADER_AND_CORE_FILES)
+
+
+def _write_members(root: Path, version: str, names: Iterable[str]) -> None:
+    """Write the text files ``names`` of the release ``version`` into ``root``."""
+    members = spt_release_members(version, DEFAULT_CLIENT_BUILD)
+    for name in names:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(members[name]), encoding="utf-8")
+
+
 @pytest.fixture
 def spt_game_dir(fake_game_dir_runtime: Path) -> Path:
     """A tracked SPT 4.1.0 installation with a readable client build.
 
     The 4.1+ ``SPT_Runtime`` layout with a server executable carrying the
-    version, an ``EscapeFromTarkov.exe`` carrying build ``40743`` and one
-    baseline commit -- the state a version change starts from.
+    version, the rest of the server and its database, the BepInEx runtime and the loader, an ``EscapeFromTarkov.exe``
+    carrying build ``40743`` and one baseline commit -- the state a version
+    change starts from. SPT's own plugin and patcher are left out, so a release
+    also adds files.
     """
-    write_server_exe(fake_game_dir_runtime, "SPT_Runtime", "4.1.0")
+    write_server_exe(fake_game_dir_runtime, "SPT_Runtime", INSTALLED)
+    _write_members(fake_game_dir_runtime, INSTALLED, SERVER_FILES)
+    write_vanilla_database(fake_game_dir_runtime, "SPT_Runtime")
+    write_loader_and_core(fake_game_dir_runtime)
     write_client_exe(fake_game_dir_runtime)
     clean_repo_at(fake_game_dir_runtime)
     return fake_game_dir_runtime

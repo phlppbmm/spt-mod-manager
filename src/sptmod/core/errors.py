@@ -126,7 +126,8 @@ class GitMissingError(SptmodError):
 class GitError(SptmodError):
     """A git operation failed.
 
-    Carries the conflicting paths for failed revert/cherry-pick operations.
+    ``conflicting_paths`` names the files that stood in the way of the
+    operation, where there were any.
     """
 
     def __init__(self, message: str, conflicting_paths: Sequence[Path] = ()) -> None:

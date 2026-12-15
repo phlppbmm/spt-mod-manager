@@ -1,4 +1,4 @@
-"""Tests for Repo.show_files, Repo.show_file_content and Repo.last_touching."""
+"""Tests for Repo.show_files and Repo.show_file_content."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -146,77 +146,3 @@ def test_show_file_content_on_a_binary_blob_raises_git_error(
 
     with pytest.raises(GitError):
         initialized_repo.show_file_content(commit_hash, binary_relative)
-
-
-def test_last_touching_returns_the_most_recent_commit_with_trailers(
-    initialized_repo: Repo,
-) -> None:
-    """Repo.last_touching returns most recent commit with populated trailers.
-
-    Commits file (v1.0.0), updates to v2 (v1.1.0). Calls last_touching(RELATIVE).
-    Returns commit with hash=update_hash, trailers["Mod-Version"]="1.1.0".
-    """
-    _write(initialized_repo, RELATIVE, "v1\n")
-    initialized_repo.commit(
-        "mod: ModA install",
-        trailers={"Mod": "ModA", "Mod-Version": "1.0.0"},
-        paths=[RELATIVE],
-    )
-    _write(initialized_repo, RELATIVE, "v2\n")
-    update_hash = initialized_repo.commit(
-        "mod: ModA update",
-        trailers={"Mod": "ModA", "Mod-Version": "1.1.0"},
-        paths=[RELATIVE],
-    )
-
-    result = initialized_repo.last_touching(RELATIVE)
-
-    assert result is not None
-    assert result.hash == update_hash
-    assert result.trailers["Mod-Version"] == "1.1.0"
-
-
-def test_last_touching_follows_up_to_a_delete_commit(initialized_repo: Repo) -> None:
-    """Repo.last_touching includes delete commits in history search.
-
-    Commits file install, then delete commit. Calls last_touching(RELATIVE).
-    Returns delete commit (remove_hash) with trailers["Mod-State"]="removed".
-    """
-    _write(initialized_repo, RELATIVE, "v1\n")
-    initialized_repo.commit(
-        "mod: ModA install",
-        trailers={"Mod": "ModA", "Mod-Version": "1.0.0"},
-        paths=[RELATIVE],
-    )
-    (initialized_repo.path / RELATIVE).unlink()
-    remove_hash = initialized_repo.commit(
-        "mod: ModA remove",
-        trailers={"Mod": "ModA", "Mod-State": "removed"},
-        paths=[RELATIVE],
-    )
-
-    result = initialized_repo.last_touching(RELATIVE)
-
-    assert result is not None
-    assert result.hash == remove_hash
-    assert result.trailers["Mod-State"] == "removed"
-
-
-def test_last_touching_returns_none_for_an_untouched_path(
-    initialized_repo: Repo,
-) -> None:
-    """Repo.last_touching returns None when path has no commit history.
-
-    Commits one file, then calls last_touching on a different path that was
-    never committed. Must return None (untouched edge case).
-    """
-    _write(initialized_repo, RELATIVE, "v1\n")
-    initialized_repo.commit(
-        "mod: ModA install",
-        trailers={"Mod": "ModA", "Mod-Version": "1.0.0"},
-        paths=[RELATIVE],
-    )
-
-    result = initialized_repo.last_touching(Path("SPT/user/mods/NeverTouched/file.txt"))
-
-    assert result is None

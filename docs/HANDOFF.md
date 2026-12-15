@@ -27,8 +27,9 @@ that crashes the server.
 
 **Core idea:** Turn the SPT game directory into a git repository with a
 whitelist `.gitignore` that tracks only mod paths and profiles. Each mod is
-one commit with structured trailers. Remove a mod = revert, disable = revert,
-re-enable = cherry-pick. The git history IS the mod list. Player profiles
+one commit with structured trailers. Removing or disabling a mod deletes the
+files it owns in a new commit; enabling it puts its last active files back in
+another one. The git history IS the mod list. Player profiles
 version together with mods, so rollback is atomic. Git is the only source of
 truth — no separate registry.
 
@@ -163,7 +164,7 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 | `browse [--installed\|--available\|--all] [--compatible]` | Frontend's three lists as CLI table. "installed" = active mod with `Mod-Forge-Id` or name match; "available" = cached, not installed. |
 | `install MOD [--version V] [--force] [--yes]` | **Main path.** Resolves version (default: latest compatible with detected SPT version), queries `/mods/dependencies`, shows install plan (mod + missing deps + sizes), downloads all archives with progress, installs in dependency order. One commit per mod with `Mod-Forge-Id` set. Conflict/profile rules (§6) apply unchanged. With `--yes`, skips confirmation prompts. |
 | `install --file ARCHIVE [--name] [--version] [--force] [--yes]` | Local archive install (CLI-only convenience feature, absent from frontend). Attempts Forge match by name/version; sets `Mod-Forge-Id` if unique match found. |
-| `update [NAME...] [--check] [--force] [--yes]` | `/mods/updates` check for installed mods; `--check` displays only. Update = download new archive, replace old mod files in single commit (`mod: SAIN 3.2.1 → 3.3.0`), set `Mod-Previous-Version` trailer. Config under `BepInEx/config/` left untouched. |
+| `update [NAME...] [--check] [--force] [--yes]` | `/mods/updates` check for installed mods; `--check` displays only. Update = download new archive, replace every file the mod owns in a single commit (`mod: SAIN 3.2.1 → 3.3.0`), set `Mod-Previous-Version` trailer. Config under `BepInEx/config/` left untouched; settings files inside the mod that were edited keep their content, with a warning when the new version ships another default. |
 
 ### 4b. Local Commands
 
@@ -172,8 +173,8 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 | `init [PATH] [--spt-version V] [--yes]` | Validate SPT directory (detect layout). Create whitelist `.gitignore`, run `git init`, commit baseline (`chore: init SPT <version>`) with `Spt-Version` trailer. Abort if repo exists (resumable after transient failure). Auto-adopt existing untracked mods with user confirmation. |
 | `list [--all]` | Active mods from git log via `Mod:` trailer: name, version, type, SPT constraint, state, date, short hash. `--all` includes disabled and removed. |
 | `files NAME` | Files in mod's install commit. |
-| `remove NAME [--force] [--yes]` | Profile check (§7), then `git revert --no-edit`. Revert conflict (file modified by later mod): abort cleanly, report blocking mod. Untracked files the mod wrote are deleted (runtime data). |
-| `disable NAME` / `enable NAME` | **disable** = revert with `Mod-State: disabled` trailer. **enable** = cherry-pick the youngest full-trailer commit (current version, incl. updates) with `Mod-State: enabled`. No `.disabled/` folder; all state in history. Mod state = youngest commit carrying its `Mod:` trailer. |
+| `remove NAME [--force] [--yes]` | Profile check (§7), then delete every file the mod owns, whichever of its versions brought it, in one commit. Files it was written over come back. A file another mod was written over with different content: abort cleanly, report blocking mod. Untracked files the mod wrote are deleted (runtime data). |
+| `disable NAME` / `enable NAME` | **disable** = delete the mod's files as `remove` does, with `Mod-State: disabled` trailer. **enable** = put back the files the mod owned when it was disabled (current version, edited settings included), with the full trailer set and `Mod-State: enabled`. No `.disabled/` folder; all state in history. Mod state = youngest commit carrying its `Mod:` trailer. |
 | `adopt PATH [--name] [--version]` | Register an existing untracked mod folder or DLL as an install commit. Metadata from `package.json`, else `--name`/`--version` override required. Makes legacy installs migratable. |
 | `status` | Interpret `git status --short`: changed profiles/configs (normal post-game, hint to `snapshot`), untracked files under mod paths ("manually installed", suggest adopt). |
 | `snapshot [-m MSG]` | Commit only `<runtime_dir>/user/profiles/` and `BepInEx/config/` as `snapshot: <MSG or timestamp>`. No `Mod:` trailer. |
@@ -241,8 +242,8 @@ Where `<runtime_dir>` = `SPT_Runtime` (4.1+) or `SPT` (4.0.x). The `**` form
 works correctly with real git (reinclusion inside ignored dirs). The SPT
 program set is tracked as well — every file directly in `<runtime_dir>/`
 (server and launcher executables, `.dll`, `.so`, `.json`, `.xml`) and the whole
-`<runtime_dir>/SPT_Data/` tree — so an SPT update is one commit and a downgrade
-one revert. Verify that `<runtime_dir>/user/logs/`,
+`<runtime_dir>/SPT_Data/` tree — so an SPT update is one commit and so is its
+undo. Verify that `<runtime_dir>/user/logs/`,
 `<runtime_dir>/user/cache/`, `<runtime_dir>/user/certs/`, cache and log
 directories below `SPT_Data/`, `BepInEx/cache/`, `Logs/`, `.sptmod-*` and the
 game client files remain untracked.
@@ -274,18 +275,36 @@ Forge version id (empty if no match). `Mod-Guid` = mod's GUID from
 `package.json` (empty if none). `Mod-State` ∈ `{installed, updated,
 disabled, enabled, removed}`.
 
-On update, add `Mod-Previous-Version`. Write trailers via `git
-interpret-trailers --if-exists add`; read via `git log
---format=%(trailers:...)`. Never parse trailers with regex. Reject
-multiline trailer values (`\n`, `\r`) to prevent injection.
+On update, add `Mod-Previous-Version`. Where a file changes hands without
+changing its content, name it in `Mod-Shared-Files` (shipped by the mod, but
+already there with the same bytes) or `Mod-Dropped-Files` (no longer shipped by
+an update, but kept for somebody else): a JSON list on one line, only when not
+empty. Trailers are part of the commit message from the start; read via `git log
+--format=%(trailers:...)`. Never parse trailers with regex. Reject multiline
+trailer values (`\n`, `\r`) to prevent injection.
+
+The commit that undoes an SPT change carries `Undoes: <commit>` and no `Mod`
+trailer.
+
+**File ownership:** the history decides who owns a file. The mod that wrote it
+last is the owner; what it was written over is remembered beneath and comes back
+when the owner goes. Snapshots change content, never the owner. No user or
+machine git setting, and no `.gitignore` or `.gitattributes` inside a mod, may
+change what is recorded or written back.
+
+**One switch per operation:** an operation prepares its complete new state in
+git, then switches the game directory over and moves the history last. A failure
+puts the previous files back; an interrupted operation is undone before the next
+one starts. Files, history and mod list are always completely old or completely
+new.
 
 ## 6. Conflict and Dependency Check on Install
 
 Before copying each archive file: does it already exist in the game directory?
 
-- **Tracked:** Find the mod that last touched it (`git log -1
-  --format=%(trailers:key=Mod,valueonly) -- PATH`) → report "already
-  provided by Mod X". Without `--force`, abort.
+- **Tracked:** Find the mod that owns it (§5) → report "already provided by
+  Mod X". Without `--force`, abort, also when both files are identical. Unedited
+  leftovers of the same mod, removed or disabled before, are no conflict.
 
 - **Untracked:** Report "manually installed; adopt first". Without
   `--force`, abort.
@@ -307,19 +326,19 @@ mod paths ("runtime data" written by the mod at runtime) are ignored —
 they never block and never snapshot. `remove` and `disable` delete them
 together with the mod (else the directory would resurface as foreign).
 
-**Apply lock:** Final apply step (conflict check, copy/delete, commit)
-holds an exclusive lock (`.sptmod-lock` in the game directory, ignored by
-whitelist `.gitignore`) for up to 5 minutes. Read-only operations never
-lock. Colliding applies report the blocking operation via progress
-callback.
+**Apply lock:** Final apply step (recovery of an interrupted operation,
+conflict check, switch, commit) holds an exclusive lock (`.sptmod-lock` in the
+game directory, ignored by whitelist `.gitignore`) for up to 5 minutes.
+Read-only operations never lock. Colliding applies report the blocking operation
+via progress callback.
 
 ## 7. Profile Residue Check on Remove / Check
 
-Before reverting a mod (§4b `remove`), or on standalone `check`: scan all
+Before removing a mod (§4b `remove`), or on standalone `check`: scan all
 player profiles for leftovers from that mod's custom items, traders, quests.
 
-Read the mod's install commit (from git, not the filesystem) and collect
-IDs:
+Read the db files the mod owns, or owned last when it is disabled or removed
+(from git, not the filesystem), and collect IDs:
 
 - **Item-template IDs:** 24-hex strings in the mod's `db/templates/items.json`
   (or equivalent catalog file).
@@ -332,7 +351,7 @@ Then search all profiles for residue via field lookups (e.g.
 `characters.pmc.TradersInfo` keys for traders, `characters.pmc.Quests[].qid`
 for quest progress) and string-search fallback. Report findings as warning
 (count per profile and category); without `--force`, abort removal. With
-`--force`, revert the mod; profiles unchanged (residue remains; the mod
+`--force`, remove the mod; profiles unchanged (residue remains; the mod
 itself is gone and can be re-installed later).
 
 Mod database structures vary; parse heuristically and tolerantly. Parse
@@ -349,7 +368,10 @@ src/sptmod/
     errors.py             # typed exception hierarchy
     models.py             # dataclasses, trailer keys, Progress protocol
     game_dir.py           # layout detect, SPT version chain, process check
-    repo.py               # git layer (init/commit/revert/cherry-pick/log)
+    repo.py               # git layer (init/status/trees/commits/log)
+    records.py            # file entries, commits, trailer text
+    ownership.py          # who owns which file, replayed from the history
+    change.py             # switch to a new state, rollback, recovery
     archive.py            # extract (.7z/.zip/.rar), traversal guard, anchor
     modmeta.py            # package.json parsing, trailer mapping, semver
     conflicts.py          # file/DLL/dependency/SPT-version checks
@@ -358,8 +380,9 @@ src/sptmod/
     workspace.py          # staging dir, download cache, apply lock
     services/             # all user-facing operations (pure functions; a package:
                           #   common, state, gamedir, profiles, lifecycle,
-                          #   install_archive, install_forge, update, catalog,
-                          #   transfer, modsets, fika, spt)
+                          #   removal, install_archive, install_forge, update,
+                          #   update_files, catalog, transfer, modsets,
+                          #   localsources, fika, spt, spt_undo)
     favorites.py          # favorites list, load/save
     forge/
       client.py           # Forge HTTP client (only httpx import)
@@ -455,15 +478,17 @@ untested (file-based, UI-heavy). Rust: 13 driver tests (mocked subprocess),
 - conflicts: file from other mod → abort unless `--force`, name the blocking
   mod; untracked file → suggest adopt; DLL dupe → warn; missing dep → abort;
   dep wrong version → abort; `sptVersion` mismatch → warn only.
-- remove: clean revert; revert conflict by later mod → clear error, `git
-  status` clean after.
+- remove: all files gone after install and updates; file overwritten by another
+  mod → clear error, nothing changed, `git status` clean after.
+- failure or kill at any step of an operation: complete old or complete new
+  state, at the latest after the next operation.
 - disable/enable: files gone/back; `list` shows state; `list --all` shows
   removed; enable never-installed → error; double-disable → no-op hint.
 - adopt: folder with `package.json`; DLL without metadata + override; then in
   `list` and `files`.
 - profile: fake mod with `db/templates/items.json` and trader; profile with
   an ID in inventory → `remove` aborts, counts per category; `--force`
-  reverts; `check` finds same, no change; bad db JSON → warn, continue.
+  removes; `check` finds same, no change; bad db JSON → warn, continue.
 - export/import: roundtrip; import vs. different state → correct delta;
   `--apply` installs missing via mocked Forge.
 - snapshot: only profiles/configs, mod files untouched.
@@ -480,8 +505,8 @@ untested (file-based, UI-heavy). Rust: 13 driver tests (mocked subprocess),
 - install (Forge path): e2e with mocked Forge and fake archive: commit has
   `Mod-Forge-Id`, `Mod-Forge-Version-Id`, `Mod-Source`=URL; deps as separate
   commits prior.
-- update: new version replaces old files; removed old files gone;
-  `BepInEx/config/` untouched; `Mod-Previous-Version` trailer set.
+- update: new version replaces old files; removed old files gone; edited
+  settings kept; `BepInEx/config/` untouched; `Mod-Previous-Version` trailer set.
 - RPC: every service function tested; error → correct code+details; OpenAPI
   schema generated and complete; contract parity tests pass.
 - Frontend: `transport.ts` with mocked invoke; `client.ts` type-correct to
@@ -525,7 +550,8 @@ tokens, no keyring token storage; `https://sp-mod.com/api/v0` (override via
 vs. `SPT/` (4.0); `SPT_Runtime/` is preferred when both exist. **Auto-snapshot
 on dirty tree** replaces blocking — changed profiles/configs auto-commit
 before operations; untracked mod files are never blocked (runtime data).
-**Cherry-pick on enable** instead of literal original-commit replay.
+**Ownership-based changes** — remove, disable, enable and update work on the
+files a mod owns, and every operation is one switch that completes or is undone.
 **Persistent download cache** with resume (`Range` headers), LRU eviction,
 and 20 GiB default cap (removable via Settings). **Apply lock** (`.sptmod-lock`)
 gates final operations, serializes applies, waits up to 5 minutes with

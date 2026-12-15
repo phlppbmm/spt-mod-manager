@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from sptmod.core.change import interrupted
 from sptmod.core.errors import (
     AlreadyInitializedError,
     InvalidPathError,
@@ -464,6 +465,8 @@ def launch_profile(
         ModSetIncompleteError: The bound set names mods the installation does
             not have; nothing was started.
         GameRunningError: The game is already running.
+        ModFileWriteError: An earlier operation was interrupted and could not
+            be undone; nothing was started.
         ServerPortBusyError: Another program holds the server's address.
         FikaHostUnreachableError: The Fika host does not answer as an SPT
             server.
@@ -474,6 +477,9 @@ def launch_profile(
             did not answer in time, no usable address is set for the Fika
             host, or the host knows no such profile.
     """
+    if interrupted(path):
+        with game_lock(path, "undoing an interrupted change", progress):
+            pass
     bound = None if mod_set == "skip" else _bound_set(path, profile_id, store_path)
     if bound is not None:
         _report_mod_set(path, profile_id, progress)

@@ -21,6 +21,7 @@ import pytest
 
 from fixture_types import InstallCommit
 from fixtures_profile import empty_pmc_profile
+from sptmod.core import services
 from sptmod.core.errors import GitError
 from sptmod.core.game_dir import GameLayout, detect_layout
 from sptmod.core.models import ProfileResidue, ResidueCategory
@@ -359,13 +360,13 @@ def test_check_all_keys_residues_by_mod_name_across_mods_and_profiles(
 def test_check_all_skips_removed_mods(clean_repo: Repo, install_commit: InstallCommit) -> None:
     """check_all excludes mods with Mod-State: removed from residue analysis."""
     item_x = "5c0d1b8b86f7744bb2683cf1"
-    commit_hash = install_commit(
+    install_commit(
         clean_repo,
         "ModZ",
         mod_type="server",
         files={"SPT/user/mods/ModZ/db/templates/items.json": json.dumps({item_x: {"_id": item_x, "_name": "item_x"}})},
     )
-    clean_repo.revert(commit_hash, extra_trailers={"Mod": "ModZ", "Mod-State": "removed"})
+    services.remove_mod(clean_repo.path, "ModZ")
 
     profiles_dir = clean_repo.path / "SPT" / "user" / "profiles"
     profile_with_x = empty_pmc_profile()

@@ -19,8 +19,9 @@ import pytest
 
 from conftest import clean_repo_at
 from fixture_types import InstallCommit, MakeArchive
+from game_sequences import capture
 from sptmod.core import services
-from sptmod.core.errors import DirtyTreeError
+from sptmod.core.errors import DirtyTreeError, ModFileWriteError
 from sptmod.core.game_dir import detect_layout
 from sptmod.core.repo import Repo
 
@@ -355,10 +356,11 @@ def test_enable_mod_after_disable_restores_only_the_recorded_files(
 def test_remove_mod_keeps_a_second_active_mods_files_in_a_shared_directory(
     clean_repo: Repo, install_commit: InstallCommit
 ) -> None:
-    """remove_mod deletes only the specified mod's files, preserving other mods in the dir.
+    """remove_mod deletes only what ModA is known to own while ModB uses the folder as well.
 
-    Removing ModA leaves ModB's BepInEx/plugins/SharedDir/b.txt intact and also removes
-    the untracked runtime.json because it was generated while both mods were active.
+    Removing ModA takes its a.txt and leaves ModB's b.txt intact and installed. The
+    runtime.json nobody recorded stays too: either mod may have written it, and it
+    could hold the settings of the one that remains.
     """
     install_commit(
         clean_repo,
@@ -380,8 +382,9 @@ def test_remove_mod_keeps_a_second_active_mods_files_in_a_shared_directory(
     shared_dir = clean_repo.path / "BepInEx/plugins/SharedDir"
     assert not (shared_dir / "a.txt").exists()
     assert (shared_dir / "b.txt").read_text(encoding="utf-8") == "b-content"
-    assert not runtime_file.exists()
-    assert shared_dir.is_dir()
+    assert runtime_file.read_text(encoding="utf-8") == "generated while playing"
+    assert [mod.name for mod in services.list_mods(clean_repo.path)] == ["ModB"]
+    assert not services.status(clean_repo.path).manual_mods
 
 
 # --- a directory no *active* mod owns is still a manual-mod blocker ----------
@@ -413,14 +416,18 @@ def test_a_directory_owned_only_by_a_disabled_mod_resurfaces_as_manual(
     assert manual.files == [Path("BepInEx/plugins/ClientMod/ReAdded.dll")]
 
 
-# --- runtime-data cleanup is best-effort under filesystem permission errors --
+# --- runtime data the system does not let go -----------------------------------
 
 
-def test_remove_mod_leaves_an_unremovable_leftover_in_place(clean_repo: Repo, install_commit: InstallCommit) -> None:
-    """A leftover the OS refuses to delete (its containing directory is not
-    writable) must not abort remove_mod; it simply stays. If the `except
-    OSError: continue` around the unlink were removed, this fails: the
-    PermissionError would propagate out of remove_mod instead."""
+def test_remove_mod_is_undone_when_a_leftover_cannot_be_deleted(
+    clean_repo: Repo, install_commit: InstallCommit
+) -> None:
+    """A file of the mod's own the system refuses to delete fails the whole removal.
+
+    The folder holding it is not writable. A mod shown as removed must not
+    leave files behind, so the error names the file, the mod stays installed
+    with everything it had, and removing it works once the folder allows it.
+    """
     install_commit(
         clean_repo,
         "ClientMod",
@@ -430,14 +437,18 @@ def test_remove_mod_leaves_an_unremovable_leftover_in_place(clean_repo: Repo, in
     locked_dir.mkdir(parents=True)
     leftover = locked_dir / "leftover.txt"
     leftover.write_text("generated while playing", encoding="utf-8")
+    before = capture(clean_repo.path)
     os.chmod(locked_dir, 0o555)
+
     try:
-        services.remove_mod(clean_repo.path, "ClientMod")
+        with pytest.raises(ModFileWriteError, match="ClientMod/sub/leftover.txt"):
+            services.remove_mod(clean_repo.path, "ClientMod")
     finally:
         os.chmod(locked_dir, 0o755)
 
-    assert leftover.exists()
-    assert leftover.read_text(encoding="utf-8") == "generated while playing"
+    assert not capture(clean_repo.path).differences(before)
+    services.remove_mod(clean_repo.path, "ClientMod")
+    assert not (clean_repo.path / "BepInEx/plugins/ClientMod").exists()
 
 
 def test_remove_mod_leaves_a_now_empty_dir_in_place_when_its_parent_is_locked(

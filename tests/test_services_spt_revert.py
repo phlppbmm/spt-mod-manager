@@ -22,6 +22,7 @@ from fixtures_spt import (
     release_subjects,
     unversioned_game_dir,
     write_client_exe,
+    write_loader_and_core,
 )
 from pe_builder import write_server_exe
 from sptmod.core import game_dir, services
@@ -63,22 +64,24 @@ def test_revert_puts_the_previous_release_back(
         "mod: ModA 1.0.0",
         "chore: clean SPT 4.1.0",
     ]
-    assert not (spt_game_dir / "winhttp.dll").exists()
+    assert (spt_game_dir / "winhttp.dll").read_text(encoding="utf-8") == f"doorstop of {INSTALLED}"
     assert (spt_game_dir / "BepInEx/plugins/ModA.dll").read_text(
         encoding="utf-8"
     ) == "mod"
     assert [mod.name for mod in services.list_mods(spt_game_dir)] == ["ModA"]
     assert Repo(spt_game_dir).config_get(SPT_VERSION_CONFIG_KEY) == INSTALLED
     assert result.files == [
-        ModFile(path=Path("BepInEx/core/BepInEx.dll"), change="deleted"),
+        ModFile(path=Path("BepInEx/core/BepInEx.dll"), change="modified"),
         ModFile(path=Path("BepInEx/patchers/spt-prepatch.dll"), change="deleted"),
         ModFile(path=Path("BepInEx/plugins/spt/spt-core.dll"), change="deleted"),
-        ModFile(path=Path("LICENSE-BepInEx.txt"), change="deleted"),
+        ModFile(path=Path("LICENSE-BepInEx.txt"), change="modified"),
+        ModFile(path=Path("SPT_Runtime/SPT.Server.Linux"), change="modified"),
+        ModFile(path=Path("SPT_Runtime/SPT.Server.dll"), change="modified"),
         ModFile(path=Path("SPT_Runtime/SPT.Server.exe"), change="modified"),
         ModFile(path=Path("SPT_Runtime/SPT_Data/configs/core.json"), change="modified"),
         ModFile(path=Path("SPT_Runtime/SPT_Data/database/x.json"), change="deleted"),
-        ModFile(path=Path("doorstop_config.ini"), change="deleted"),
-        ModFile(path=Path("winhttp.dll"), change="deleted"),
+        ModFile(path=Path("doorstop_config.ini"), change="modified"),
+        ModFile(path=Path("winhttp.dll"), change="modified"),
     ]
 
 
@@ -91,7 +94,12 @@ def test_revert_undoes_the_securing_of_files_an_update_outside_sptmod_wrote(
     updated``; undoing the version change means undoing that commit, and a
     version that stays unreadable is not stored.
     """
-    path = unversioned_game_dir(fake_game_dir_runtime)
+    path = fake_game_dir_runtime
+    server = path / "SPT_Runtime/SPT.Server.exe"
+    server.write_bytes(b"build without a version")
+    write_loader_and_core(path)
+    unversioned_game_dir(path)
+    server.write_bytes(b"newer build without a version")
     (path / "SPT_Runtime/SPT_Data/database/new.json").parent.mkdir(exist_ok=True)
     (path / "SPT_Runtime/SPT_Data/database/new.json").write_text("{}", encoding="utf-8")
     services.snapshot(path, "played a raid")
@@ -104,6 +112,7 @@ def test_revert_undoes_the_securing_of_files_an_update_outside_sptmod_wrote(
         "snapshot: game files updated",
     ]
     assert not (path / "SPT_Runtime/SPT_Data/database/new.json").exists()
+    assert server.read_bytes() == b"build without a version"
     assert Repo(path).config_get(SPT_VERSION_CONFIG_KEY) is None
 
 
@@ -164,7 +173,7 @@ def test_revert_twice_after_one_version_change_finds_nothing_left_to_undo(
         f"spt: {NEW}",
         "chore: clean SPT 4.1.0",
     ]
-    assert not (spt_game_dir / "winhttp.dll").exists()
+    assert (spt_game_dir / "winhttp.dll").read_text(encoding="utf-8") == f"doorstop of {INSTALLED}"
     assert Repo(spt_game_dir).config_get(SPT_VERSION_CONFIG_KEY) == INSTALLED
 
 
@@ -199,7 +208,7 @@ def test_revert_twice_after_two_version_changes_reaches_the_older_change(
         f"spt: {NEW}",
         "chore: clean SPT 4.1.0",
     ]
-    assert not (spt_game_dir / "winhttp.dll").exists()
+    assert (spt_game_dir / "winhttp.dll").read_text(encoding="utf-8") == f"doorstop of {INSTALLED}"
     assert Repo(spt_game_dir).config_get(SPT_VERSION_CONFIG_KEY) == INSTALLED
 
 
@@ -216,8 +225,10 @@ def test_revert_twice_takes_back_both_securings_of_changed_game_files(
     data = spt_game_dir / "SPT_Runtime/SPT_Data/database/loot.json"
     data.parent.mkdir(parents=True, exist_ok=True)
     data.write_text("first update", encoding="utf-8")
+    write_server_exe(spt_game_dir, "SPT_Runtime", NEW)
     services.snapshot(spt_game_dir, "after the first update")
     data.write_text("second update", encoding="utf-8")
+    write_server_exe(spt_game_dir, "SPT_Runtime", NEWEST)
     services.snapshot(spt_game_dir, "after the second update")
 
     services.revert_spt_update(spt_game_dir)
@@ -226,10 +237,12 @@ def test_revert_twice_takes_back_both_securings_of_changed_game_files(
 
     assert after_first == "first update"
     assert not data.exists()
+    assert (second.previous_version, second.version) == (NEW, INSTALLED)
     assert second.files == [
+        ModFile(path=Path("SPT_Runtime/SPT.Server.exe"), change="modified"),
         ModFile(
             path=Path("SPT_Runtime/SPT_Data/database/loot.json"), change="deleted"
-        )
+        ),
     ]
     with pytest.raises(GitError, match="There is no SPT version change to undo."):
         services.revert_spt_update(spt_game_dir)
@@ -294,20 +307,24 @@ def test_revert_says_the_folder_no_longer_matches_when_the_change_is_already_gon
 ) -> None:
     """revert_spt_update() fails in plain words when there is nothing left to take back.
 
-    The securing of a changed game file is the youngest change, but a mod
-    force-installed afterwards already wrote the earlier content back, so
-    undoing it would change nothing at all. The message names no file, because
+    The securing of an SPT update is the youngest change, but the server was
+    put back by hand since and a mod force-installed afterwards wrote the
+    earlier plugin back, so undoing it would change nothing at all. The message names no file, because
     none conflicts, and the game directory stays untouched.
     """
     path = fake_game_dir_runtime
     plugin = path / SPT_OWN_PLUGIN
     plugin.parent.mkdir(parents=True, exist_ok=True)
     plugin.write_text("shipped with SPT", encoding="utf-8")
-    write_server_exe(path, "SPT_Runtime", INSTALLED)
+    server = write_server_exe(path, "SPT_Runtime", INSTALLED).relative_to(path)
+    write_loader_and_core(path)
     write_client_exe(path)
-    clean_repo_at(path)
+    repo = clean_repo_at(path)
     plugin.write_text("rewritten by an SPT update", encoding="utf-8")
+    write_server_exe(path, "SPT_Runtime", NEW)
     services.snapshot(path, "after the update")
+    write_server_exe(path, "SPT_Runtime", INSTALLED)
+    repo.commit("chore: server put back by hand", paths=[server])
     services.install_from_archive(
         path, make_archive({SPT_OWN_PLUGIN: "shipped with SPT"}, "zip"), force=True
     )
@@ -321,6 +338,7 @@ def test_revert_says_the_folder_no_longer_matches_when_the_change_is_already_gon
     assert failure.value.conflicting_paths == []
     assert release_subjects(path) == [
         "mod: spt-core",
+        "chore: server put back by hand",
         "snapshot: game files updated",
         "chore: clean SPT 4.1.0",
     ]

@@ -5,26 +5,23 @@ place; adopting takes files that are already in the game directory and puts them
 under management without moving them.
 """
 
-from collections.abc import Sequence
+import os.path
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from sptmod.core.change import Step, apply_change
 from sptmod.core.errors import (
     ConflictError,
-    GitError,
     ModNotFoundError,
     NotAGameDirError,
 )
 from sptmod.core.game_dir import (
     PLUGINS_DIR,
-    GameLayout,
     detect_layout,
     is_spt_own_path,
 )
 from sptmod.core.models import (
     ACTIVE_STATES,
-    TRAILER_MOD,
-    TRAILER_MOD_STATE,
     ModInfo,
     ModState,
     ModType,
@@ -37,16 +34,13 @@ from sptmod.core.modmeta import (
     meta_from_dll,
     read_package_json,
 )
+from sptmod.core.ownership import handover_trailers, last_active_ledger, read_ledger
+from sptmod.core.records import TreeEntry
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     UNSET_DATE,
     current_mods,
-    install_commit,
-    last_touching_mod,
     mod_prefix_of,
-    owned_prefixes,
-    owning_mod_dir,
-    prune_empty,
     resolve_mod,
 )
 from sptmod.core.services.install_archive import (
@@ -54,9 +48,12 @@ from sptmod.core.services.install_archive import (
 )
 from sptmod.core.services.profiles import (
     CleanupResult,
+    PreparedCleanup,
+    apply_with_cleanup,
     check_profile_residue,
-    clean_profiles_inline,
+    prepare_cleanup,
 )
+from sptmod.core.services.removal import plan_removal, provided_elsewhere
 from sptmod.core.services.state import (
     ensure_installable,
 )
@@ -112,15 +109,16 @@ def remove_mod(
 ) -> RemoveResult:
     """Remove the active mod ``name`` from the game directory at ``path``.
 
-    Checks the player profiles for residue of the mod, then reverts its
-    install commit and adds the trailers ``Mod: <name>`` and
-    ``Mod-State: removed``. On a revert conflict the revert is aborted, the
-    tree is left clean, and the error lists the conflicting files and the
-    later mods that provide them.
+    Checks the player profiles for residue of the mod, then deletes every file
+    the mod owns, whichever of its versions brought it, together with what it
+    wrote itself while the game ran. Files it was written over come back. The
+    commit carries the trailers ``Mod: <name>`` and ``Mod-State: removed``.
+    When a later mod provides files of this one, nothing is changed and the
+    error lists those files and mods.
 
     With ``clean_profiles`` the profiles are cleaned of the mod first, as
     :func:`clean_profile` does it and reported in
-    :attr:`RemoveResult.cleanup`. The residue check is then skipped: what
+    :attr:`RemoveResult.cleanup`; either both happen or neither. The residue check is then skipped: what
     survives a cleanup is what no cleanup can attribute, and blocking the
     removal on it would defeat the purpose.
 
@@ -132,7 +130,7 @@ def remove_mod(
             removing it, backing up and snapshotting the changes.
 
     Returns:
-        The revert commit hash, affected files, warnings, and the cleanup result
+        The commit hash, affected files, warnings, and the cleanup result
         if profiles were cleaned.
 
     Raises:
@@ -143,9 +141,10 @@ def remove_mod(
             neither ``force`` nor ``clean_profiles`` is set.
         DirtyTreeError: the working tree has uncommitted or untracked changes.
         GameRunningError: the SPT server or client is running.
-        ModFileWriteError: a profile could not be backed up or written.
-        ConflictError: the revert conflicted with a later mod; names all
-            conflicting files and the mods providing them.
+        ModFileWriteError: a profile could not be backed up, or a file could
+            not be written or deleted; nothing has changed then.
+        ConflictError: a later mod provides files of this one; names them and
+            the mods providing them.
         GitError: git failed.
     """
     repo = Repo(path)
@@ -154,40 +153,36 @@ def remove_mod(
 
         active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
         mod = resolve_mod(active, name)
-        cleanup = clean_profiles_inline(repo, mod) if clean_profiles else None
+        removal = plan_removal(repo, detect_layout(path), mod, ModState.REMOVED)
+        prepared = prepare_cleanup(repo, mod) if clean_profiles else None
         warnings = (
-            list(cleanup.warnings)
-            if cleanup is not None
+            list(prepared.result.warnings)
+            if prepared is not None
             else check_profile_residue(repo, mod, force)
         )
-
-        try:
-            commit_hash = repo.revert(
-                mod.commit,
-                extra_trailers={
-                    TRAILER_MOD: mod.name,
-                    TRAILER_MOD_STATE: ModState.REMOVED,
-                },
-            )
-        except GitError as error:
-            raise _sequencer_conflict(repo, mod, error, "remove") from error
-        _drop_runtime_data(repo, commit_hash, detect_layout(path))
+        done, commits = apply_with_cleanup(
+            repo,
+            f"removing {mod.name}",
+            prepared or PreparedCleanup(CleanupResult(mod=mod.name)),
+            [removal.step],
+            discard=removal.runtime_data,
+        )
 
     return RemoveResult(
         name=mod.name,
-        commit=commit_hash,
-        files=[mod_file.path for mod_file in repo.show_files(commit_hash)],
+        commit=commits[-1],
+        files=[mod_file.path for mod_file in repo.show_files(commits[-1])],
         warnings=warnings,
-        cleanup=cleanup,
+        cleanup=done if clean_profiles else None,
     )
 
 
 def disable_mod(path: Path, name: str) -> ToggleResult:
     """Disable the active mod ``name`` in the game directory at ``path``.
 
-    Reverts the installed version of the mod and marks the revert with the
-    trailers ``Mod: <name>`` and ``Mod-State: disabled``, so the files leave
-    the working tree while the history keeps them. There is no ``.disabled``
+    Deletes the files of the mod the way :func:`remove_mod` does, with the
+    trailers ``Mod: <name>`` and ``Mod-State: disabled``; the history keeps
+    them for :func:`enable_mod`. There is no ``.disabled``
     folder; the state of a mod is the state of its youngest commit.
 
     A mod that is not active is left untouched and reported as a no-op through
@@ -199,8 +194,9 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
         AmbiguousModError: several mods match ``name``; the error lists them.
         DirtyTreeError: the working tree has uncommitted or untracked changes.
         GameRunningError: the SPT server or client is running.
-        ConflictError: the revert conflicted with a later mod; names all
-            conflicting files and the mods providing them.
+        ConflictError: a later mod provides files of this one; names them and
+            the mods providing them.
+        ModFileWriteError: a file could not be deleted; nothing has changed.
         GitError: git failed.
     """
     repo = Repo(path)
@@ -214,17 +210,13 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
             )
         ensure_installable(repo)
 
-        try:
-            commit_hash = repo.revert(
-                mod.commit,
-                extra_trailers={
-                    TRAILER_MOD: mod.name,
-                    TRAILER_MOD_STATE: ModState.DISABLED,
-                },
-            )
-        except GitError as error:
-            raise _sequencer_conflict(repo, mod, error, "disable") from error
-        _drop_runtime_data(repo, commit_hash, detect_layout(path))
+        removal = plan_removal(repo, detect_layout(path), mod, ModState.DISABLED)
+        commit_hash = apply_change(
+            repo,
+            f"disabling {mod.name}",
+            [removal.step],
+            discard=removal.runtime_data,
+        )[-1]
 
     return ToggleResult(
         name=mod.name,
@@ -237,12 +229,10 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
 def enable_mod(path: Path, name: str) -> ToggleResult:
     """Enable the disabled mod ``name`` in the game directory at ``path``.
 
-    Cherry-picks the youngest commit of the mod carrying the full trailer set
-    and marks the new commit with the trailers ``Mod: <name>`` and
-    ``Mod-State: enabled``, so the files return with the content they had when
-    they were disabled. HANDOFF §4b says "the original install commit"; taking
-    the youngest full commit instead brings back the version the mod was last
-    updated to rather than the version it was first installed with.
+    Puts every file the mod owned when it was disabled back with the content it
+    had then, edited settings included, so the version the mod was last updated
+    to returns. The commit carries the full trailer set with
+    ``Mod-State: enabled``.
 
     A mod that is not disabled is left untouched and reported as a no-op
     through ``notice``.
@@ -253,8 +243,9 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
         AmbiguousModError: several mods match ``name``; the error lists them.
         DirtyTreeError: the working tree has uncommitted or untracked changes.
         GameRunningError: the SPT server or client is running.
-        ConflictError: the cherry-pick conflicted with a later mod; names all
-            conflicting files and the mods providing them.
+        ConflictError: files of the mod are provided by another mod by now, or
+            were put there by hand; names them.
+        ModFileWriteError: a file could not be written; nothing has changed.
         GitError: git failed.
     """
     repo = Repo(path)
@@ -268,16 +259,23 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
             )
         ensure_installable(repo)
 
-        try:
-            commit_hash = repo.cherry_pick(
-                install_commit(repo, mod.name),
-                extra_trailers={
-                    TRAILER_MOD: mod.name,
-                    TRAILER_MOD_STATE: ModState.ENABLED,
-                },
-            )
-        except GitError as error:
-            raise _sequencer_conflict(repo, mod, error, "enable") from error
+        files = _files_to_restore(repo, mod)
+        now = read_ledger(repo, detect_layout(path))
+        commit_hash = apply_change(
+            repo,
+            f"enabling {mod.name}",
+            [
+                Step(
+                    message=f"mod: {mod.name} {mod.version}",
+                    trailers={
+                        **build_trailers(replace(mod, state=ModState.ENABLED)),
+                        **handover_trailers(now, mod.name, files),
+                    },
+                    # Files an older version left behind make way.
+                    changes={**dict.fromkeys(now.owned(mod.name)), **files},
+                )
+            ],
+        )[-1]
 
     return ToggleResult(
         name=mod.name,
@@ -346,10 +344,17 @@ def adopt_mod_at(
     if not (path / relative).exists():
         raise ModNotFoundError(f"{relative.as_posix()} does not exist in {path}")
 
-    owner = last_touching_mod(repo, relative)
-    if owner and any(
-        mod.name == owner and mod.state in ACTIVE_STATES for mod in current_mods(repo)
-    ):
+    active = {mod.name for mod in current_mods(repo) if mod.state in ACTIVE_STATES}
+    ledger = read_ledger(repo, layout)
+    owner = next(
+        (
+            ledger.owner(file)
+            for file in ledger.layers
+            if file.is_relative_to(relative) and ledger.owner(file) in active
+        ),
+        "",
+    )
+    if owner:
         raise ConflictError(
             f"cannot adopt {relative.as_posix()}: it is already provided by {owner}"
         )
@@ -390,63 +395,44 @@ def adopt_mod_at(
     )
 
 
-def _drop_runtime_data(repo: Repo, commit_hash: str, layout: GameLayout) -> None:
-    """Delete the runtime data left in the directories ``commit_hash`` emptied.
+def _files_to_restore(repo: Repo, mod: ModInfo) -> dict[Path, TreeEntry]:
+    """Return the files ``mod`` had when it was disabled.
 
-    A mod that is removed or disabled must leave nothing behind, but the files
-    it wrote itself while the game ran were never recorded and therefore
-    survive the revert. Only untracked files go; another mod's content in the
-    same directory stays. The cleanup is best-effort: whatever cannot be
-    deleted simply stays in place.
+    Raises:
+        ConflictError: some of them are provided by somebody else by now, or
+            were put there by hand.
+        GitError: git failed.
     """
-    boundary = owned_prefixes(layout)
-    directories = {
-        directory
-        for mod_file in repo.show_files(commit_hash)
-        if (directory := owning_mod_dir(mod_file.path, layout)) is not None
-    }
-    for directory in directories:
-        if not (repo.path / directory).is_dir():
+    layout = detect_layout(repo.path)
+    before = last_active_ledger(repo, layout, mod.name)
+    now = read_ledger(repo, layout)
+    taken: dict[Path, str] = {}
+    by_hand: list[str] = []
+    files = {path: before.tree[path] for path in (*before.owned(mod.name), *before.shared(mod.name))}
+    for path, entry in files.items():
+        if path in now.tree and now.owner(path) == mod.name:
             continue
-        leftovers = repo.untracked_under(directory)
-        parents: set[Path] = set()
-        for leftover in leftovers:
-            try:
-                (repo.path / leftover).unlink(missing_ok=True)
-            except OSError:
+        if path in now.tree:
+            # The very file the mod was written over before may be so again.
+            owner = now.owner(path)
+            beneath = before.beneath(path, {owner})
+            own = next(layer for layer in before.layers[path] if layer.owner == mod.name)
+            if (beneath and now.tree[path] == beneath.entry) or (owner and now.tree[path].blob == entry.blob):
                 continue
-            parents.add((repo.path / leftover).parent)
-        for parent in sorted(parents, reverse=True):
-            try:
-                prune_empty(repo.path, parent, boundary)
-            except OSError:
-                continue
-
-
-def _joined(paths: Sequence[Path]) -> str:
-    return ", ".join(path.as_posix() for path in paths)
-
-
-def _sequencer_conflict(
-    repo: Repo, mod: ModInfo, error: GitError, verb: str
-) -> ConflictError:
-    if not error.conflicting_paths:
-        return ConflictError(f"cannot {verb} {mod.name}: {error.message}")
-    blockers: dict[str, list[Path]] = {}
-    for path in error.conflicting_paths:
-        name = last_touching_mod(repo, path)
-        if name:
-            blockers.setdefault(name, []).append(path)
-    if not blockers:
-        return ConflictError(
-            f"cannot {verb} {mod.name}: later changes to "
-            f"{_joined(error.conflicting_paths)} conflict"
+            if owner and own.is_same_file(now.layers[path][-1]):
+                files[path] = now.tree[path]
+            else:
+                taken[path] = owner
+        elif os.path.lexists(repo.path / path):
+            by_hand.append(path.as_posix())
+    if taken:
+        raise provided_elsewhere(f"cannot enable {mod.name}", taken)
+    if by_hand:
+        raise ConflictError(
+            f"cannot enable {mod.name}: {', '.join(by_hand)} was put there by "
+            f"hand, move it out of the game folder first"
         )
-    details = "; ".join(
-        f"{_joined(paths)} is now provided by {name}"
-        for name, paths in blockers.items()
-    )
-    return ConflictError(f"cannot {verb} {mod.name}: {details}")
+    return files
 
 
 def _relative_target(path: Path, target: Path) -> Path:

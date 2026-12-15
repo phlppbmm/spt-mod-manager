@@ -32,7 +32,6 @@ from sptmod.core.workspace import (
     LOCK_FILE_NAME,
     download_cache_dir,
     game_lock,
-    is_locked,
     staging_dir,
 )
 
@@ -87,11 +86,6 @@ def _no_lock_file(path: Path) -> None:
 def _unheld_lock_file(path: Path) -> None:
     """Leave a lock file naming this process that nobody holds the OS lock on."""
     _write_lock(path, pid=os.getpid(), operation="crashed run")
-
-
-def _unopenable_lock_path(path: Path) -> None:
-    """Put a directory where the lock file belongs, so it cannot be opened."""
-    (path / LOCK_FILE_NAME).mkdir()
 
 
 # --- staging_dir ---------------------------------------------------------
@@ -189,19 +183,30 @@ def test_download_cache_dir_honors_xdg_cache_home_and_is_created_on_demand(
     assert result.is_dir()
 
 
-# --- is_locked -------------------------------------------------------------
+def _is_free(path: Path) -> bool:
+    """Return whether an operation that does not wait gets the lock of ``path``."""
+    try:
+        with game_lock(path, "looking", timeout=0.0):
+            return True
+    except OperationInProgressError:
+        return False
 
 
-def test_is_locked_true_while_another_operation_holds_the_lock(
-    fake_game_dir: Path,
-) -> None:
-    """is_locked returns True while another process holds the OS lock.
+# --- who holds the lock ----------------------------------------------------
 
-    Lock file with current pid and "installing SAIN" operation is held via fcntl;
-    is_locked() checks for fcntl lock, finds it, returns True.
+
+def test_the_lock_is_refused_while_another_operation_holds_it(fake_game_dir: Path) -> None:
+    """game_lock does not let a second operation in while the OS lock is held.
+
+    The refusal names the operation the lock file describes, so a waiting
+    player learns what is going on.
     """
-    with _held(fake_game_dir, _holder_content("installing SAIN")):
-        assert is_locked(fake_game_dir) is True
+    with (
+        _held(fake_game_dir, _holder_content("installing SAIN")),
+        pytest.raises(OperationInProgressError, match="installing SAIN"),
+        game_lock(fake_game_dir, "looking", timeout=0.0),
+    ):
+        pytest.fail("the lock was handed out twice")
 
 
 @pytest.mark.parametrize(
@@ -209,21 +214,19 @@ def test_is_locked_true_while_another_operation_holds_the_lock(
     [
         pytest.param(_no_lock_file, id="no-lock-file"),
         pytest.param(_unheld_lock_file, id="lock-file-nobody-holds"),
-        pytest.param(_unopenable_lock_path, id="lock-path-is-a-directory"),
     ],
 )
-def test_is_locked_false_when_nobody_holds_the_operating_system_lock(
+def test_the_lock_is_free_when_nobody_holds_the_operating_system_lock(
     fake_game_dir: Path, setup: Callable[[Path], None]
 ) -> None:
-    """is_locked returns False whenever no process holds the OS lock.
+    """game_lock lets an operation in at once whenever no process holds the OS lock.
 
-    The game directory has no lock file at all, a leftover lock file naming this
-    process that nobody holds, or a directory where the lock file belongs, which
-    cannot be opened. Only the OS lock counts as held, so all three report False.
+    The game directory has no lock file at all, or a leftover one naming this
+    process that nobody holds. Only the OS lock counts as held.
     """
     setup(fake_game_dir)
 
-    assert is_locked(fake_game_dir) is False
+    assert _is_free(fake_game_dir)
 
 
 # --- game_lock lifecycle -----------------------------------------------
@@ -234,15 +237,15 @@ def test_game_lock_holds_the_lock_for_the_duration_of_the_block(
 ) -> None:
     """game_lock acquires lock on entry and releases on exit.
 
-    is_locked() false before block, true during (fcntl held), false after context
-    exit. Lock is immediately released.
+    Another operation gets the lock before the block and after it, but not during
+    it. Lock is immediately released.
     """
-    assert is_locked(clean_repo.path) is False
+    assert _is_free(clean_repo.path)
 
     with game_lock(clean_repo.path, "testing"):
-        assert is_locked(clean_repo.path) is True
+        assert not _is_free(clean_repo.path)
 
-    assert is_locked(clean_repo.path) is False
+    assert _is_free(clean_repo.path)
 
 
 def test_game_lock_is_free_again_after_a_successful_block(clean_repo: Repo) -> None:
@@ -270,7 +273,7 @@ def test_game_lock_is_free_again_when_the_body_raises(clean_repo: Repo) -> None:
     with pytest.raises(ValueError, match="boom"), game_lock(clean_repo.path, "testing"):
         raise ValueError("boom")
 
-    assert is_locked(clean_repo.path) is False
+    assert _is_free(clean_repo.path)
     started = time.monotonic()
     with game_lock(clean_repo.path, "next run"):
         pass
@@ -536,7 +539,7 @@ def test_install_waits_for_a_held_lock_instead_of_raising_dirty_tree(
 
     assert result.mod.name == "CoolPlugin"
     assert elapsed >= release_after * 0.5
-    assert is_locked(clean_repo.path) is False
+    assert _is_free(clean_repo.path)
 
 
 def test_two_installs_of_different_mods_at_once_both_succeed(clean_repo: Repo, make_archive: MakeArchive) -> None:
@@ -573,7 +576,7 @@ def test_two_installs_of_different_mods_at_once_both_succeed(clean_repo: Repo, m
     assert (clean_repo.path / "BepInEx/plugins/ModB.dll").is_file()
     mod_trailers = {commit.trailers.get("Mod") for commit in clean_repo.log()}
     assert {"ModA", "ModB"} <= mod_trailers
-    assert is_locked(clean_repo.path) is False
+    assert _is_free(clean_repo.path)
 
 
 # --- read-only calls ignore the lock -------------------------------------

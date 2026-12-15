@@ -100,6 +100,24 @@ def test_check_file_conflicts_reports_tracked_file_naming_owning_mod(
     assert "ModA" in finding.message
 
 
+def test_check_file_conflicts_names_the_mod_that_wrote_the_file_last(
+    clean_repo: Repo, install_commit: InstallCommit
+) -> None:
+    """A file a second mod was forced over belongs to that mod, also after its update.
+
+    ModA ships the file first, ModB is installed over it and updated later. The
+    finding has to name ModB, because that is the mod a player has to take out.
+    """
+    shared = "BepInEx/plugins/shared.dll"
+    install_commit(clean_repo, "ModA", files={shared: "of ModA"}, minute=1)
+    install_commit(clean_repo, "ModB", files={shared: "of ModB 1"}, minute=2)
+    install_commit(clean_repo, "ModB", version="1.1.0", state="updated", files={shared: "of ModB 2"}, minute=3)
+
+    findings = check_file_conflicts(clean_repo, [Path(shared)])
+
+    assert [(finding.kind, finding.mod) for finding in findings] == [("tracked-file", "ModB")]
+
+
 def test_check_file_conflicts_reports_empty_mod_when_last_commit_has_no_mod_trailer(
     clean_repo: Repo,
 ) -> None:

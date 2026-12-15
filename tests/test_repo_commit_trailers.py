@@ -210,15 +210,35 @@ def test_commit_rejects_trailer_values_containing_newlines(initialized_repo: Rep
 def test_commit_raises_git_error_when_git_itself_refuses_the_commit(
     initialized_repo: Repo,
 ) -> None:
-    """A generic git-detected commit failure, distinct from the ``paths=[]``
-    and trailer-newline guards: here a pre-commit hook rejects the commit."""
+    """A commit git cannot store fails with git's own reason and records nothing.
+
+    Distinct from the ``paths=[]`` and trailer-newline guards: here the folder
+    git keeps its data in does not take a new file. Once it does, the very same
+    commit goes through, so the refusal left nothing behind that blocks it.
+    """
     _add_mod_file(initialized_repo)
-    hook = initialized_repo.path / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\necho 'custom rejection message' >&2\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    storage = initialized_repo.path / ".git" / "objects"
+    storage.chmod(0o555)
 
-    with pytest.raises(GitError) as exc_info:
-        initialized_repo.commit("mod: SAIN 3.2.1", trailers=FULL_TRAILERS)
+    try:
+        with pytest.raises(GitError, match="insufficient permission"):
+            initialized_repo.commit("mod: SAIN 3.2.1", trailers=FULL_TRAILERS)
+    finally:
+        storage.chmod(0o755)
 
-    assert "custom rejection message" in str(exc_info.value)
     assert initialized_repo.log() == []
+    commit_hash = initialized_repo.commit("mod: SAIN 3.2.1", trailers=FULL_TRAILERS)
+    assert [commit.hash for commit in initialized_repo.log()] == [commit_hash]
+
+
+def test_commit_of_unchanged_files_raises_git_error(clean_repo: Repo) -> None:
+    """Recording files that are exactly as recorded is refused, and adds no step.
+
+    An empty step would show up in the history as a change nobody made.
+    """
+    history = [commit.hash for commit in clean_repo.log()]
+
+    with pytest.raises(GitError, match="nothing to commit"):
+        clean_repo.commit("snapshot: again", paths=[Path("SPT/user/profiles/abc.json")])
+
+    assert [commit.hash for commit in clean_repo.log()] == history

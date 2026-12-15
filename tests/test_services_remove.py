@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from fixture_types import InstallCommit
-from sptmod.core import game_dir, services, workspace
+from sptmod.core import game_dir, services
 from sptmod.core.errors import (
     AmbiguousModError,
     ConflictError,
@@ -222,4 +222,5 @@ def test_remove_mod_waits_for_a_lock_held_by_another_operation_then_succeeds(
     assert result.name == "ModA"
     assert not (clean_repo.path / "BepInEx/plugins/ModA.dll").exists()
     assert elapsed >= release_after * 0.5
-    assert workspace.is_locked(clean_repo.path) is False
+    with game_lock(clean_repo.path, "the next operation", timeout=0.0):
+        assert not services.list_mods(clean_repo.path)

@@ -1,14 +1,16 @@
-"""Collecting the content IDs a mod's install commit adds."""
+"""Collecting the content IDs a mod adds."""
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
 from sptmod.core.errors import GitError
 from sptmod.core.game_dir import GameLayout
-from sptmod.core.models import Json
+from sptmod.core.models import TRAILER_MOD, Json
+from sptmod.core.ownership import last_active_ledger
 from sptmod.core.profile.nodes import ID_FIELD
 from sptmod.core.repo import Repo
 
@@ -53,10 +55,27 @@ class ModIds:
 
 
 
-def collect_mod_ids(repo: Repo, install_commit: str, layout: GameLayout) -> ModIds:
-    """Collect the content IDs the mod's install commit adds.
+def collect_mod_ids(repo: Repo, mod_commit: str, layout: GameLayout) -> ModIds:
+    """Collect the content IDs of the mod ``mod_commit`` belongs to.
 
-    Reads every ``<runtime>/user/mods/*/db/**/*.json`` the commit touches from the
+    Any commit of the mod names it. Its db files are all the ones it owns now,
+    or owned last when it is disabled or removed, however many updates brought
+    them in; see :func:`collect_file_ids`.
+
+    Raises:
+        GitError: the commit does not exist or git failed.
+    """
+    mod = repo.commit_info(mod_commit).trailers.get(TRAILER_MOD, "")
+    ledger = last_active_ledger(repo, layout, mod)
+    return collect_file_ids(repo, ledger.commit, ledger.owned(mod), layout)
+
+
+def collect_file_ids(
+    repo: Repo, commit: str, files: Iterable[Path], layout: GameLayout
+) -> ModIds:
+    """Collect the content IDs the mod files ``files`` hold in ``commit``.
+
+    Reads every ``<runtime>/user/mods/*/db/**/*.json`` among them from the
     commit itself (``repo.show_file_content``), never from the working tree, so
     the result does not depend on the current state of the game directory.
 
@@ -80,24 +99,29 @@ def collect_mod_ids(repo: Repo, install_commit: str, layout: GameLayout) -> ModI
         ``achievements.json`` or living below an ``achievement`` or
         ``achievements`` path segment.
 
-    A file that is no valid JSON, is not UTF-8 text or that git cannot show
-    adds a warning to the result and is skipped; the remaining files are still
-    read.
+    A file that is no valid JSON or not UTF-8 text adds a warning to the result
+    and is skipped; the remaining files are still read.
 
     Raises:
         GitError: the commit does not exist or git failed.
     """
     ids = ModIds()
-    for mod_file in repo.show_files(install_commit):
-        db_path = _db_relative(mod_file.path, layout)
-        if mod_file.change == "deleted" or db_path is None:
+    for file in sorted(files):
+        db_path = _db_relative(file, layout)
+        if db_path is None:
             continue
         try:
-            content = repo.show_file_content(install_commit, mod_file.path)
+            content = repo.show_file_content(commit, file)
             # Mod authors on Windows often save JSON with a UTF-8 BOM.
             data = json.loads(content.removeprefix("\ufeff"))
         except (GitError, json.JSONDecodeError) as error:
-            ids.warnings.append(f"{mod_file.path.as_posix()}: {error}")
+            # Only a file that is no text is the mod's own fault; any other
+            # failure would pass off an incomplete collection as a whole one.
+            if isinstance(error, GitError) and not isinstance(
+                error.__cause__, UnicodeError
+            ):
+                raise
+            ids.warnings.append(f"{file.as_posix()}: {error}")
             continue
         _collect_from_file(db_path, data, ids)
     return ids
@@ -117,7 +141,7 @@ def _collect_from_file(db_path: Path, data: Json, ids: ModIds) -> None:
     """Extract and collect content IDs from a parsed db JSON file.
 
     Updates every set of ``ids`` based on the file path segments and content
-    structure, following the rules documented on :func:`collect_mod_ids`.
+    structure, following the rules documented on :func:`collect_file_ids`.
     """
     segments = {part.lower() for part in db_path.parts[:-1]}
     if isinstance(data, dict):

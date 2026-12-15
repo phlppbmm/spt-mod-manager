@@ -286,13 +286,25 @@ def find_anchor(extracted_root: Path) -> ArchiveLayout:
     mappings = [*server_mappings, *client_mappings]
     files: list[Path] = []
     for mapping in mappings:
-        for path in sorted(mapping.source.rglob("*")):
-            if path.is_file():
-                files.append(mapping.target / path.relative_to(mapping.source))
+        for path in mod_files_in(mapping.source):
+            files.append(mapping.target / path.relative_to(mapping.source))
     if not files:
         raise ArchiveError("The archive contains no mod files.")
 
     return ArchiveLayout(mod_type=mod_type, mappings=mappings, files=files)
+
+
+def mod_files_in(source: Path) -> list[Path]:
+    """Return the files below the extracted directory ``source``, sorted.
+
+    The git data of an author who packed a working copy is no part of the mod.
+    """
+    return [
+        path
+        for path in sorted(source.rglob("*"))
+        if path.is_file()
+        and not any(part.casefold() == ".git" for part in path.relative_to(source).parts)
+    ]
 
 
 def _find_anchors(

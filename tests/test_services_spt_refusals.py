@@ -8,7 +8,6 @@ directory that is no game directory -- and the state a copy failing mid-write
 leaves behind for the next change.
 """
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from fixtures_spt import (
     release_subjects,
     spt_release_members,
 )
+from game_sequences import capture
 from sptmod.core import game_dir, services
 from sptmod.core.errors import (
     ArchiveError,
@@ -394,7 +394,7 @@ def test_apply_refuses_while_the_game_is_running(
     with pytest.raises(GameRunningError, match="close it first"):
         services.apply_spt_release(spt_game_dir, NEW)
 
-    assert not (spt_game_dir / "winhttp.dll").exists()
+    assert (spt_game_dir / "winhttp.dll").read_text(encoding="utf-8") == f"doorstop of {INSTALLED}"
 
 
 def test_apply_refuses_a_game_folder_holding_files_it_does_not_manage(
@@ -443,20 +443,20 @@ def test_apply_rejects_a_directory_that_is_no_game_directory(tmp_path: Path) -> 
 
 
 
-def test_a_release_that_could_not_be_written_is_finished_by_the_next_change(
+def test_a_release_that_could_not_be_written_is_undone_and_works_the_next_time(
     spt_game_dir: Path,
     spt_release_source: SptReleaseSource,
     make_spt_release: MakeSptRelease,
     make_archive: MakeArchive,
     install_commit: InstallCommit,
 ) -> None:
-    """A version change that breaks mid-copy leaves a state the next one secures.
+    """A version change that stops partway is undone at once and can be repeated.
 
     The first release is in place; the second drops one file and cannot write
-    the last one, because the installed copy is read-only. The half-written
-    state is reported as changed game files and no commit is made; once the
-    obstacle is gone, applying that release again secures what was already
-    written and finishes the change, with the installed mod untouched.
+    into the game folder itself, which it reaches after the files below
+    ``BepInEx``. Files, mods and history are the ones from before, with nothing
+    reported as a changed game file. Once the obstacle is gone, applying that
+    release again takes one step, with the installed mod untouched.
     """
     install_commit(
         Repo(spt_game_dir), "ModA", files={"BepInEx/plugins/ModA.dll": "mod"}
@@ -475,38 +475,28 @@ def test_a_release_that_could_not_be_written_is_finished_by_the_next_change(
         client_build=BUILD,
     )
     services.apply_spt_release(spt_game_dir, NEW)
-    loader = spt_game_dir / "winhttp.dll"
-    loader.chmod(0o444)
+    before = capture(spt_game_dir)
+    spt_game_dir.chmod(0o555)
 
-    with pytest.raises(SptReleaseWriteError):
-        services.apply_spt_release(spt_game_dir, NEWEST)
+    try:
+        with pytest.raises(SptReleaseWriteError):
+            services.apply_spt_release(spt_game_dir, NEWEST)
+    finally:
+        spt_game_dir.chmod(0o755)
 
-    assert release_subjects(spt_game_dir) == [
-        f"spt: {NEW}",
-        "mod: ModA 1.0.0",
-        "chore: clean SPT 4.1.0",
-    ]
-    assert services.status(spt_game_dir).game_files_changed == [
-        Path("BepInEx/core/BepInEx.dll"),
-        Path("BepInEx/patchers/spt-prepatch.dll"),
-        Path(SPT_OWN_PLUGIN),
-        Path("LICENSE-BepInEx.txt"),
-        Path("SPT_Runtime/SPT.Server.exe"),
-        Path(STALE_MEMBER),
-        Path("doorstop_config.ini"),
-    ]
+    assert not capture(spt_game_dir).differences(before)
+    assert not services.status(spt_game_dir).game_files_changed
 
-    loader.chmod(0o644)
     result = services.apply_spt_release(spt_game_dir, NEWEST)
 
     assert result.version == NEWEST
     assert release_subjects(spt_game_dir) == [
         f"spt: {NEWEST}",
-        "snapshot: game files updated",
         f"spt: {NEW}",
         "mod: ModA 1.0.0",
         "chore: clean SPT 4.1.0",
     ]
+    loader = spt_game_dir / "winhttp.dll"
     assert loader.read_text(encoding="utf-8") == f"doorstop of {NEWEST}"
     assert not (spt_game_dir / STALE_MEMBER).exists()
     assert [mod.name for mod in services.list_mods(spt_game_dir)] == ["ModA"]
@@ -516,87 +506,77 @@ def test_a_release_that_could_not_be_written_is_finished_by_the_next_change(
 
 
 @pytest.mark.parametrize(
-    ("obstacle", "blocked_mode", "restored_mode", "expected_file"),
+    ("obstacle", "expected_file"),
     [
         pytest.param(
+            "SPT_Runtime/SPT_Data/configs",
             "SPT_Runtime/SPT_Data/configs/core.json",
-            0o444,
-            0o644,
-            "SPT_Runtime/SPT_Data/configs/core.json",
-            id="an installed file that cannot be overwritten",
+            id="a folder whose files cannot be replaced",
         ),
         pytest.param(
             "BepInEx/plugins",
-            0o555,
-            0o755,
             SPT_OWN_PLUGIN,
             id="a folder that cannot take a new file",
         ),
     ],
 )
-def test_apply_says_which_file_it_could_not_write_and_where_the_previous_ones_are(
+def test_apply_says_which_file_it_could_not_write_and_leaves_everything_as_it_was(
     spt_game_dir: Path,
     spt_release_source: SptReleaseSource,
     make_spt_release: MakeSptRelease,
     obstacle: str,
-    blocked_mode: int,
-    restored_mode: int,
     expected_file: str,
 ) -> None:
     """apply_spt_release() turns a refused write into a plain SptReleaseWriteError.
 
-    The game directory is made unwritable at one place -- a file of the
-    program set that may not be overwritten and a folder that may not take a
-    new file -- so writing the release stops there. The message has to name
-    that file, what the system said and where the previous files are, instead
-    of letting the raw operating system error reach the caller, and nothing
-    may be committed.
+    The game directory is made unwritable at one place -- a folder whose files
+    cannot be replaced and a folder that may not take a new one -- so writing
+    the release stops there. The message has to name that file, what the
+    system said and that the previous files are back, instead of letting the
+    raw operating system error reach the caller, and they have to be back.
     """
-    offer(spt_release_source, make_spt_release, NEW)
     blocked = spt_game_dir / obstacle
-    blocked.chmod(blocked_mode)
+    offer(spt_release_source, make_spt_release, NEW)
+    before = capture(spt_game_dir)
+    blocked.chmod(0o555)
 
     try:
         with pytest.raises(SptReleaseWriteError) as failure:
             services.apply_spt_release(spt_game_dir, NEW)
     finally:
-        blocked.chmod(restored_mode)
+        blocked.chmod(0o755)
 
     assert str(failure.value) == (
-        "The game files could not be written: Permission denied. The update "
-        f"stopped at {expected_file}; your previous files are one snapshot back."
+        "The game files could not be written: Permission denied. The change "
+        f"stopped at {expected_file}; your previous files are back."
     )
-    assert release_subjects(spt_game_dir) == ["chore: clean SPT 4.1.0"]
+    assert not capture(spt_game_dir).differences(before)
 
 
-def test_the_release_before_a_refused_write_is_one_snapshot_back(
+def test_undoing_after_a_refused_write_takes_back_the_release_that_is_in_place(
     spt_game_dir: Path,
     spt_release_source: SptReleaseSource,
     make_spt_release: MakeSptRelease,
 ) -> None:
-    """What the message promises holds: one snapshot back stands the previous release.
+    """A refused version change leaves no step of its own to undo.
 
-    The first release is in place when the second cannot write its loader.
-    Securing the half-written state and undoing that one snapshot puts the
-    files and the version of the first release back, so the promise the
-    message makes is the state the game directory really reaches.
+    The first release is in place when the second cannot be written. The
+    installation still reports the first one, and going back leads to the
+    version before it, not merely to the state before the refused attempt.
     """
     offer(spt_release_source, make_spt_release, NEW)
     offer(spt_release_source, make_spt_release, NEWEST)
+    original = capture(spt_game_dir).files
     services.apply_spt_release(spt_game_dir, NEW)
-    loader = spt_game_dir / "winhttp.dll"
-    loader.chmod(0o444)
+    spt_game_dir.chmod(0o555)
 
     try:
         with pytest.raises(SptReleaseWriteError):
             services.apply_spt_release(spt_game_dir, NEWEST)
     finally:
-        loader.chmod(0o644)
-    services.snapshot(spt_game_dir, "the half-written update")
+        spt_game_dir.chmod(0o755)
+    assert services.status(spt_game_dir).spt_version == NEW
     result = services.revert_spt_update(spt_game_dir)
 
-    assert result.version == NEW
-    assert loader.read_text(encoding="utf-8") == f"doorstop of {NEW}"
-    assert (spt_game_dir / STALE_MEMBER).read_text(encoding="utf-8") == json.dumps(
-        {"release": NEW}
-    )
+    assert (result.previous_version, result.version) == (NEW, INSTALLED)
+    assert capture(spt_game_dir).files == original

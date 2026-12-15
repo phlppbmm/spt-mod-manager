@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Final
 
 from sptmod.core.archive import extract
+from sptmod.core.change import Step, apply_change, record_files
 from sptmod.core.errors import (
     CatalogUnavailableError,
     ClientBuildMismatchError,
@@ -34,18 +35,20 @@ from sptmod.core.game_dir import (
     store_spt_version,
 )
 from sptmod.core.models import CommitInfo, ModFile, ModInfo, Progress
+from sptmod.core.records import TreeEntry
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     GAME_FILES_SNAPSHOT,
     InstallStep,
-    copy_game_file,
-    mod_prefixes,
     open_catalog,
     prefixed_progress,
-    prune_empty,
     report_step,
 )
-from sptmod.core.services.state import ensure_installable, list_mods
+from sptmod.core.services.state import (
+    check_installable,
+    ensure_installable,
+    list_mods,
+)
 from sptmod.core.sptrelease.apply import (
     ReleaseFile,
     compare_versions,
@@ -63,7 +66,7 @@ from sptmod.core.workspace import game_lock, staging_dir
 # for it, so it stays free of trailers and of the mod vocabulary.
 SPT_COMMIT_PREFIX: Final = "spt: "
 CACHE_KEY_PREFIX: Final = "spt-"
-# The subject git gives a commit that takes another one back.
+# How the subject of a commit that takes another one back starts.
 UNDO_SUBJECT_PREFIX: Final = 'Revert "'
 INSTALLER_URL: Final = "https://sp-mod.com/installer"
 # What the mod check reports instead of an all-clear when the local mod list
@@ -299,7 +302,7 @@ def apply_spt_release(
         GameRunningError: the SPT server or client is running.
         ArchiveError: the downloaded release is incomplete or unreadable.
         SptReleaseWriteError: a file of the release could not be written into
-            the game directory.
+            the game directory; the previous files are in place.
         ForgeUnavailableError: the download cannot be reached.
         OperationInProgressError: another operation holds the game directory.
         GitError: git failed.
@@ -344,15 +347,17 @@ def revert_spt_update(path: Path) -> SptApplyResult:
         DirtyTreeError: the game folder holds files sptmod does not manage.
         GameRunningError: the SPT server or client is running.
         OperationInProgressError: another operation holds the game directory.
-        GitError: there is no SPT version change to undo, or git failed.
+        SptReleaseWriteError: a file could not be written; nothing has changed.
+        GitError: there is no SPT version change to undo, files it wrote have
+            changed since, or git failed.
     """
     layout = detect_layout(path)
     repo = Repo(path)
-    previous = resolve_spt_version(layout, repo) or ""
     with game_lock(path, "going back to the previous SPT version"):
+        previous = resolve_spt_version(layout, repo) or ""
         change = _last_version_change(repo)
         ensure_installable(repo)
-        commit_hash = _revert_change(repo, change.hash)
+        commit_hash = _take_back(repo, change)
         version = resolve_spt_version(layout, repo) or ""
         if version:
             store_spt_version(repo, version)
@@ -460,8 +465,8 @@ def _apply_release(
     """Download, check and write the release ``version`` into ``path``."""
     layout = detect_layout(path)
     repo = Repo(path)
+    check_installable(repo)
     previous = resolve_spt_version(layout, repo) or ""
-    ensure_installable(repo)
     release = _resolve_release(client, version, previous)
     if not allow_incompatible_mods:
         _refuse_incompatible_mods(path, release.version, db_path)
@@ -648,55 +653,31 @@ def _write_release(
     Returns the commit, or ``""`` when the release was already in place and
     nothing changed.
     """
-    root = layout.root
-    targets = {entry.target for entry in files}
-    stale = [
-        installed
-        for installed in installed_program_files(layout)
-        if installed not in targets
-    ]
+    current = repo.tree("HEAD")
+    wanted = record_files(repo, {entry.target: entry.source for entry in files})
+    changes: dict[Path, TreeEntry | None] = {
+        path: entry for path, entry in wanted.items() if current.get(path) != entry
+    }
+    changes.update(
+        {
+            installed: None
+            for installed in installed_program_files(layout)
+            if installed not in wanted
+        }
+    )
     report_step(progress, InstallStep.COPY, f"writing {len(files)} files")
-    _write_files(root, stale, files)
-    for directory in sorted(
-        {(root / removed).parent for removed in stale}, reverse=True
-    ):
-        prune_empty(root, directory, mod_prefixes(layout))
-
-    if repo.is_clean():
+    if not changes:
         return ""
     report_step(progress, InstallStep.COMMIT, f"saving SPT {version}")
-    commit_hash = repo.commit(
-        f"{SPT_COMMIT_PREFIX}{version}", paths=[*stale, *sorted(targets)]
-    )
+    commit_hash = apply_change(
+        repo,
+        f"changing SPT to {version}",
+        [Step(message=f"{SPT_COMMIT_PREFIX}{version}", changes=changes)],
+        write_error=SptReleaseWriteError,
+        subject="game files",
+    )[-1]
     store_spt_version(repo, resolve_spt_version(layout, repo) or version)
     return commit_hash
-
-
-def _write_files(
-    root: Path, stale: Sequence[Path], files: Sequence[ReleaseFile]
-) -> None:
-    """Delete the ``stale`` program files below ``root`` and copy ``files`` in.
-
-    Raises:
-        SptReleaseWriteError: a file could not be deleted or written; the
-            message names the file it stopped at and what the system said.
-    """
-    reached = Path()
-    try:
-        for removed in stale:
-            reached = removed
-            (root / removed).unlink(missing_ok=True)
-        for entry in files:
-            reached = entry.target
-            destination = root / entry.target
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            copy_game_file(entry.source, destination)
-    except OSError as error:
-        raise SptReleaseWriteError(
-            f"The game files could not be written: {error.strerror}. The "
-            f"update stopped at {reached.as_posix()}; your previous files are "
-            f"one snapshot back."
-        ) from error
 
 
 def _last_version_change(repo: Repo) -> CommitInfo:
@@ -730,25 +711,43 @@ def _taken_back_subject(subject: str) -> str | None:
     return None
 
 
-def _revert_change(repo: Repo, commit_hash: str) -> str:
-    """Take back ``commit_hash``, saying in plain words when that fails.
+def _take_back(repo: Repo, change: CommitInfo) -> str:
+    """Put the files ``change`` touched back to what they were before it.
 
     Raises:
-        GitError: the change could not be taken back.
+        SptReleaseWriteError: a file could not be written; nothing has changed.
+        GitError: files changed since, or the earlier state is already there.
     """
-    try:
-        return repo.revert(commit_hash)
-    except GitError as error:
+    before = repo.tree(f"{change.hash}^")
+    after = repo.tree(change.hash)
+    current = repo.tree("HEAD")
+    changes: dict[Path, TreeEntry | None] = {}
+    changed_since: list[Path] = []
+    for path in sorted(before.keys() | after.keys()):
+        if before.get(path) in (after.get(path), current.get(path)):
+            continue
+        if current.get(path) == after.get(path):
+            changes[path] = before.get(path)
+        else:
+            changed_since.append(path)
+    if changed_since or not changes:
         detail = (
             "these files have changed since then: "
-            + ", ".join(path.as_posix() for path in error.conflicting_paths)
-            if error.conflicting_paths
+            + ", ".join(path.as_posix() for path in changed_since)
+            if changed_since
             else "the game folder no longer matches that state"
         )
         raise GitError(
             f"Going back to the previous SPT version did not work: {detail}",
-            error.conflicting_paths,
-        ) from error
+            changed_since,
+        )
+    return apply_change(
+        repo,
+        "going back to the previous SPT version",
+        [Step(message=f'{UNDO_SUBJECT_PREFIX}{change.subject}"', changes=changes)],
+        write_error=SptReleaseWriteError,
+        subject="game files",
+    )[-1]
 
 
 def _is_version_change(subject: str) -> bool:

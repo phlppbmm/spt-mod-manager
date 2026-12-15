@@ -15,6 +15,7 @@ from sptmod.core.archive import (
     extract,
     find_anchor,
 )
+from sptmod.core.change import Step, apply_change, record_files
 from sptmod.core.conflicts import (
     apply_force,
     check_dependencies,
@@ -48,6 +49,7 @@ from sptmod.core.modmeta import (
     meta_from_dll,
     read_package_json,
 )
+from sptmod.core.ownership import handover_trailers, read_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
@@ -56,17 +58,17 @@ from sptmod.core.services.common import (
     blocked_message,
     current_mods,
     for_game_layout,
-    mod_prefixes,
-    prune_empty,
+    layout_sources,
     report_step,
-    write_mod_files,
+    resolve_mod,
 )
+from sptmod.core.services.removal import Removal, plan_removal
 from sptmod.core.services.state import (
+    check_installable,
     ensure_installable,
 )
 from sptmod.core.workspace import (
     game_lock,
-    is_locked,
     staging_dir,
 )
 
@@ -85,6 +87,23 @@ class InstallResult:
     mod: ModInfo
     files: list[Path] = field(default_factory=list[Path])
     warnings: list[Conflict] = field(default_factory=list[Conflict])
+
+
+@dataclass(frozen=True)
+class InstallOptions:
+    """What :func:`install_archive` is told besides the archive itself.
+
+    ``replaces`` names an active mod that is taken out in the same change; the
+    other fields are the parameters of :func:`install_from_archive`.
+    """
+
+    name_override: str | None = None
+    version_override: str | None = None
+    force: bool = False
+    forge_id: str = ""
+    forge_version_id: str = ""
+    source: str | None = None
+    replaces: str = ""
 
 
 def install_from_archive(
@@ -118,7 +137,8 @@ def install_from_archive(
         half-installed states. ``name_override`` and ``version_override``
         override extracted values.
     ``conflicts``
-        File, DLL and dependency checks; ``force`` downgrades them to warnings.
+        File, DLL and dependency checks, and whether a mod of that name is
+        already installed; ``force`` downgrades them to warnings.
     ``copy``
         The anchored files are copied into the game directory.
     ``commit``
@@ -127,10 +147,8 @@ def install_from_archive(
         name, or to ``source`` where the caller passes one: the Forge release
         link for a Forge install, the project folder for a local one.
 
-    On commit failure, newly-copied files and empty parent directories are
-    rolled back. Pre-existing files that were overwritten are not restored;
-    this is acceptable because the game tree remains consistent and invalid
-    states can be fixed by later operations.
+    An install that fails leaves the game directory as it was, overwritten
+    files included.
 
     ``forge_id`` and ``forge_version_id`` are written as ``Mod-Forge-Id`` and
     ``Mod-Forge-Version-Id``; :func:`install_mod` fills them from the install
@@ -150,16 +168,38 @@ def install_from_archive(
         DependencyError: a required dependency is missing or has an
             incompatible version and ``force`` is not set.
         ModFileWriteError: a file of the mod could not be written into the
-            game directory.
+            game directory; the previous files are in place.
         GitError: git failed or metadata contains invalid trailer values.
+    """
+    return install_archive(
+        path,
+        archive,
+        InstallOptions(
+            name_override=name_override,
+            version_override=version_override,
+            force=force,
+            forge_id=forge_id,
+            forge_version_id=forge_version_id,
+            source=source,
+        ),
+        progress,
+    )
+
+
+def install_archive(
+    path: Path, archive: Path, options: InstallOptions, progress: Progress | None
+) -> InstallResult:
+    """Install ``archive`` as :func:`install_from_archive` describes it.
+
+    With ``options.replaces`` that mod goes and the new one comes in a single
+    change: when it fails, the previous mod is untouched.
     """
     game_layout = detect_layout(path)
     repo = Repo(path)
     report_step(
         progress, InstallStep.CHECK, "checking the working tree and running processes"
     )
-    if not is_locked(path):
-        ensure_installable(repo)
+    check_installable(repo)
 
     with tempfile.TemporaryDirectory(prefix="sptmod-", dir=staging_dir()) as temp_name:
         temp = Path(temp_name)
@@ -171,7 +211,11 @@ def install_from_archive(
 
         report_step(progress, InstallStep.METADATA, "reading the mod metadata")
         meta = read_meta(
-            layout, game_layout.mods_dir, name_override, version_override, archive
+            layout,
+            game_layout.mods_dir,
+            options.name_override,
+            options.version_override,
+            archive,
         )
 
         with game_lock(path, f"installing {meta.name}", progress):
@@ -180,14 +224,14 @@ def install_from_archive(
             report_step(
                 progress, InstallStep.CONFLICTS, "checking conflicts and dependencies"
             )
-            warnings = _check_install_conflicts(repo, game_layout, layout, meta, force)
+            removal = _plan_replacement(repo, game_layout, options.replaces)
+            warnings = _check_install_conflicts(
+                repo, game_layout, layout, meta, options, removal
+            )
 
             report_step(
                 progress, InstallStep.COPY, f"copying {len(layout.files)} files"
             )
-            added = [file for file in layout.files if not (path / file).exists()]
-            write_mod_files(path, layout)
-
             report_step(
                 progress, InstallStep.COMMIT, f"committing {meta.name} {meta.version}"
             )
@@ -200,21 +244,32 @@ def install_from_archive(
                 state=ModState.INSTALLED,
                 commit="",
                 date=UNSET_DATE,
-                forge_id=forge_id,
-                forge_version_id=forge_version_id,
+                forge_id=options.forge_id,
+                forge_version_id=options.forge_version_id,
                 guid=meta.guid,
-                source=archive.name if source is None else source,
+                source=archive.name if options.source is None else options.source,
             )
-            try:
-                commit_hash = repo.commit(
-                    f"mod: {meta.name} {meta.version}",
-                    trailers=build_trailers(draft),
-                    paths=layout.files,
-                )
-            except Exception:
-                _remove_copied(path, added, game_layout)
-                raise
-            committed = repo.log()[0]
+            files = record_files(repo, layout_sources(layout))
+            install = Step(
+                message=f"mod: {meta.name} {meta.version}",
+                trailers={
+                    **build_trailers(draft),
+                    **handover_trailers(
+                        read_ledger(repo, game_layout),
+                        meta.name,
+                        files,
+                        leaving=None if removal is None else removal.step.changes,
+                    ),
+                },
+                changes=files,
+            )
+            commit_hash = apply_change(
+                repo,
+                f"installing {meta.name}",
+                [install] if removal is None else [removal.step, install],
+                discard=[] if removal is None else removal.runtime_data,
+            )[-1]
+            committed = repo.commit_info(commit_hash)
     report_step(
         progress,
         InstallStep.COMMIT,
@@ -228,12 +283,24 @@ def install_from_archive(
     )
 
 
+def _plan_replacement(
+    repo: Repo, game_layout: GameLayout, replaces: str
+) -> Removal | None:
+    """Return how the mod ``replaces`` goes, or ``None`` when none is replaced."""
+    if not replaces:
+        return None
+    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
+    mod = resolve_mod(active, replaces)
+    return plan_removal(repo, game_layout, mod, ModState.REMOVED)
+
+
 def _check_install_conflicts(
     repo: Repo,
     game_layout: GameLayout,
     layout: ArchiveLayout,
     meta: ModMeta,
-    force: bool,
+    options: InstallOptions,
+    removal: Removal | None,
 ) -> list[Conflict]:
     """Seam for the file, DLL and dependency checks of ``core.conflicts``.
 
@@ -241,19 +308,41 @@ def _check_install_conflicts(
     ``force`` to their findings and returns the remaining warnings. Blocking
     findings raise ``ConflictError`` for file and DLL problems and
     ``DependencyError`` for dependency problems; both carry the complete list
-    of findings, warnings included.
+    of findings, warnings included. A mod that is replaced by this install,
+    and every file that goes with it, is no finding. Neither is an unedited
+    file an earlier installation of the same mod left behind.
     """
-    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
+    active = [
+        mod
+        for mod in current_mods(repo)
+        if mod.state in ACTIVE_STATES and mod.name != options.replaces
+    ]
+    leaving: set[Path] = set()
+    if removal is not None:
+        leaving = {*removal.step.changes, *removal.runtime_data}
+    ledger = read_ledger(repo, game_layout)
+    is_back = all(mod.name != meta.name for mod in active)
+    file_findings = [
+        finding
+        for finding in check_file_conflicts(repo, layout.files)
+        if finding.path not in leaving
+        and not (is_back and finding.mod == meta.name and finding.path and ledger.is_as_delivered(finding.path))
+    ]
     findings = apply_force(
         [
-            *check_file_conflicts(repo, layout.files),
-            *check_dll_duplicates(repo.path, layout.files),
+            *file_findings,
+            *_check_same_name(repo, game_layout, active, meta.name, file_findings),
+            *[
+                finding
+                for finding in check_dll_duplicates(repo.path, layout.files)
+                if finding.path not in leaving
+            ],
             *check_dependencies(active, meta),
             *check_spt_compat(
                 resolve_spt_version(game_layout, repo) or "", meta.spt_range
             ),
         ],
-        force,
+        options.force,
     )
     blocking = [finding for finding in findings if finding.severity == "error"]
     files = [finding for finding in blocking if finding.kind not in DEPENDENCY_KINDS]
@@ -264,12 +353,34 @@ def _check_install_conflicts(
     return findings
 
 
-def _remove_copied(root: Path, files: Sequence[Path], layout: GameLayout) -> None:
-    """Undo a copy step so a rejected install leaves no files behind."""
-    for file in files:
-        (root / file).unlink(missing_ok=True)
-    for directory in sorted({(root / file).parent for file in files}, reverse=True):
-        prune_empty(root, directory, mod_prefixes(layout))
+def _check_same_name(
+    repo: Repo,
+    game_layout: GameLayout,
+    active: Sequence[ModInfo],
+    name: str,
+    file_findings: Sequence[Conflict],
+) -> list[Conflict]:
+    """Report an active mod that has the name already, in other files.
+
+    Two mods of one name could not be told apart afterwards. Where the files
+    are the same ones, ``file_findings`` names that mod already.
+    """
+    known = next((mod for mod in active if mod.name.casefold() == name.casefold()), None)
+    if known is None or any(finding.mod == known.name for finding in file_findings):
+        return []
+    files = read_ledger(repo, game_layout).owned(known.name)
+    return [
+        Conflict(
+            kind="tracked-file",
+            severity="error",
+            message=(
+                f"a mod named {known.name} is already installed in other "
+                f"files, remove it first"
+            ),
+            path=min(files, default=None),
+            mod=known.name,
+        )
+    ]
 
 
 def read_meta(
@@ -314,8 +425,7 @@ def read_meta(
 def reject_multiline_metadata(meta: ModMeta) -> None:
     """Reject metadata that git would refuse as a trailer value.
 
-    Runs before anything is copied, so a value the commit would choke on
-    cannot leave a half-installed game directory behind.
+    Runs before anything is prepared, so the message can name the field.
     """
     for field_name, value in (
         ("name", meta.name),
@@ -351,11 +461,11 @@ def _dll_meta(
     dlls = [path for path in layout.files if path.suffix.lower() == ".dll"]
     if not dlls:
         return ModMeta(name=name_override or "", version=version_override or "")
-    dll, derived_name = _preferred_dll(dlls, archive_stem)
+    dll, derived_name = preferred_dll(dlls, archive_stem)
     return meta_from_dll(dll, name_override or derived_name, version_override)
 
 
-def _preferred_dll(dlls: Sequence[Path], archive_stem: str) -> tuple[Path, str]:
+def preferred_dll(dlls: Sequence[Path], archive_stem: str) -> tuple[Path, str]:
     """Pick the DLL naming the mod and the name it yields.
 
     Plugin folders ship helper assemblies next to the main DLL, so the archive

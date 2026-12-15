@@ -1,0 +1,485 @@
+"""Changing the files of the game directory as one switch.
+
+An operation first prepares everything it wants to end up with inside the
+repository, where nobody sees it, and then switches the game directory over.
+A marker says which switch is under way, so a switch that failed or was killed
+halfway is undone completely -- at once, or by :func:`recover` the next time
+anything takes the lock of the game directory.
+"""
+
+import json
+import os
+import shutil
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Final
+
+from sptmod.core.errors import (
+    ConflictError,
+    ModFileWriteError,
+    SptmodError,
+    SptReleaseWriteError,
+)
+from sptmod.core.game_dir import (
+    BEPINEX_CONFIG_DIR,
+    BEPINEX_DIR,
+    PLUGINS_DIR,
+    GameLayout,
+    detect_layout,
+    ensure_game_not_running,
+)
+from sptmod.core.records import (
+    MODE_FILE,
+    MODE_LINKED_FOLDER,
+    MODE_PROGRAM,
+    Tree,
+    TreeChanges,
+    TreeEntry,
+    ensure_recordable,
+)
+from sptmod.core.repo import COMMITTER_EMAIL, Repo, is_readable
+
+_MARKER_NAME: Final = "operation.json"
+_STAGED_DIR_NAME: Final = "staged"
+_MOVED_DIR_NAME: Final = "moved"
+
+# Leading bytes of the files Linux runs or maps as program code: a native
+# binary or shared library (ELF) and a script naming its interpreter (shebang).
+_PROGRAM_MAGIC: Final[tuple[bytes, ...]] = (b"\x7fELF", b"#!")
+_EXECUTE_BITS: Final = 0o111
+
+
+@dataclass(frozen=True)
+class Step:
+    """One commit of a change: its text and the files it changes.
+
+    A path mapped to ``None`` is deleted. The changes apply to the state the
+    step before left.
+    """
+
+    message: str
+    trailers: Mapping[str, str] = field(default_factory=dict[str, str])
+    changes: TreeChanges = field(default_factory=dict[Path, TreeEntry | None])
+
+
+@dataclass(frozen=True)
+class _Switch:
+    """What the marker holds: the state before and the state after a change.
+
+    The trees can hold more than the commits: files that were never recorded
+    but are overwritten or deleted are part of the tree before. ``moved`` names
+    the files nobody can read, which are moved out of the way as they are.
+    """
+
+    operation: str
+    before_commit: str
+    after_commit: str
+    before_tree: str
+    after_tree: str
+    moved: list[str] = field(default_factory=list[str])
+
+
+class _StoppedError(Exception):
+    """The system refused to write or delete ``path``."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(reason)
+        self.path = path
+        self.reason = reason
+
+
+def record_files(repo: Repo, sources: Mapping[Path, Path]) -> Tree:
+    """Store the files ``sources`` holds per target path and return their entries.
+
+    A file comes out executable when its source is, when the file it replaces
+    is, or when its content is an ELF binary or shared library or a shebang
+    script: archives often carry no executable bit, and content says reliably
+    what Linux runs, while a name such as ``SPT.Server.Linux`` or ``*.so`` does
+    not.
+
+    Raises:
+        GitError: a name cannot be recorded, a file could not be stored, or git
+            failed.
+    """
+    for target in sources:
+        ensure_recordable(target)
+    blobs = repo.hash_files([source.absolute() for source in sources.values()])
+    return {
+        target: TreeEntry(
+            mode=MODE_PROGRAM if _is_program(source) or _is_executable(repo.path / target) else MODE_FILE,
+            blob=blob,
+        )
+        for (target, source), blob in zip(sources.items(), blobs, strict=True)
+    }
+
+
+def _is_program(source: Path) -> bool:
+    if _is_executable(source):
+        return True
+    with source.open("rb") as handle:
+        return handle.read(len(_PROGRAM_MAGIC[0])).startswith(_PROGRAM_MAGIC)
+
+
+def _is_executable(file: Path) -> bool:
+    return file.is_file() and bool(file.stat().st_mode & _EXECUTE_BITS)
+
+
+def apply_change(
+    repo: Repo,
+    operation: str,
+    steps: Sequence[Step],
+    *,
+    discard: Sequence[Path] = (),
+    write_error: type[ModFileWriteError | SptReleaseWriteError] = ModFileWriteError,
+    subject: str = "mod files",
+) -> list[str]:
+    """Switch the game directory to the state after ``steps``, or not at all.
+
+    The caller holds the lock of the game directory and has secured what the
+    player changed. Every step becomes one commit; the hashes are returned in
+    order.
+
+    Args:
+        repo: The repository of the game directory.
+        operation: The plain-language description of the work.
+        steps: The commits to make, each on top of the one before.
+        discard: Files that were never recorded and go with this change.
+        write_error: The error a file that cannot be written is reported as.
+        subject: What the files are called in that error.
+
+    Raises:
+        ConflictError: a file to change is a folder an older version recorded
+            as a link only, which could not be brought back.
+        ModFileWriteError: a file could not be read, written or deleted; the
+            previous files are back in place. ``SptReleaseWriteError`` where
+            ``write_error`` says so.
+        GitError: git failed; the previous files are in place.
+    """
+    head = repo.head()
+    before = repo.tree(head)
+    after = dict(before)
+    commits: list[str] = []
+    tree = head
+    for step in steps:
+        tree = repo.write_tree(tree, step.changes)
+        parent = commits[-1] if commits else head
+        commits.append(repo.commit_tree(tree, parent, step.message, step.trailers))
+        for path, entry in step.changes.items():
+            if entry is None:
+                after.pop(path, None)
+            else:
+                after[path] = entry
+    touched = _differences(before, after)
+    _refuse_linked_folders(touched, before, after)
+
+    changed_since = set(repo.status().modified)
+    unrecorded = [path for path in dict.fromkeys([*touched, *discard]) if path not in before or path in changed_since]
+    unreadable = [path for path in unrecorded if path not in touched and not is_readable(repo.path / path)]
+    unrecorded = [path for path in unrecorded if path not in unreadable]
+    on_disk = repo.store_files(unrecorded)
+    switch = _Switch(
+        operation=operation,
+        before_commit=head,
+        after_commit=commits[-1],
+        before_tree=repo.write_tree(head, {path: on_disk.get(path) for path in unrecorded}),
+        after_tree=tree,
+        moved=[path.as_posix() for path in unreadable],
+    )
+    written = [path for path in touched if path in after]
+    deleted = [path for path in dict.fromkeys([*touched, *on_disk]) if path not in after]
+    try:
+        staged = _stage(repo, switch.after_tree, written)
+        _write_marker(repo, switch)
+        for path in unreadable:
+            _move(path, repo.path, _moved_dir(repo))
+        _prune(repo.path, unreadable)
+        _delete(repo.path, deleted)
+        _place(repo.path, staged, written)
+        # A folder that was in use a moment ago may go by now.
+        _prune(repo.path, [*deleted, *unreadable])
+        repo.move_head(switch.after_commit)
+    except BaseException as error:
+        restored = _try_roll_back(repo, switch)
+        if isinstance(error, (OSError, _StoppedError)):
+            raise write_error(_stopped_message(subject, error, restored)) from error
+        raise
+    _clear(repo)
+    repo.tidy()
+    return commits
+
+
+def interrupted(root: Path) -> bool:
+    """Return whether a change of the game directory ``root`` is unfinished."""
+    return (root / ".git" / "sptmod" / _MARKER_NAME).is_file()
+
+
+def recover(repo: Repo) -> None:
+    """Finish or undo a change that was killed halfway and clean up after it.
+
+    Runs with the lock of the game directory held, before anything else looks
+    at its files. A file somebody changed since is left as it is.
+
+    Raises:
+        GameRunningError: a change is unfinished while the server or the game
+            is running; nothing is touched then.
+        ModFileWriteError: a file could not be put back, or what was under way
+            cannot be read; the next call tries again.
+        GitError: git failed.
+    """
+    switch = _read_marker(repo)
+    if switch is not None:
+        ensure_game_not_running()
+    elif repo.config_get("user.email") != COMMITTER_EMAIL:
+        # Somebody else's repository; setup refuses it and must not touch it.
+        return
+    repo.clear_stale_locks()
+    repo.write_attributes()
+    if switch is not None:
+        try:
+            _roll_back(repo, switch)
+        except (OSError, _StoppedError) as error:
+            raise _not_undone_yet(f"The last change ({switch.operation})", error) from error
+    _clear(repo)
+    repo.drop_staged_changes()
+
+
+def _not_undone_yet(change: str, error: OSError | _StoppedError) -> ModFileWriteError:
+    return ModFileWriteError(
+        f"{change} was interrupted and could not be undone yet: {_reason(error)}. "
+        f"Close every program that uses the game folder and try again."
+    )
+
+
+def _differences(before: Tree, after: Tree) -> list[Path]:
+    """Return the paths that differ between two trees, sorted."""
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
+def _refuse_linked_folders(touched: Sequence[Path], *trees: Tree) -> None:
+    for path in touched:
+        for tree in trees:
+            if path in tree and tree[path].mode == MODE_LINKED_FOLDER:
+                raise ConflictError(
+                    f"cannot change {path.as_posix()}: an older version of sptmod "
+                    f"recorded only a link to this folder and none of its files, "
+                    f"so it could not be brought back"
+                )
+
+
+def _stage(repo: Repo, tree: str, paths: Sequence[Path]) -> Path:
+    """Write the files ``paths`` of ``tree`` next to the game files, unseen."""
+    staged = repo.scratch_dir() / _STAGED_DIR_NAME
+    if staged.exists():
+        shutil.rmtree(staged)
+    staged.mkdir()
+    repo.checkout(tree, paths, staged)
+    return staged
+
+
+def _delete(root: Path, paths: Sequence[Path]) -> None:
+    """Delete the files ``paths`` below ``root`` and the folders that leaves empty.
+
+    Raises:
+        _StoppedError: a file could not be deleted.
+    """
+    for path in paths:
+        try:
+            (root / path).unlink(missing_ok=True)
+        except NotADirectoryError:
+            continue
+        except OSError as error:
+            raise _StoppedError(path, _reason(error)) from error
+    _prune(root, paths)
+
+
+def _prune(root: Path, paths: Sequence[Path]) -> None:
+    """Remove the folders of ``paths`` that are empty, as far as the system lets."""
+    kept = _kept_folders(detect_layout(root))
+    for parent in sorted({path.parent for path in paths}, reverse=True):
+        with suppress(OSError):
+            _prune_empty(root, parent, kept)
+
+
+def _kept_folders(layout: GameLayout) -> frozenset[Path]:
+    """Return the folders that stay even when they are empty."""
+    return frozenset(
+        {
+            Path("."),
+            layout.runtime_dir,
+            layout.mods_dir.parent,
+            layout.mods_dir,
+            layout.profiles_dir,
+            BEPINEX_DIR,
+            PLUGINS_DIR,
+            BEPINEX_DIR / "patchers",
+            BEPINEX_CONFIG_DIR,
+        }
+    )
+
+
+def _prune_empty(root: Path, folder: Path, kept: frozenset[Path]) -> None:
+    while folder not in kept:
+        if (root / folder).is_dir():
+            if any((root / folder).iterdir()):
+                return
+            (root / folder).rmdir()
+        folder = folder.parent
+
+
+def _place(root: Path, staged: Path, paths: Sequence[Path]) -> None:
+    """Move the staged files ``paths`` into ``root``, replacing what is there.
+
+    Raises:
+        _StoppedError: a file could not be written.
+    """
+    for path in paths:
+        _move(path, staged, root)
+
+
+def _move(path: Path, source: Path, target: Path) -> None:
+    """Move the file ``path`` from below ``source`` to below ``target``.
+
+    Raises:
+        _StoppedError: the file could not be moved.
+    """
+    try:
+        (target / path).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(source / path, target / path)
+    except OSError as error:
+        raise _StoppedError(path, _reason(error)) from error
+
+
+def _moved_dir(repo: Repo) -> Path:
+    return repo.scratch_dir() / _MOVED_DIR_NAME
+
+
+def _roll_back(repo: Repo, switch: _Switch) -> None:
+    """Undo ``switch``, or finish it when its commit is already in place.
+
+    A file the switch wrote is only touched while it holds what the switch put
+    there, so progress made since stays. A file the switch deleted comes back
+    in any case. Calling this again after it stopped halfway continues where it
+    left off.
+    """
+    if repo.head() == switch.after_commit:
+        return
+    before = repo.tree(switch.before_tree)
+    after = repo.tree(switch.after_tree)
+    touched = _differences(before, after)
+    on_disk = repo.store_files(touched, store=False)
+    switched = {path for path in touched if path not in after or _content(on_disk, path) == _content(after, path)}
+    added = [path for path in touched if path not in before]
+    _delete(repo.path, [path for path in added if path in switched])
+    _prune(repo.path, added)
+    restored = [path for path in touched if path in switched and path in before and on_disk.get(path) != before[path]]
+    staged = _stage(repo, switch.before_tree, restored)
+    moved = [path for path in map(Path, switch.moved) if os.path.lexists(_moved_dir(repo) / path)]
+    for path in (*restored, *moved):
+        _make_room(repo.path, path)
+    _place(repo.path, staged, restored)
+    _place(repo.path, _moved_dir(repo), moved)
+    _prune(repo.path, added)
+
+
+def _try_roll_back(repo: Repo, switch: _Switch) -> bool:
+    """Undo ``switch`` and report whether that worked.
+
+    When it did not, the marker stays and the next operation tries again.
+    """
+    try:
+        _roll_back(repo, switch)
+        _clear(repo)
+        repo.drop_staged_changes()
+    except (OSError, SptmodError, _StoppedError):
+        return False
+    return True
+
+
+def _content(tree: Tree, path: Path) -> str:
+    """Return the content hash of ``path``, empty when there is no such file."""
+    return tree[path].blob if path in tree else ""
+
+
+def _make_room(root: Path, path: Path) -> None:
+    """Move aside what keeps the file ``path`` from coming back below ``root``.
+
+    That is a file where one of its folders has to be, or a folder where the
+    file itself has to be.
+    """
+    for folder in reversed(path.parents):
+        if os.path.lexists(root / folder) and not (root / folder).is_dir():
+            _move_aside(root / folder)
+    if (root / path).is_dir() and not (root / path).is_symlink():
+        with suppress(OSError):
+            (root / path).rmdir()
+            return
+        _move_aside(root / path)
+
+
+def _move_aside(path: Path) -> None:
+    """Rename ``path``, which is nobody's to delete, to a free name next to it."""
+    kept = path.with_name(f"{path.name}.kept")
+    number = 2
+    while os.path.lexists(kept):
+        kept = path.with_name(f"{path.name}.kept{number}")
+        number += 1
+    path.rename(kept)
+
+
+def _write_marker(repo: Repo, switch: _Switch) -> None:
+    marker = repo.scratch_dir() / _MARKER_NAME
+    draft = marker.with_suffix(".tmp")
+    with draft.open("w", encoding="utf-8") as handle:
+        json.dump(asdict(switch), handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(draft, marker)
+
+
+def _read_marker(repo: Repo) -> _Switch | None:
+    """Return the unfinished switch, or ``None`` when there is none or only a damaged marker.
+
+    Raises:
+        ModFileWriteError: the marker is there and the system refuses to open it.
+        GitError: git failed.
+    """
+    if not interrupted(repo.path):
+        return None
+    marker = repo.scratch_dir() / _MARKER_NAME
+    try:
+        content = marker.read_bytes()
+    except OSError as error:
+        raise _not_undone_yet("The last change", error) from error
+    try:
+        switch = _Switch(**json.loads(content))
+        states = (switch.before_commit, switch.after_commit, switch.before_tree, switch.after_tree)
+        return switch if repo.has_objects(states) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _clear(repo: Repo) -> None:
+    """Remove the marker first, then everything else that was prepared."""
+    scratch = repo.path / ".git" / "sptmod"
+    with suppress(OSError):
+        (scratch / _MARKER_NAME).unlink(missing_ok=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _reason(error: OSError | _StoppedError) -> str:
+    """Return what the system said, without the path it said it about."""
+    if isinstance(error, _StoppedError):
+        return error.reason
+    return error.strerror or str(error)
+
+
+def _stopped_message(subject: str, error: OSError | _StoppedError, restored: bool) -> str:
+    outcome = (
+        "your previous files are back"
+        if restored
+        else "your previous files come back with the next thing you do in sptmod"
+    )
+    place = f" at {error.path.as_posix()}" if isinstance(error, _StoppedError) else ""
+    return f"The {subject} could not be written: {_reason(error)}. The change stopped{place}; {outcome}."

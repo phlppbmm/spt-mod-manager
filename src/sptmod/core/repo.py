@@ -1,15 +1,39 @@
 """The git layer: every raw git call of sptmod lives here."""
 
+import os
 import shutil
+import stat
 import subprocess
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from sptmod.core.errors import GitError, GitMissingError, NotAGameDirError
+from sptmod.core.errors import (
+    GitError,
+    GitMissingError,
+    ModFileWriteError,
+    NotAGameDirError,
+)
 from sptmod.core.models import CommitInfo, FileChange, ModFile, RepoStatus
+from sptmod.core.records import (
+    LOG_FORMAT,
+    MODE_FILE,
+    MODE_PROGRAM,
+    MODE_SYMLINK,
+    RECORD_SEPARATOR,
+    RecordedChange,
+    Tree,
+    TreeChanges,
+    TreeEntry,
+    commit_message,
+    ensure_recordable,
+    is_recordable,
+    matches_filter,
+    parse_log,
+    reject_multiline_trailers,
+)
 
 if TYPE_CHECKING:
     from sptmod.core.game_dir import GameLayout
@@ -27,8 +51,8 @@ def gitignore_whitelist(runtime_dir_name: str) -> str:
     # "!dir/*.json" lines re-include the contents that have to stay trackable.
     # "BepInEx/patchers/" goes beyond §5 as well: mods such as WTT-CommonLib
     # ship patcher DLLs that must be tracked like plugins. The SPT program set
-    # is tracked too, so an SPT update is one commit and a downgrade one
-    # revert: "!<runtime>/*" covers the executables, DLLs and JSON files
+    # is tracked too, so an SPT update is one commit and so is its undo:
+    # "!<runtime>/*" covers the executables, DLLs and JSON files
     # directly in the runtime directory, "!<runtime>/SPT_Data/**" the static
     # data of the release, "!BepInEx/core/**" the BepInEx runtime, and the four
     # anchored root patterns the Doorstop loader and the licences an SPT
@@ -104,70 +128,62 @@ def _git_runs() -> bool:
 COMMITTER_NAME: Final = "sptmod"
 COMMITTER_EMAIL: Final = "sptmod@localhost"
 
+# Settings every call carries, so nothing the user or the machine configured
+# for other repositories changes what sptmod records or writes.
+_SETTINGS: Final[tuple[str, ...]] = (
+    "core.autocrlf=false",
+    "core.safecrlf=false",
+    "core.excludesFile=/dev/null",
+    "core.attributesFile=/dev/null",
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "core.longpaths=true",
+    "commit.gpgSign=false",
+    "tag.gpgSign=false",
+    "i18n.commitEncoding=UTF-8",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.showRoot=true",
+    "log.showSignature=false",
+    "gc.packRefs=false",
+    f"user.name={COMMITTER_NAME}",
+    f"user.email={COMMITTER_EMAIL}",
+)
+# The only variables of git's own namespace a call inherits; the others can
+# point it at another repository, index or identity.
+_INHERITED_GIT_VARIABLES: Final[frozenset[str]] = frozenset(
+    {
+        "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_DATE",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_EXEC_PATH",
+    }
+)
+# Has the last word over every .gitattributes a mod ships, so files are
+# recorded and written back byte for byte.
+_ATTRIBUTES: Final = "* -text -ident -filter -working-tree-encoding\n"
+
 _CONFIG_KEY_UNSET: Final = 1
-_RECORD_SEPARATOR: Final = "\x1e"
-_FIELD_SEPARATOR: Final = "\x1f"
-_TRAILER_SEPARATOR: Final = "\x1d"
-_LOG_FORMAT: Final = "%H%x1f%s%x1f%cI%x1f%(trailers:unfold,separator=%x1d)%x1e"
+_NO_SUCH_COMMIT: Final = 1
 _FILE_CHANGE_BY_STATUS: Final[dict[str, FileChange]] = {"A": "added", "D": "deleted"}
 
 
-def _parse_trailers(block: str) -> dict[str, str]:
-    """Parse git trailers from a block of text.
-
-    Each line is split on the first colon. Leading/trailing whitespace is
-    stripped from keys and values.
-
-    Args:
-        block: Trailer block text with lines separated by ``_TRAILER_SEPARATOR``.
-
-    Returns:
-        Dictionary of trailer key-value pairs.
-    """
-    trailers: dict[str, str] = {}
-    for line in block.split(_TRAILER_SEPARATOR):
-        key, separator, value = line.partition(":")
-        if not separator:
-            continue
-        trailers[key.strip()] = value.strip()
-    return trailers
+def is_readable(file: Path) -> bool:
+    """Return whether the content of ``file`` can be read; a missing file can."""
+    if file.is_symlink():
+        return True
+    try:
+        with file.open("rb"):
+            return True
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return True
+    except OSError:
+        return False
 
 
-def _reject_multiline_trailers(trailers: Mapping[str, str] | None) -> None:
-    """Validate that trailer keys and values contain no newlines.
-
-    Args:
-        trailers: Trailer key-value pairs to validate.
-
-    Raises:
-        GitError: Any trailer key or value contains ``\n`` or ``\r``.
-    """
-    if not trailers:
-        return
-    for key, value in trailers.items():
-        if any(character in key or character in value for character in ("\n", "\r")):
-            raise GitError(f"trailer {key!r} must not contain line breaks")
-
-
-def _matches_filter(trailers: Mapping[str, str], wanted: Mapping[str, str]) -> bool:
-    """Check if trailers match all key-value pairs (case-insensitive).
-
-    Args:
-        trailers: Trailers to check against.
-        wanted: Required key-value pairs.
-
-    Returns:
-        ``True`` if trailers contain all wanted keys with matching values
-        (case-insensitive).
-    """
-    return all(
-        key in trailers and trailers[key].casefold() == value.casefold()
-        for key, value in wanted.items()
-    )
-
-
-class Repo:
-    """A game directory tracked as a git repository."""
+class ObjectStore:
+    """The recorded contents, file lists and settings of one game directory."""
 
     def __init__(self, path: Path) -> None:
         """Initialize a repository handle for the given path.
@@ -176,6 +192,298 @@ class Repo:
             path: The root directory of the repository.
         """
         self.path = path
+
+    def head(self) -> str:
+        """Return the hash of the newest commit, empty when there is none.
+
+        Raises:
+            GitError: the repository cannot be read.
+        """
+        if not (self.path / ".git").exists():
+            return ""
+        result = self._run("rev-parse", "--verify", "--quiet", "HEAD")
+        if result.returncode not in (0, _NO_SUCH_COMMIT):
+            raise GitError(f"git rev-parse HEAD failed: {_failure_detail(result)}")
+        return result.stdout.strip()
+
+    def tree(self, commit: str) -> Tree:
+        """Return every file recorded in ``commit``, a commit or a tree.
+
+        Raises:
+            GitError: the commit does not exist or git failed.
+        """
+        tree: Tree = {}
+        for line in self._git("ls-tree", "-r", "-z", commit).split("\0"):
+            if not line:
+                continue
+            described, _, name = line.partition("\t")
+            mode, _, blob = described.split(" ")
+            tree[Path(name)] = TreeEntry(mode=mode, blob=blob)
+        return tree
+
+    def hash_files(self, files: Sequence[Path], *, store: bool = True) -> list[str]:
+        """Return the content hashes of ``files``, given as absolute paths.
+
+        The content is hashed byte for byte and stored in the repository unless
+        ``store`` is off.
+
+        Raises:
+            GitError: a file cannot be read or stored, or git failed.
+        """
+        if not files:
+            return []
+        return self._git(
+            "hash-object",
+            *(["-w"] if store else []),
+            "--no-filters",
+            "--stdin-paths",
+            stdin="".join(f"{file.as_posix()}\n" for file in files),
+        ).split()
+
+    def store_content(self, content: bytes) -> str:
+        """Store ``content`` and return its hash.
+
+        Raises:
+            GitError: git failed.
+        """
+        return self._git(
+            "hash-object", "-w", "--no-filters", "--stdin", stdin=content
+        ).strip()
+
+    def store_files(self, paths: Sequence[Path], *, store: bool = True) -> Tree:
+        """Return the entries the files at ``paths`` would be recorded as.
+
+        ``paths`` are relative to the game directory; one that is missing from
+        the disk, or is a folder, is left out of the result. With ``store`` the
+        contents are stored in the repository as well.
+
+        Raises:
+            ModFileWriteError: a file cannot be read, so nothing could bring
+                it back.
+            GitError: a name cannot be recorded, or git failed.
+        """
+        modes: dict[Path, str] = {}
+        links: Tree = {}
+        keeps_modes = self.config_get("core.filemode") != "false"
+        recorded = {} if keeps_modes or not self.head() else self.tree("HEAD")
+        for path in paths:
+            try:
+                found = (self.path / path).lstat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if stat.S_ISDIR(found):
+                continue
+            ensure_recordable(path)
+            if not is_readable(self.path / path):
+                raise ModFileWriteError(
+                    f"{path.as_posix()} cannot be read, so sptmod could not bring "
+                    f"it back if something went wrong. Make the file readable and "
+                    f"try again."
+                )
+            if stat.S_ISLNK(found):
+                target = os.fsencode(os.readlink(self.path / path))
+                links[path] = TreeEntry(MODE_SYMLINK, self.store_content(target))
+            elif path in recorded:
+                modes[path] = recorded[path].mode
+            else:
+                program = keeps_modes and found & stat.S_IXUSR
+                modes[path] = MODE_PROGRAM if program else MODE_FILE
+        root = self.path.absolute()
+        blobs = self.hash_files([root / path for path in modes], store=store)
+        return links | {
+            path: TreeEntry(mode, blob)
+            for (path, mode), blob in zip(modes.items(), blobs, strict=True)
+        }
+
+    def write_tree(self, base: str, changes: TreeChanges) -> str:
+        """Store the files of ``base`` with ``changes`` applied, returning the tree.
+
+        ``base`` is a commit or a tree, or empty for no files at all; a path
+        mapped to ``None`` is left out.
+
+        Raises:
+            GitError: a name cannot be recorded, or git failed.
+        """
+        for path in changes:
+            ensure_recordable(path)
+        index = self._fresh_index(base)
+        missing = "0" * (len(base) or 40)
+        self._git(
+            "update-index",
+            "-z",
+            "--index-info",
+            stdin="".join(
+                f"0 {missing}\t{path.as_posix()}\0"
+                if entry is None
+                else f"{entry.mode} {entry.blob}\t{path.as_posix()}\0"
+                for path, entry in changes.items()
+            ),
+            index=index,
+        )
+        return self._git("write-tree", index=index).strip()
+
+    def commit_tree(
+        self,
+        tree: str,
+        parent: str,
+        message: str,
+        trailers: Mapping[str, str] | None = None,
+    ) -> str:
+        """Store a commit of ``tree`` on top of ``parent`` without moving to it.
+
+        Raises:
+            GitError: a trailer contains a line break, or git failed.
+        """
+        reject_multiline_trailers(trailers)
+        return self._git(
+            "commit-tree",
+            tree,
+            *(["-p", parent] if parent else []),
+            "-F",
+            "-",
+            stdin=commit_message(message, trailers),
+        ).strip()
+
+    def checkout(self, tree: str, paths: Sequence[Path], directory: Path) -> None:
+        """Write the files ``paths`` of ``tree`` below the empty ``directory``.
+
+        Raises:
+            GitError: a file could not be written, or git failed.
+        """
+        if not paths:
+            return
+        self._git(
+            f"--work-tree={directory.absolute()}",
+            "checkout-index",
+            "-f",
+            "-z",
+            "--stdin",
+            stdin="".join(f"{path.as_posix()}\0" for path in paths),
+            index=self._fresh_index(tree),
+        )
+
+    def has_objects(self, names: Sequence[str]) -> bool:
+        """Return whether the repository holds every commit or tree of ``names``."""
+        answers = self._git("cat-file", "--batch-check", stdin="\n".join(names) + "\n").splitlines()
+        return not any(answer.endswith((" missing", " ambiguous")) for answer in answers)
+
+    def scratch_dir(self) -> Path:
+        """Return the folder inside the repository for unfinished work."""
+        scratch = self.path.absolute() / ".git" / "sptmod"
+        scratch.mkdir(exist_ok=True)
+        return scratch
+
+    def config_get(self, key: str) -> str | None:
+        """Return the local git config value of ``key``, or ``None`` if unset.
+
+        Args:
+            key: The config key in ``section.name`` form.
+
+        Raises:
+            GitError: git failed for a reason other than the key being unset.
+        """
+        result = self._run("config", "--local", "--get", key)
+        if result.returncode == _CONFIG_KEY_UNSET:
+            return None
+        if result.returncode != 0:
+            raise GitError(f"git config --get {key} failed: {_failure_detail(result)}")
+        return result.stdout.strip()
+
+    def config_set(self, key: str, value: str) -> None:
+        """Set the local git config ``key`` to ``value``.
+
+        Args:
+            key: The config key in ``section.name`` form.
+            value: The value to store; replaces an existing one.
+
+        Raises:
+            GitError: git failed.
+        """
+        self._git("config", "--local", key, value)
+
+    def _fresh_index(self, base: str) -> Path:
+        """Return a separate index holding the files of ``base``."""
+        index = self.scratch_dir() / "index"
+        index.unlink(missing_ok=True)
+        index.with_name("index.lock").unlink(missing_ok=True)
+        self._git("read-tree", base or "--empty", index=index)
+        return index
+
+    def _git(
+        self, *args: str, stdin: str | bytes = b"", index: Path | None = None
+    ) -> str:
+        """Run a git command and return stdout, or raise GitError on failure.
+
+        Args:
+            *args: Git command arguments.
+            stdin: Standard input for the command (optional).
+            index: Index file to use instead of the repository's own (optional).
+
+        Returns:
+            The stdout output.
+
+        Raises:
+            GitError: The command failed (non-zero exit code).
+        """
+        result = self._run(*args, stdin=stdin, index=index)
+        if result.returncode != 0:
+            raise GitError(f"git {' '.join(args)} failed: {_failure_detail(result)}")
+        return result.stdout
+
+    def _run(
+        self, *args: str, stdin: str | bytes = b"", index: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a git command in this repository and return the result.
+
+        Bytes go through unchanged in both directions, so line endings survive
+        on every platform and an undecodable name comes back as it was.
+
+        Args:
+            *args: Git command arguments.
+            stdin: Standard input for the command (optional).
+            index: Index file to use instead of the repository's own (optional).
+
+        Returns:
+            The completed process result (does not raise on non-zero exit).
+
+        Raises:
+            GitMissingError: git is not installed.
+        """
+        ensure_git_available()
+        root = self.path.absolute()
+        environment = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.upper().startswith("GIT_") or name in _INHERITED_GIT_VARIABLES
+        }
+        environment["GIT_OPTIONAL_LOCKS"] = "0"
+        if index is not None:
+            environment["GIT_INDEX_FILE"] = str(index)
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                f"--git-dir={root / '.git'}",
+                f"--work-tree={root}",
+                *(part for setting in _SETTINGS for part in ("-c", setting)),
+                *args,
+            ],
+            input=_encoded(stdin) if isinstance(stdin, str) else stdin,
+            capture_output=True,
+            env=environment,
+            check=False,
+        )
+        return subprocess.CompletedProcess(
+            result.args,
+            result.returncode,
+            _decoded(result.stdout),
+            _decoded(result.stderr),
+        )
+
+
+class Repo(ObjectStore):
+    """A game directory tracked as a git repository."""
 
     @classmethod
     def init(cls, layout: "GameLayout") -> "Repo":
@@ -212,6 +520,7 @@ class Repo:
             GitError: git failed.
         """
         self.write_whitelist(layout)
+        self.write_attributes()
         self._git("config", "user.name", COMMITTER_NAME)
         self._git("config", "user.email", COMMITTER_EMAIL)
 
@@ -229,23 +538,34 @@ class Repo:
             return
         gitignore.write_text(wanted, encoding="utf-8")
 
+    def write_attributes(self) -> None:
+        """Write the rule that keeps file contents unconverted, if it is missing."""
+        attributes = self.path / ".git" / "info" / "attributes"
+        if attributes.exists():
+            return
+        attributes.parent.mkdir(exist_ok=True)
+        draft = attributes.with_suffix(".tmp")
+        draft.write_bytes(_ATTRIBUTES.encode())
+        os.replace(draft, attributes)
+
     def commit(
         self,
         message: str,
         trailers: Mapping[str, str] | None = None,
         paths: Sequence[Path] | None = None,
     ) -> str:
-        """Stage ``paths`` and commit, or stage everything the whitelist allows.
+        """Record the files at ``paths``, or everything the whitelist allows.
 
-        If ``paths`` is ``None``, stages all files matching the whitelist before
-        committing. If ``paths`` is given, stages only those paths (not the full
-        whitelist). Trailers are appended with ``git interpret-trailers``. Empty
-        values are kept as an empty trailer. Returns the hash of the new commit.
+        If ``paths`` is ``None``, every changed and untracked file the
+        whitelist allows is recorded. If ``paths`` is given, only those files
+        are; one that is missing from the disk is recorded as deleted. Empty
+        trailer values are kept as an empty trailer. Returns the hash of the
+        new commit.
 
         Args:
             message: The commit message.
             trailers: Commit trailers as key-value pairs (optional).
-            paths: Explicit paths to stage. If ``None``, uses whitelist (optional).
+            paths: Explicit paths to record. If ``None``, uses whitelist (optional).
 
         Raises:
             GitError: nothing to commit, ``paths`` is an empty sequence, trailer
@@ -253,58 +573,97 @@ class Repo:
         """
         if paths is not None and not paths:
             raise GitError("nothing to commit: no paths given")
-        _reject_multiline_trailers(trailers)
-
-        args = ["commit", "--cleanup=whitespace", "--file=-"]
         if paths is None:
-            self._stage_whitelisted()
-        else:
-            pathspec = [path.as_posix() for path in paths]
-            self._git("add", "--", *pathspec)
-            args.extend(["--", *pathspec])
+            status = self.status()
+            paths = [*status.modified, *status.untracked]
+        parent = self.head()
+        entries = self.store_files(paths)
+        tree = self.write_tree(parent, {path: entries.get(path) for path in paths})
+        if parent and tree == self._git("rev-parse", f"{parent}^{{tree}}").strip():
+            raise GitError("nothing to commit: the files did not change")
+        commit_hash = self.commit_tree(tree, parent, message, trailers)
+        self.move_head(commit_hash)
+        self.tidy()
+        return commit_hash
 
-        result = self._run(*args, stdin=self._with_trailers(message, trailers))
-        if result.returncode != 0:
-            raise GitError(f"commit failed: {_failure_detail(result)}")
-        return self._head()
+    def changes_in(
+        self, commit: str, prefixes: Sequence[Path]
+    ) -> list[RecordedChange]:
+        """Return every commit up to ``commit`` with its changes below ``prefixes``.
 
-    def revert(
-        self, commit_hash: str, extra_trailers: Mapping[str, str] | None = None
-    ) -> str:
-        """Revert ``commit_hash`` and add ``extra_trailers`` to the new commit.
-
-        On conflict, the revert is aborted, the tree is left with no staged or
-        conflicting file changes (but may retain untracked files), and the error
-        carries the conflicting paths. Untracked files are never staged or
-        absorbed. Returns the hash of the revert commit.
-
-        Args:
-            commit_hash: The commit to revert.
-            extra_trailers: Trailers to add to the revert commit (optional).
+        Oldest first, also the ones that changed nothing there.
 
         Raises:
-            GitError: the revert conflicted (abort-failed or not), trailer values
-                contain newlines, or git failed.
+            GitError: the commit does not exist or git failed.
         """
-        return self._sequencer("revert", commit_hash, extra_trailers)
+        output = self._git(
+            "log",
+            "--reverse",
+            "--raw",
+            "--sparse",
+            "--no-abbrev",
+            "--no-renames",
+            "-z",
+            f"--format=%x1e{LOG_FORMAT.removesuffix('%x1e')}",
+            commit,
+            "--",
+            *(prefix.as_posix() for prefix in prefixes),
+        )
+        changes: list[RecordedChange] = []
+        for record in output.split(RECORD_SEPARATOR)[1:]:
+            header, _, raw = record.partition("\0")
+            fields = raw.lstrip("\n").split("\0")
+            files: dict[Path, TreeEntry | None] = {}
+            for described, name in zip(fields[::2], fields[1::2], strict=False):
+                _, mode, _, blob, status = described.split(" ")
+                files[Path(name)] = (
+                    None if status == "D" else TreeEntry(mode=mode, blob=blob)
+                )
+            changes.extend(
+                RecordedChange(commit=info, files=files)
+                for info in parse_log(header)
+            )
+        return changes
 
-    def cherry_pick(
-        self, commit_hash: str, extra_trailers: Mapping[str, str] | None = None
-    ) -> str:
-        """Cherry-pick ``commit_hash`` and add ``extra_trailers``.
-
-        Shares the conflict and untracked-file contract with :meth:`revert`.
-        Returns the hash of the new commit.
-
-        Args:
-            commit_hash: The commit to cherry-pick.
-            extra_trailers: Trailers to add to the cherry-pick commit (optional).
+    def move_head(self, commit: str) -> None:
+        """Make ``commit`` the newest one, without touching any file on disk.
 
         Raises:
-            GitError: the cherry-pick conflicted, trailer values contain newlines,
-                or git failed.
+            GitError: git failed.
         """
-        return self._sequencer("cherry-pick", commit_hash, extra_trailers)
+        self._align_index(commit)
+        self._git("update-ref", "HEAD", commit)
+
+    def clear_stale_locks(self) -> None:
+        """Delete the lock files a killed git process left behind.
+
+        Only safe while the caller holds the lock of the game directory.
+        """
+        git_dir = self.path / ".git"
+        for lock in (
+            git_dir / "index.lock",
+            git_dir / "HEAD.lock",
+            git_dir / "config.lock",
+            *(git_dir / "refs" / "heads").rglob("*.lock"),
+        ):
+            with suppress(OSError):
+                lock.unlink(missing_ok=True)
+
+    def drop_staged_changes(self) -> None:
+        """Make the index match the newest commit again.
+
+        Raises:
+            GitError: git failed.
+        """
+        head = self.head()
+        if not head:
+            self._git("read-tree", "--empty")
+        elif self._run("diff-index", "--cached", "--quiet", head).returncode != 0:
+            self._align_index(head)
+
+    def tidy(self) -> None:
+        """Let git pack its storage when it thinks it is time, in the background."""
+        self._run("gc", "--auto", "--quiet")
 
     def log(self, trailer_filter: Mapping[str, str] | None = None) -> list[CommitInfo]:
         """Return commits newest first, with their trailers parsed.
@@ -323,17 +682,27 @@ class Repo:
         Raises:
             GitError: git failed.
         """
-        if self._run("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
+        if not self.head():
             return []
 
-        commits = self._parse_log(self._git("log", f"--format={_LOG_FORMAT}"))
+        commits = parse_log(self._git("log", f"--format={LOG_FORMAT}"))
         if not trailer_filter:
             return commits
         return [
             commit
             for commit in commits
-            if _matches_filter(commit.trailers, trailer_filter)
+            if matches_filter(commit.trailers, trailer_filter)
         ]
+
+    def commit_info(self, commit: str) -> CommitInfo:
+        """Return the commit ``commit`` with its trailers parsed.
+
+        Raises:
+            GitError: the commit does not exist or git failed.
+        """
+        return parse_log(
+            self._git("log", "-1", f"--format={LOG_FORMAT}", commit)
+        )[0]
 
     def show_files(self, commit_hash: str) -> list[ModFile]:
         """Return the files touched by ``commit_hash``.
@@ -367,31 +736,14 @@ class Repo:
             GitError: the commit or path does not exist, the content is not
                 UTF-8 decodable, or git failed.
         """
+        content = self._git("show", f"{commit_hash}:{path.as_posix()}")
         try:
-            return self._git("show", f"{commit_hash}:{path.as_posix()}")
-        except UnicodeDecodeError as error:
+            content.encode("utf-8")
+        except UnicodeEncodeError as error:
             raise GitError(
                 f"{path.as_posix()} at {commit_hash} is not UTF-8 text"
             ) from error
-
-    def commits_touching(self, path: Path) -> list[CommitInfo]:
-        """Return the commits touching ``path``, newest first.
-
-        Raises:
-            GitError: git failed.
-        """
-        return self._parse_log(
-            self._git("log", f"--format={_LOG_FORMAT}", "--", path.as_posix())
-        )
-
-    def last_touching(self, path: Path) -> CommitInfo | None:
-        """Return the most recent commit touching ``path``, or ``None``.
-
-        Raises:
-            GitError: git failed.
-        """
-        commits = self.commits_touching(path)
-        return commits[0] if commits else None
+        return content
 
     def status(self) -> RepoStatus:
         """Return the parsed porcelain status of the working tree and index.
@@ -408,19 +760,17 @@ class Repo:
             GitError: git failed.
         """
         output = self._git(
-            "status", "--porcelain", "--untracked-files=all", "--no-renames", "-z"
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+            "--no-renames",
+            "-z",
         )
-        modified: list[Path] = []
-        untracked: list[Path] = []
-        for entry in output.split("\0"):
-            if not entry:
-                continue
-            code, path = entry[:2], Path(entry[3:])
-            if code == "??":
-                untracked.append(path)
-            else:
-                modified.append(path)
-        return RepoStatus(modified=modified, untracked=untracked)
+        return RepoStatus(
+            modified=[Path(entry[3:]) for entry in output.split("\0") if entry],
+            untracked=self.untracked_under(Path(".")),
+        )
 
     def is_clean(self) -> bool:
         """Return whether the working tree and index have no changes.
@@ -437,226 +787,56 @@ class Repo:
         status = self.status()
         return not status.modified and not status.untracked
 
-    def config_get(self, key: str) -> str | None:
-        """Return the local git config value of ``key``, or ``None`` if unset.
-
-        Args:
-            key: The config key in ``section.name`` form.
-
-        Raises:
-            GitError: git failed for a reason other than the key being unset.
-        """
-        result = self._run("config", "--local", "--get", key)
-        if result.returncode == _CONFIG_KEY_UNSET:
-            return None
-        if result.returncode != 0:
-            raise GitError(f"git config --get {key} failed: {_failure_detail(result)}")
-        return result.stdout.strip()
-
-    def config_set(self, key: str, value: str) -> None:
-        """Set the local git config ``key`` to ``value``.
-
-        Args:
-            key: The config key in ``section.name`` form.
-            value: The value to store; replaces an existing one.
-
-        Raises:
-            GitError: git failed.
-        """
-        self._git("config", "--local", key, value)
-
     def untracked_under(self, prefix: Path) -> list[Path]:
-        """Return untracked, non-ignored paths below ``prefix``.
+        """Return the untracked files below ``prefix`` the whitelist allows.
+
+        Only the whitelist decides: an ignore file a mod ships hides nothing.
+        A folder that is a git repository itself is reported file by file, and
+        a file whose name cannot be recorded is left out.
 
         Raises:
             GitError: git failed.
         """
+        whitelist = self.path.absolute() / ".gitignore"
         output = self._git(
-            "ls-files", "--others", "--exclude-standard", "-z", "--", prefix.as_posix()
+            "ls-files",
+            "--others",
+            "-z",
+            *([f"--exclude-from={whitelist}"] if whitelist.is_file() else []),
+            "--",
+            prefix.as_posix(),
         )
-        return [Path(entry) for entry in output.split("\0") if entry]
+        found: list[Path] = []
+        for entry in output.split("\0"):
+            if entry.endswith("/"):
+                found.extend(self._files_in(Path(entry)))
+            elif entry:
+                found.append(Path(entry))
+        return [path for path in found if is_recordable(path)]
 
-    def _sequencer(
-        self,
-        command: str,
-        commit_hash: str,
-        extra_trailers: Mapping[str, str] | None,
-    ) -> str:
-        """Execute a sequencer operation (revert or cherry-pick) with optional trailers.
-
-        On conflict, aborts the operation and raises GitError with conflicting paths.
-        On success, amends trailers if provided.
-
-        Args:
-            command: The sequencer command ("revert" or "cherry-pick").
-            commit_hash: The commit to apply.
-            extra_trailers: Trailers to add to the resulting commit (optional).
-
-        Returns:
-            The hash of the resulting commit.
-
-        Raises:
-            GitError: Conflict, trailer validation failure, or
-                git failure.
-        """
-        _reject_multiline_trailers(extra_trailers)
-
-        result = self._run(command, "--no-edit", commit_hash)
-        if result.returncode != 0:
-            conflicting = self._conflicting_paths()
-            abort = self._run(command, "--abort")
-            if abort.returncode != 0:
-                raise GitError(
-                    f"{command} of {commit_hash} conflicted and the abort failed: "
-                    f"{_failure_detail(abort)}",
-                    conflicting,
-                )
-            raise GitError(
-                f"{command} of {commit_hash} failed: {_failure_detail(result)}",
-                conflicting,
+    def _files_in(self, folder: Path) -> list[Path]:
+        """Return every file below ``folder``, relative to the game directory."""
+        return sorted(
+            Path(parent, name).relative_to(self.path)
+            for parent, folders, names in os.walk(self.path / folder)
+            for name in (
+                *names,
+                *(link for link in folders if Path(parent, link).is_symlink()),
             )
-
-        self._amend_trailers(extra_trailers)
-        return self._head()
-
-    def _amend_trailers(self, trailers: Mapping[str, str] | None) -> None:
-        """Amend the HEAD commit to add trailers to its message.
-
-        Args:
-            trailers: Trailers to add (optional). Does nothing if ``None`` or empty.
-
-        Raises:
-            GitError: git failed.
-        """
-        if not trailers:
-            return
-        message = self._with_trailers(self._git("log", "-1", "--format=%B"), trailers)
-        self._git(
-            "commit", "--amend", "--cleanup=whitespace", "--file=-", stdin=message
         )
 
-    def _conflicting_paths(self) -> list[Path]:
-        """Return paths with unmerged changes (conflicts).
+    def _align_index(self, commit: str) -> None:
+        """Make the index match ``commit``, keeping what it knows about the files."""
+        self._git("read-tree", "--reset", commit)
+        self._run("update-index", "-q", "--refresh")
 
-        Returns:
-            List of conflicted file paths.
 
-        Raises:
-            GitError: git failed.
-        """
-        output = self._git("diff", "--name-only", "--diff-filter=U", "-z")
-        return [Path(entry) for entry in output.split("\0") if entry]
+def _encoded(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
 
-    def _with_trailers(self, message: str, trailers: Mapping[str, str] | None) -> str:
-        """Append trailers to a message using ``git interpret-trailers``.
 
-        Args:
-            message: The base message.
-            trailers: Trailers to append (optional).
-
-        Returns:
-            The message with trailers appended.
-
-        Raises:
-            GitError: git failed.
-        """
-        if not trailers:
-            return message
-        args = ["interpret-trailers", "--if-exists", "add"]
-        for key, value in trailers.items():
-            args.extend(["--trailer", f"{key}: {value}"])
-        return self._git(*args, stdin=message)
-
-    def _parse_log(self, output: str) -> list[CommitInfo]:
-        """Parse raw git log output into CommitInfo objects.
-
-        Expected format: records separated by ``_RECORD_SEPARATOR``, fields
-        within each record separated by ``_FIELD_SEPARATOR``. Expects 4 fields
-        per record: hash, subject, ISO date, and trailer block.
-
-        Args:
-            output: Raw log output from ``git log --format=_LOG_FORMAT``.
-
-        Returns:
-            List of parsed commits.
-        """
-        commits: list[CommitInfo] = []
-        for record in output.split(_RECORD_SEPARATOR):
-            fields = record.strip("\n").split(_FIELD_SEPARATOR)
-            if len(fields) != 4:
-                continue
-            commit_hash, subject, date, trailer_block = fields
-            commits.append(
-                CommitInfo(
-                    hash=commit_hash,
-                    subject=subject,
-                    date=datetime.fromisoformat(date),
-                    trailers=_parse_trailers(trailer_block),
-                )
-            )
-        return commits
-
-    def _stage_whitelisted(self) -> None:
-        """Stage all whitelisted changes in the working tree.
-
-        Raises:
-            GitError: git failed.
-        """
-        self._git("add", "--all", "--", ".")
-
-    def _head(self) -> str:
-        """Get the hash of the HEAD commit.
-
-        Returns:
-            The commit hash.
-
-        Raises:
-            GitError: git failed.
-        """
-        return self._git("rev-parse", "HEAD").strip()
-
-    def _git(self, *args: str, stdin: str | None = None) -> str:
-        """Run a git command and return stdout, or raise GitError on failure.
-
-        Args:
-            *args: Git command arguments.
-            stdin: Standard input for the command (optional).
-
-        Returns:
-            The stdout output.
-
-        Raises:
-            GitError: The command failed (non-zero exit code).
-        """
-        result = self._run(*args, stdin=stdin)
-        if result.returncode != 0:
-            raise GitError(f"git {' '.join(args)} failed: {_failure_detail(result)}")
-        return result.stdout
-
-    def _run(
-        self, *args: str, stdin: str | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        """Run a git command in this repository and return the result.
-
-        Args:
-            *args: Git command arguments.
-            stdin: Standard input for the command (optional).
-
-        Returns:
-            The completed process result (does not raise on non-zero exit).
-
-        Raises:
-            GitMissingError: git is not installed.
-        """
-        ensure_git_available()
-        return subprocess.run(
-            ["git", "-C", str(self.path), *args],
-            input=stdin,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
+def _decoded(output: bytes) -> str:
+    return output.decode("utf-8", "surrogateescape")
 
 
 def _failure_detail(result: subprocess.CompletedProcess[str]) -> str:

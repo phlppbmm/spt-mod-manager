@@ -7,11 +7,13 @@ that a cleanup touches, keeping a timestamped backup of each one.
 
 import shutil
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+from sptmod.core.change import Step, apply_change
 from sptmod.core.errors import (
     InvalidPathError,
     ModFileWriteError,
@@ -19,6 +21,7 @@ from sptmod.core.errors import (
 )
 from sptmod.core.game_dir import GameLayout, detect_layout
 from sptmod.core.models import ModInfo, ProfileResidue, ProfileSummary
+from sptmod.core.ownership import SNAPSHOT_PREFIX
 from sptmod.core.profile import (
     CheckResult,
     check_all,
@@ -26,13 +29,14 @@ from sptmod.core.profile import (
     collect_mod_ids,
     find_residues,
     parse_profile,
+    profile_content,
     profile_paths,
     profile_summaries,
-    write_profile,
 )
+from sptmod.core.records import MODE_FILE, TreeEntry
 from sptmod.core.repo import Repo
-from sptmod.core.services.common import current_mods, install_commit, resolve_mod
-from sptmod.core.services.state import ensure_installable, take_snapshot
+from sptmod.core.services.common import current_mods, resolve_mod
+from sptmod.core.services.state import ensure_installable
 from sptmod.core.workspace import game_lock
 
 # The game names its own profile backup directories this way.
@@ -104,6 +108,19 @@ class CleanupResult:
     warnings: list[str] = field(default_factory=list[str])
 
 
+@dataclass(frozen=True)
+class PreparedCleanup:
+    """A profile cleanup that was worked out but has changed nothing yet.
+
+    ``documents`` holds the new content of every profile that changes, by its
+    path relative to the game directory; ``result`` still lacks the backups and
+    the snapshot.
+    """
+
+    result: CleanupResult
+    documents: dict[Path, bytes] = field(default_factory=dict[Path, bytes])
+
+
 def list_profiles(path: Path) -> list[ProfileSummary]:
     """Describe the player profiles of the installation at ``path``.
 
@@ -155,7 +172,7 @@ def plan_profile_cleanup(path: Path, mod_name: str) -> CleanupPlan:
     repo = Repo(path)
     layout = detect_layout(path)
     mod = resolve_mod(current_mods(repo), mod_name)
-    ids = collect_mod_ids(repo, install_commit(repo, mod.name), layout)
+    ids = collect_mod_ids(repo, mod.commit, layout)
     warnings = list(ids.warnings)
     profiles: list[str] = []
     removals: list[ProfileResidue] = []
@@ -187,7 +204,7 @@ def clean_profile(
     Cleans every profile, or only the ones named in ``profiles`` by their file
     name without the extension. A copy of each profile that changes is put
     into the backups folder the game uses itself, and the change is secured in
-    a snapshot afterwards. Profiles without anything to remove are not
+    a snapshot. Either every profile is cleaned or none. Profiles without anything to remove are not
     touched at all.
 
     Args:
@@ -209,33 +226,35 @@ def clean_profile(
         DirtyTreeError: the game folder holds files sptmod does not manage.
         GameRunningError: the SPT server or client is running.
         OperationInProgressError: another operation holds the game directory.
-        ModFileWriteError: a profile could not be backed up or written.
+        ModFileWriteError: a profile could not be backed up or written; every
+            profile is as it was then.
         GitError: git failed.
     """
     repo = Repo(path)
     with game_lock(path, f"cleaning profiles for {mod_name}"):
         ensure_installable(repo)
         mod = resolve_mod(current_mods(repo), mod_name)
-        return clean_profiles_inline(repo, mod, profiles)
+        prepared = prepare_cleanup(repo, mod, profiles)
+        if not prepared.documents:
+            return prepared.result
+        result, _ = apply_with_cleanup(
+            repo,
+            f"cleaning profiles for {mod.name}",
+            prepared,
+            [],
+            subject="player profiles",
+        )
+        return result
 
 
-def clean_profiles_inline(
+def prepare_cleanup(
     repo: Repo, mod: ModInfo, profiles: list[str] | None = None
-) -> CleanupResult:
-    """Clean the profiles of ``mod`` without taking the lock.
-
-    Backs a profile up before it is written, so the copy in the game's own
-    backups folder always holds the state before the cleanup; the snapshot
-    afterwards leaves the tree clean for whatever the caller does next.
-    """
+) -> PreparedCleanup:
+    """Work out what cleaning the profiles of ``mod`` changes, writing nothing."""
     layout = detect_layout(repo.path)
-    ids = collect_mod_ids(repo, install_commit(repo, mod.name), layout)
-    snapshot_message = f"cleaned profiles for {mod.name}"
-    stamp = datetime.now(UTC).strftime(_BACKUP_TIME_FORMAT)
-    backup_dir = layout.root / layout.profile_backups_dir / stamp
+    ids = collect_mod_ids(repo, mod.commit, layout)
     warnings = list(ids.warnings)
-    changed: list[str] = []
-    backups: list[Path] = []
+    documents: dict[Path, bytes] = {}
     removed: list[ProfileResidue] = []
     untouched: list[UntouchedResidue] = []
     for target in _selected_profiles(layout, profiles):
@@ -245,37 +264,107 @@ def clean_profiles_inline(
             continue
         cleaned = clean_document(parsed, ids)
         untouched.extend(_untouched_in(cleaned.untouched, target.stem))
-        if not cleaned.removed:
-            continue
-        backup = backup_dir / target.name
-        try:
-            backup_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target, backup)
-            write_profile(target, cleaned.document)
-        except OSError as error:
-            if changed:
-                take_snapshot(repo.path, snapshot_message)
-            raise ModFileWriteError(
-                _cleanup_failed(target, changed, error)
-            ) from error
-        changed.append(target.stem)
-        backups.append(backup.relative_to(layout.root))
-        removed.extend(_found_in(cleaned.removed, target.stem))
-    snapshot_hash = ""
-    if changed:
+        if cleaned.removed:
+            path = target.relative_to(layout.root)
+            documents[path] = profile_content(cleaned.document)
+            removed.extend(_found_in(cleaned.removed, target.stem))
+    return PreparedCleanup(
+        result=CleanupResult(
+            mod=mod.name,
+            profiles=[path.stem for path in documents],
+            removed=removed,
+            untouched=untouched,
+            warnings=warnings,
+        ),
+        documents=documents,
+    )
+
+
+def apply_with_cleanup(
+    repo: Repo,
+    operation: str,
+    prepared: PreparedCleanup,
+    steps: Sequence[Step],
+    *,
+    discard: Sequence[Path] = (),
+    subject: str = "mod files",
+) -> tuple[CleanupResult, list[str]]:
+    """Clean the profiles and make the changes of ``steps`` as one change.
+
+    Copies of the profiles are put into the game's own backups folder first;
+    they go again when the change fails.
+
+    Returns:
+        The finished cleanup result and the commits made.
+
+    Raises:
+        ModFileWriteError: a profile could not be backed up, or a file could
+            not be written; nothing has changed then.
+        GitError: git failed.
+    """
+    chain = list(steps)
+    if prepared.documents:
         # No mod trailer: the youngest commit carrying one is taken as the
         # mod's own, which would point it at a profile commit holding none of
         # its files.
-        snapshot_hash = take_snapshot(repo.path, snapshot_message).commit
-    return CleanupResult(
-        mod=mod.name,
-        profiles=changed,
-        backups=backups,
-        removed=removed,
-        untouched=untouched,
-        snapshot=snapshot_hash,
-        warnings=warnings,
+        cleaned = Step(
+            message=f"{SNAPSHOT_PREFIX}cleaned profiles for {prepared.result.mod}",
+            changes={
+                path: TreeEntry(MODE_FILE, repo.store_content(content))
+                for path, content in prepared.documents.items()
+            },
+        )
+        chain.insert(0, cleaned)
+    backups = _back_up(repo.path, list(prepared.documents))
+    try:
+        commits = apply_change(
+            repo, operation, chain, discard=discard, subject=subject
+        )
+    except BaseException:
+        _drop_backups(repo.path, backups)
+        raise
+    return (
+        replace(
+            prepared.result,
+            backups=backups,
+            snapshot=commits[0] if prepared.documents else "",
+        ),
+        commits,
     )
+
+
+def _back_up(root: Path, profiles: Sequence[Path]) -> list[Path]:
+    """Copy ``profiles`` into the game's own backups folder.
+
+    Raises:
+        ModFileWriteError: a copy could not be made; the ones made before it
+            are gone again.
+    """
+    if not profiles:
+        return []
+    stamp = datetime.now(UTC).strftime(_BACKUP_TIME_FORMAT)
+    folder = detect_layout(root).profile_backups_dir / stamp
+    backups: list[Path] = []
+    for profile in profiles:
+        backup = folder / profile.name
+        try:
+            (root / folder).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / profile, root / backup)
+        except OSError as error:
+            _drop_backups(root, [*backups, backup])
+            raise ModFileWriteError(
+                f"the player profile {profile.name} could not be backed up, so "
+                f"nothing was changed: {error}"
+            ) from error
+        backups.append(backup)
+    return backups
+
+
+def _drop_backups(root: Path, backups: Sequence[Path]) -> None:
+    for backup in backups:
+        with suppress(OSError):
+            (root / backup).unlink(missing_ok=True)
+            (root / backup).parent.rmdir()
 
 
 def check_profile_residue(repo: Repo, mod: ModInfo, force: bool) -> list[str]:
@@ -295,21 +384,6 @@ def check_profile_residue(repo: Repo, mod: ModInfo, force: bool) -> list[str]:
     if residues and not force:
         raise ProfileResidueError(_residue_message(mod.name, residues), residues)
     return ids.warnings
-
-
-def _cleanup_failed(target: Path, changed: Sequence[str], error: OSError) -> str:
-    """Return the message for a cleanup that stopped at ``target``.
-
-    Names the profiles that were already cleaned in the same run, so nobody
-    has to guess how far the cleanup got.
-    """
-    message = f"the player profile {target.name} could not be changed: {error}"
-    if not changed:
-        return message
-    return (
-        f"{message}. Already cleaned: {', '.join(changed)} -- a copy of each "
-        "is in the game's backups folder"
-    )
 
 
 def _selected_profiles(layout: GameLayout, profiles: list[str] | None) -> list[Path]:

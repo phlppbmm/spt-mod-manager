@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 from conftest import clean_repo_at
 from fixture_types import MakeArchive, MakeSptRelease
 from fixtures_spt import SptReleaseSource, spt_release_members, write_client_exe
+from game_sequences import capture
 from pe_builder import write_server_exe
 from sptmod.cli import app
 from sptmod.core import services
@@ -343,7 +344,7 @@ def test_update_changes_the_version_after_the_confirmation(
 
     assert exit_code == 0
     assert f"change SPT from {INSTALLED} to {NEW}?" in _text(output)
-    assert f"SPT is now {NEW} (9 files)" in _text(output)
+    assert f"SPT is now {NEW} (11 files)" in _text(output)
     assert "'sptmod update --check'" in _text(output)
     assert _subjects(spt_game_dir) == [f"spt: {NEW}", "chore: clean SPT 4.1.0"]
 
@@ -394,7 +395,7 @@ def test_update_changes_nothing_unless_the_change_is_confirmed(
     assert f"change SPT from {INSTALLED} to {NEW}?" in _text(output)
     assert "Aborted" in _text(errors)
     assert _subjects(spt_game_dir) == ["chore: clean SPT 4.1.0"]
-    assert not (spt_game_dir / "winhttp.dll").exists()
+    assert (spt_game_dir / "winhttp.dll").read_text(encoding="utf-8") == f"doorstop of {INSTALLED}"
 
 
 def test_update_reports_a_release_that_is_already_in_place(
@@ -420,6 +421,7 @@ def test_update_reports_a_release_that_is_already_in_place(
         target.write_bytes(
             content.encode("utf-8") if isinstance(content, str) else content
         )
+    (fake_game_dir_runtime / "SPT_Runtime/SPT.Server.Linux").chmod(0o755)
     write_client_exe(fake_game_dir_runtime)
     clean_repo_at(fake_game_dir_runtime)
     spt_release_source.offer(
@@ -520,27 +522,28 @@ def test_update_that_cannot_write_a_game_file_exits_nineteen(
 ) -> None:
     """``spt update`` exits 19 and says in plain words which file stopped it.
 
-    The core configuration of the installation is made read-only, so writing
-    the release stops there. The user has to read the file, the reason and
-    where the previous files are, and no commit may be made.
+    The folder of the core configuration is made read-only, so writing the
+    release stops there. The user has to read the file, the reason and that
+    the previous files are back, and the installation has to be the old one.
     """
     _offer(spt_release_source, make_spt_release, NEW)
     monkeypatch.chdir(spt_game_dir)
-    blocked = spt_game_dir / "SPT_Runtime/SPT_Data/configs/core.json"
-    blocked.chmod(0o444)
+    before = capture(spt_game_dir)
+    blocked = spt_game_dir / "SPT_Runtime/SPT_Data/configs"
+    blocked.chmod(0o555)
 
     try:
         exit_code, _, errors = _invoke(["spt", "update", NEW, "--yes"])
     finally:
-        blocked.chmod(0o644)
+        blocked.chmod(0o755)
 
     assert exit_code == WRITE_FAILED
     assert _text(errors) == (
         "error: The game files could not be written: Permission denied. The "
-        "update stopped at SPT_Runtime/SPT_Data/configs/core.json; your "
-        "previous files are one snapshot back."
+        "change stopped at SPT_Runtime/SPT_Data/configs/core.json; your "
+        "previous files are back."
     )
-    assert _subjects(spt_game_dir) == ["chore: clean SPT 4.1.0"]
+    assert not capture(spt_game_dir).differences(before)
 
 
 # --- spt downgrade -------------------------------------------------------
@@ -567,7 +570,7 @@ def test_downgrade_without_a_version_undoes_the_last_change(
     assert "Undo the last SPT change?" in _text(output)
     assert f"SPT is now {INSTALLED}" in _text(output)
     assert _subjects(spt_game_dir)[0] == f'Revert "spt: {NEW}"'
-    assert not (spt_game_dir / "winhttp.dll").exists()
+    assert (spt_game_dir / "winhttp.dll").read_text(encoding="utf-8") == f"doorstop of {INSTALLED}"
 
 
 def test_downgrade_without_anything_to_undo_exits_ten(

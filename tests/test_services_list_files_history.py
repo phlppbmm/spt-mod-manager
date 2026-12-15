@@ -72,9 +72,9 @@ def test_list_mods_default_returns_only_active_mods(clean_repo: Repo, install_co
     list_mods() returns only ModA and ModC.
     """
     install_commit(clean_repo, "ModA", minute=1)
-    disable_target = install_commit(clean_repo, "ModB", minute=2)
+    install_commit(clean_repo, "ModB", minute=2)
     install_commit(clean_repo, "ModC", minute=3)
-    clean_repo.revert(disable_target, extra_trailers={"Mod": "ModB", "Mod-State": "disabled"})
+    services.disable_mod(clean_repo.path, "ModB")
 
     result = services.list_mods(clean_repo.path)
 
@@ -93,10 +93,10 @@ def test_list_mods_include_all_also_returns_disabled_and_removed(
     (disabled), and ModD (removed) with their respective state fields set.
     """
     install_commit(clean_repo, "ModA", minute=1)
-    disable_target = install_commit(clean_repo, "ModB", minute=2)
-    remove_target = install_commit(clean_repo, "ModD", minute=3)
-    clean_repo.revert(disable_target, extra_trailers={"Mod": "ModB", "Mod-State": "disabled"})
-    clean_repo.revert(remove_target, extra_trailers={"Mod": "ModD", "Mod-State": "removed"})
+    install_commit(clean_repo, "ModB", minute=2)
+    install_commit(clean_repo, "ModD", minute=3)
+    services.disable_mod(clean_repo.path, "ModB")
+    services.remove_mod(clean_repo.path, "ModD")
 
     result = services.list_mods(clean_repo.path, include_all=True)
 

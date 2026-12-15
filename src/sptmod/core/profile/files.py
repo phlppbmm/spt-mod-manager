@@ -1,8 +1,6 @@
 """Reading, describing and writing the game's own profile files."""
 
 import json
-import os
-import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,28 +93,11 @@ def parse_profile(profile_path: Path) -> ParsedProfile | None:
     return ParsedProfile(name=profile_path.stem, text=text, root=root)
 
 
-def write_profile(path: Path, data: dict[str, Json]) -> None:
-    """Write ``data`` to ``path`` the way the game writes profiles itself.
+def profile_content(data: dict[str, Json]) -> bytes:
+    """Return the file content of a profile the way the game writes it itself.
 
     Serialises without indentation, without a trailing newline and with
     non-ASCII characters kept literally, so a document that was not changed is
-    written back byte for byte. The bytes go to a temporary file next to
-    ``path`` that is then moved into place, so an interrupted write cannot
-    leave behind a half-written profile.
-
-    Raises:
-        OSError: the profile could not be written.
+    written back byte for byte.
     """
-    handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as file:
-            file.write(_dumps(data).encode())
-        os.replace(temporary, path)
-    except OSError:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
-def _dumps(data: dict[str, Json]) -> str:
-    """Return the JSON text of a profile document in the game's own format."""
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()

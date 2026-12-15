@@ -29,6 +29,7 @@ from fixtures_spt import (
     unversioned_game_dir,
     write_client_exe,
 )
+from spt_database import database_files
 from sptmod.core import services
 from sptmod.core.game_dir import SPT_VERSION_CONFIG_KEY, GameLayout
 from sptmod.core.models import ModFile, Progress
@@ -133,7 +134,7 @@ def test_apply_reports_the_files_it_wrote_and_deleted(
 ) -> None:
     """apply_spt_release() returns the files of its commit.
 
-    The two files the installation already had are modified, the seven new
+    The eight files the release changes are modified, the three new
     ones are added, and the program file the release no longer ships is
     deleted.
     """
@@ -146,41 +147,46 @@ def test_apply_reports_the_files_it_wrote_and_deleted(
     result = services.apply_spt_release(spt_game_dir, NEW)
 
     assert result.files == [
-        ModFile(path=Path("BepInEx/core/BepInEx.dll"), change="added"),
+        ModFile(path=Path("BepInEx/core/BepInEx.dll"), change="modified"),
         ModFile(path=Path("BepInEx/patchers/spt-prepatch.dll"), change="added"),
         ModFile(path=Path("BepInEx/plugins/spt/spt-core.dll"), change="added"),
-        ModFile(path=Path("LICENSE-BepInEx.txt"), change="added"),
+        ModFile(path=Path("LICENSE-BepInEx.txt"), change="modified"),
+        ModFile(path=Path("SPT_Runtime/SPT.Server.Linux"), change="modified"),
+        ModFile(path=Path("SPT_Runtime/SPT.Server.dll"), change="modified"),
         ModFile(path=Path("SPT_Runtime/SPT.Server.exe"), change="modified"),
         ModFile(path=Path("SPT_Runtime/SPT_Data/configs/core.json"), change="modified"),
         ModFile(path=Path("SPT_Runtime/SPT_Data/database/x.json"), change="added"),
         ModFile(path=Path("SPT_Runtime/SPT_Data/legacy/old.json"), change="deleted"),
-        ModFile(path=Path("doorstop_config.ini"), change="added"),
-        ModFile(path=Path("winhttp.dll"), change="added"),
+        ModFile(path=Path("doorstop_config.ini"), change="modified"),
+        ModFile(path=Path("winhttp.dll"), change="modified"),
     ]
 
 
 def test_apply_deletes_the_loader_and_runtime_files_a_release_stops_shipping(
     spt_game_dir: Path,
     spt_release_source: SptReleaseSource,
-    make_spt_release: MakeSptRelease,
     make_archive: MakeArchive,
 ) -> None:
     """apply_spt_release() replaces the loader files and the runtime directory too.
 
-    SPT 4.1.1 is in place when 4.1.2 arrives without the Doorstop proxy in the
-    game root and without the server executable directly in the runtime
-    directory. Both belong to the program set a release owns, so both are
+    SPT 4.1.1 is in place when 4.1.2 arrives without the BepInEx licence in the
+    game root and without the launcher directly in the runtime directory. The
+    game starts without either, so the release is whole. Both belong to the program set a release owns, so both are
     reported as deleted and are gone afterwards -- a release that drops them
     must not leave the previous ones behind for the new server to load.
     """
-    offer(spt_release_source, make_spt_release, NEW)
-    dropped = ("winhttp.dll", "SPT_Runtime/SPT.Server.exe")
+    launcher = "SPT_Runtime/SPT.Launcher.exe"
+    spt_release_source.offer(
+        make_archive({**spt_release_members(NEW, BUILD), launcher: "launcher"}, "zip"),
+        version=NEW,
+        client_build=BUILD,
+    )
     spt_release_source.offer(
         make_archive(
             {
                 name: content
                 for name, content in spt_release_members(NEWEST, BUILD).items()
-                if name not in dropped
+                if name != "LICENSE-BepInEx.txt"
             },
             "zip",
         ),
@@ -188,15 +194,16 @@ def test_apply_deletes_the_loader_and_runtime_files_a_release_stops_shipping(
         client_build=BUILD,
     )
     services.apply_spt_release(spt_game_dir, NEW)
+    assert (spt_game_dir / launcher).is_file()
 
     result = services.apply_spt_release(spt_game_dir, NEWEST)
 
     assert [entry.path.as_posix() for entry in result.files if entry.change == "deleted"] == [
-        "SPT_Runtime/SPT.Server.exe",
-        "winhttp.dll",
+        "LICENSE-BepInEx.txt",
+        launcher,
     ]
-    assert not (spt_game_dir / "winhttp.dll").exists()
-    assert not (spt_game_dir / "SPT_Runtime/SPT.Server.exe").exists()
+    assert not (spt_game_dir / "LICENSE-BepInEx.txt").exists()
+    assert not (spt_game_dir / launcher).exists()
 
 
 def test_apply_deletes_program_files_the_release_no_longer_ships(
@@ -511,9 +518,11 @@ def test_apply_writes_a_release_of_the_4_0_layout_into_its_runtime_directory(
         "BepInEx/patchers/spt-prepatch.dll",
         "BepInEx/plugins/spt/spt-core.dll",
         "LICENSE-BepInEx.txt",
+        "SPT/SPT.Server.Linux",
+        "SPT/SPT.Server.dll",
         "SPT/SPT.Server.exe",
         "SPT/SPT_Data/configs/core.json",
-        "SPT/SPT_Data/database/x.json",
+        *sorted([*database_files("SPT"), "SPT/SPT_Data/database/x.json"]),
         "doorstop_config.ini",
         "winhttp.dll",
     ]

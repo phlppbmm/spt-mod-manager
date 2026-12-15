@@ -78,7 +78,7 @@ def _adopt_pre_existing(game_dir: Path, mod_path: Path) -> None:
         f"adopt pre-existing mod {mod_path.as_posix()}?", default=True
     ):
         console.print(
-            f"left untracked, run 'sptmod adopt {mod_path.as_posix()}' later",
+            f"left as it is, run 'sptmod adopt {mod_path.as_posix()}' later",
             markup=False,
         )
         return

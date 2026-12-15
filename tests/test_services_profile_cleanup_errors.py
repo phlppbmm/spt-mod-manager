@@ -6,6 +6,7 @@ semantics of ``remove_mod(clean_profiles=True)``, and the tolerance of the
 removers towards malformed entries alongside real hits.
 """
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from fixture_types import InstallCommit, JsonDict
+from game_sequences import capture
 from profile_cleanup_corpus import (
     MOD_ITEM_ID,
     MOD_NAME,
@@ -136,39 +138,37 @@ def test_clean_profile_reports_a_backups_folder_that_refuses_a_copy(
     assert profile_path.read_bytes() == before_bytes
 
 
-def test_clean_profile_partial_failure_snapshots_prior_successes_and_names_them(
+def test_clean_profile_changes_no_profile_when_one_of_them_cannot_be_written(
     clean_repo: Repo, install_commit: InstallCommit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """clean_profile commits successfully cleaned profiles before raising on a later failure.
+    """clean_profile cleans all profiles or none of them.
 
-    When cleaning multiple profiles and one write fails, clean_profile
-    creates a snapshot commit for the successful ones, then raises SptmodError
-    naming the failed profile and listing already-cleaned ones.
+    The second of two profiles cannot be written. The error names that one and
+    says the previous files are back, and the first profile, which was already
+    cleaned by then, has its old content again without a step in the history.
     """
     install_mod(clean_repo, install_commit)
     write_profile(clean_repo, "abc", full_profile())
-    failing_path = write_profile(clean_repo, "xyz", full_profile())
-    before_failing_bytes = failing_path.read_bytes()
-
+    write_profile(clean_repo, "xyz", full_profile())
+    before = capture(clean_repo.path)
+    cleaned: list[str] = []
     real_replace = os.replace
 
-    def _selective_raise(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
-        if str(target).endswith("xyz.json"):
-            raise OSError("disk full")
+    def _disk_fills_up(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if Path(target).name == "xyz.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
         real_replace(source, target)
+        cleaned.append(Path(target).name)
 
-    monkeypatch.setattr("sptmod.core.profile.files.os.replace", _selective_raise)
+    monkeypatch.setattr(os, "replace", _disk_fills_up)
 
-    with pytest.raises(SptmodError) as exc_info:
+    with pytest.raises(ModFileWriteError) as exc_info:
         services.clean_profile(clean_repo.path, MOD_NAME)
 
-    message = str(exc_info.value)
-    assert "xyz.json" in message
-    assert "Already cleaned: abc" in message
-    assert failing_path.read_bytes() == before_failing_bytes
-    assert clean_repo.is_clean() is True
-    snapshot_commit = clean_repo.log()[0]
-    assert snapshot_commit.subject == f"snapshot: cleaned profiles for {MOD_NAME}"
+    assert "xyz.json" in str(exc_info.value)
+    assert "your previous files are back" in str(exc_info.value)
+    assert "abc.json" in cleaned
+    assert not capture(clean_repo.path).differences(before)
 
 
 # --------------------------------------------------------------------------

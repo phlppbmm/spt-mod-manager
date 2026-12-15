@@ -22,9 +22,11 @@ from typing import Final
 
 import platformdirs
 
+from sptmod.core.change import recover
 from sptmod.core.errors import OperationInProgressError
 from sptmod.core.game_dir import detect_layout
 from sptmod.core.models import Json, Progress
+from sptmod.core.repo import Repo
 
 if sys.platform == "win32":
     import msvcrt
@@ -99,24 +101,6 @@ def spt_release_cache_dir() -> Path:
     return releases
 
 
-def is_locked(game_dir: Path) -> bool:
-    """Return whether another operation currently holds ``game_dir``."""
-    lock = game_dir / LOCK_FILE_NAME
-    if not lock.exists():
-        return False
-    try:
-        handle = os.open(lock, os.O_RDWR)
-    except OSError:
-        return False
-    try:
-        if not _try_lock(handle):
-            return True
-        _unlock(handle)
-    finally:
-        os.close(handle)
-    return False
-
-
 @contextmanager
 def game_lock(
     game_dir: Path,
@@ -131,7 +115,8 @@ def game_lock(
     ``operation`` describes the work in plain language, for example
     ``installing SAIN``; a second process waiting for the lock reports it.
     Waiting is the normal case and takes seconds; an operation that ended
-    abruptly holds nothing back, because the system releases its lock.
+    abruptly holds nothing back, because the system releases its lock. What it
+    left half done is undone before the block runs.
 
     Args:
         game_dir: The game directory to guard.
@@ -144,6 +129,10 @@ def game_lock(
         NotAGameDirError: ``game_dir`` is no SPT game directory.
         OperationInProgressError: another operation still held the game
             directory after the maximum waiting time.
+        GameRunningError: an interrupted operation has to be undone first and
+            the server or the game is running.
+        ModFileWriteError: an interrupted operation could not be undone.
+        GitError: git failed.
     """
     detect_layout(game_dir)
     handle = _acquire(
@@ -154,6 +143,8 @@ def game_lock(
         _LOCK_POLL_SECONDS if poll_interval is None else poll_interval,
     )
     try:
+        if (game_dir / ".git").is_dir():
+            recover(Repo(game_dir))
         yield
     finally:
         _unlock(handle)

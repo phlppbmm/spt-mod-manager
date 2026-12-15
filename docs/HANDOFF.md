@@ -372,7 +372,7 @@ src-tauri/
     driver.rs             # spawns sptmod rpc subprocess
   tests/
     rpc_driver_tests.rs   # with mocked subprocess
-    rpc_e2e_ignored.rs    # real CLI (ignored in CI)
+    rpc_e2e.rs            # real CLI on a synthetic game folder
 
 frontend/                 # SvelteKit, Svelte 5, adapter-static, TypeScript
   src/lib/api/

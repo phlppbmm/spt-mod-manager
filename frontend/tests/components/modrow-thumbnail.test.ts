@@ -378,26 +378,48 @@ describe('which rows fetch their image', () => {
 	});
 });
 
+/** The animation frames of a test: `run` plays one, `runAll` plays them until none is requested. */
+interface ManualFrames {
+	run: () => Promise<void>;
+	runAll: () => Promise<void>;
+}
+
+/** More frames than growing any list of this file takes, so growth that never ends fails the test. */
+const FRAME_LIMIT = 100;
+
 /**
  * Animation frames the test runs itself, so the table's growth from the rows in
- * view to the whole list advances only when the test says so.
+ * view to the whole list advances only when the test says so, however slow the
+ * machine is. A cancelled frame never runs, as in the browser.
  */
-function manualFrames(): { run: () => void } {
-	let queue: FrameRequestCallback[] = [];
+function manualFrames(): ManualFrames {
+	const queue = new Map<number, FrameRequestCallback>();
+	let lastHandle = 0;
 	vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-		queue.push(callback);
-		return queue.length;
+		lastHandle += 1;
+		queue.set(lastHandle, callback);
+		return lastHandle;
 	});
-	vi.stubGlobal('cancelAnimationFrame', () => {});
-	return {
-		run: () => {
-			const due = queue;
-			queue = [];
-			for (const callback of due) {
-				callback(0);
-			}
+	vi.stubGlobal('cancelAnimationFrame', (handle: number) => {
+		queue.delete(handle);
+	});
+	async function run(): Promise<void> {
+		for (const handle of [...queue.keys()]) {
+			const callback = queue.get(handle);
+			queue.delete(handle);
+			callback?.(0);
 		}
-	};
+		await tick();
+	}
+	async function runAll(): Promise<void> {
+		for (let count = 0; queue.size > 0; count += 1) {
+			if (count === FRAME_LIMIT) {
+				throw new Error(`still requesting frames after ${FRAME_LIMIT} of them`);
+			}
+			await run();
+		}
+	}
+	return { run, runAll };
 }
 
 /** The rows currently in the DOM. */
@@ -441,21 +463,35 @@ function fakeLayout(): { scrollTo: (top: number) => void } {
 /**
  * happy-dom lays nothing out, so the table renders every row there. Giving the
  * document a viewport and the rows a height is what a real window has, and
- * then only the rows in view and the overscan around them may be rendered.
+ * then only the rows in view and the overscan around them may be rendered. A list
+ * that grows to its end has 120 rows: 20 in view, then two frames of 50 more.
  */
 describe('which rows are rendered', () => {
-	it('ends with every row rendered, so scrolling mounts nothing', async () => {
-		fakeLayout();
-		serveThumbnails();
-		stubView(manyEntries(3000, 400));
-		mount();
-
-		await screen.findByText('400 results');
-
-		await waitFor(() => {
-			expect(document.querySelectorAll('[id^="modrow-"]')).toHaveLength(400);
-		});
+	afterEach(() => {
 		vi.restoreAllMocks();
+	});
+
+	it('ends with every row rendered, so scrolling mounts nothing', async () => {
+		const frames = manualFrames();
+		const layout = fakeLayout();
+		serveThumbnails();
+		stubView(manyEntries(3000, 120));
+		mount();
+		await screen.findByText('120 results');
+		await tick();
+		expect(renderedRows()).toHaveLength(20);
+
+		await frames.runAll();
+
+		const grown = [...renderedRows()];
+		expect(grown).toHaveLength(120);
+
+		layout.scrollTo(80 * 44);
+		await frames.runAll();
+
+		const scrolled = [...renderedRows()];
+		expect(scrolled).toHaveLength(120);
+		expect(scrolled.every((row, position) => row === grown[position])).toBe(true);
 	});
 
 	it('renders the rows at a new scroll position at once while the list is still growing', async () => {
@@ -468,60 +504,78 @@ describe('which rows are rendered', () => {
 		await tick();
 		expect(renderedRows()).toHaveLength(20);
 
-		layout.scrollTo(300 * 44);
-		frames.run();
-		await tick();
+		layout.scrollTo(100 * 44);
+		await frames.run();
 
-		expect(document.getElementById('modrow-6300')).not.toBeNull();
+		expect(document.getElementById('modrow-6100')).not.toBeNull();
 		expect(renderedRows().length).toBeLessThan(400);
-		vi.restoreAllMocks();
-		vi.unstubAllGlobals();
 	});
 
 	it('starts again from the rows in view when a sort changes the list', async () => {
+		const frames = manualFrames();
 		fakeLayout();
 		serveThumbnails();
-		stubView(downloadsInOrder(manyEntries(3500, 400)));
+		stubView(downloadsInOrder(manyEntries(3500, 120)));
 		mount();
-		await screen.findByText('400 results');
-		await waitFor(() => {
-			expect(document.querySelectorAll('[id^="modrow-"]')).toHaveLength(400);
-		});
+		await screen.findByText('120 results');
+		await tick();
+		// Looked up while few rows are mounted: a query by role walks every one of them.
+		const sortByDownloads = screen.getByRole('button', { name: /Downloads/ });
+		await frames.runAll();
+		expect(renderedRows()).toHaveLength(120);
+
+		await fireEvent.click(sortByDownloads);
+		await tick();
+		expect(renderedRows()).toHaveLength(20);
+
+		await frames.runAll();
+		expect(renderedRows()).toHaveLength(120);
+	});
+
+	it('grows at the same pace after a sort interrupts the growth of the previous order', async () => {
+		const frames = manualFrames();
+		fakeLayout();
+		serveThumbnails();
+		stubView(downloadsInOrder(manyEntries(7000, 120)));
+		mount();
+		await screen.findByText('120 results');
+		await tick();
+		await frames.run();
+		expect(renderedRows()).toHaveLength(70);
 
 		await fireEvent.click(screen.getByRole('button', { name: /Downloads/ }));
 		await tick();
+		expect(renderedRows()).toHaveLength(20);
 
-		expect(document.querySelectorAll('[id^="modrow-"]')).toHaveLength(20);
-		vi.restoreAllMocks();
+		await frames.run();
+		expect(renderedRows()).toHaveLength(70);
 	});
 
 	it('scrolls a revealed mod outside the rendered rows into them and focuses it', async () => {
+		manualFrames();
 		fakeLayout();
 		serveThumbnails();
 		stubView(manyEntries(4000, 400));
 		mount();
 		await screen.findByText('400 results');
-		await waitFor(() => {
-			expect(document.getElementById('modrow-4300')).toBeNull();
-		});
+		await tick();
+		expect(document.getElementById('modrow-4300')).toBeNull();
 
 		requestIntent({ kind: 'reveal-mod', modId: 4300 });
 
 		await waitFor(() => {
 			expect(document.activeElement?.id).toBe('modrow-4300');
 		});
-		vi.restoreAllMocks();
 	});
 
 	it('hands the tab stop to a rendered row when a sort moves the focused row out of view', async () => {
+		manualFrames();
 		fakeLayout();
 		serveThumbnails();
 		stubView(downloadsInOrder(manyEntries(5000, 400)));
 		mount();
 		await screen.findByText('400 results');
-		await waitFor(() => {
-			expect(document.getElementById('modrow-5000')).not.toBeNull();
-		});
+		await tick();
 		document.getElementById('modrow-5000')?.focus();
 		await waitFor(() => {
 			expect(document.activeElement?.id).toBe('modrow-5000');
@@ -532,6 +586,5 @@ describe('which rows are rendered', () => {
 
 		expect(document.getElementById('modrow-5000')).toBeNull();
 		expect(document.querySelectorAll('[id^="modrow-"][tabindex="0"]')).toHaveLength(1);
-		vi.restoreAllMocks();
 	});
 });

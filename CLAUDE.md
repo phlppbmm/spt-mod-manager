@@ -182,10 +182,8 @@ a module path that no longer exists:
   assertion, and reason. Tests are fully typed via fixture Protocols in
   `tests/fixture_types.py`; shared builders in `tests/conftest.py`,
   `tests/forge_json.py`, `tests/github_json.py`, `tests/pe_builder.py`,
-  `tests/launch_helpers.py`, `tests/forge_install_env.py`,
-  `tests/fault_injection.py`, `tests/game_sequences.py`,
-  `tests/profile_cleanup_corpus.py`, `tests/spt_database.py` and
-  `tests/spt_installation.py`; apart from `conftest.py` those are plain
+  `tests/launch_helpers.py`, `tests/forge_install_env.py` and
+  `tests/profile_cleanup_corpus.py`; apart from `conftest.py` those are plain
   imports, not pytest plugins.
 - Area fixture modules `tests/fixtures_forge.py`, `tests/fixtures_launch.py`,
   `tests/fixtures_profile.py`, `tests/fixtures_rpc.py` and `tests/fixtures_spt.py`

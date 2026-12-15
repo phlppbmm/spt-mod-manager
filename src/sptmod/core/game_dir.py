@@ -41,9 +41,10 @@ SPT_OWN_CLIENT_PATHS: Final[tuple[Path, ...]] = (
 # game root: the Doorstop proxy DLL, its configuration, its version marker and
 # the licences of the bundled components.
 BEPINEX_CORE_DIR: Final = Path("BepInEx/core")
+LOADER_CONFIG_FILE: Final = Path("doorstop_config.ini")
 LOADER_ROOT_FILES: Final[tuple[str, ...]] = (
     "winhttp.dll",
-    "doorstop_config.ini",
+    LOADER_CONFIG_FILE.name,
     ".doorstop_version",
 )
 LOADER_ROOT_LICENSE_GLOB: Final = "LICENSE-*.txt"
@@ -138,6 +139,11 @@ class GameLayout:
     def server_exe(self) -> Path:
         """The server executable carrying the SPT version resource."""
         return self.runtime_dir / SERVER_EXE_NAME
+
+    @property
+    def server_programs(self) -> tuple[Path, ...]:
+        """The server executables a release ships, one per system."""
+        return (self.server_exe, self.runtime_dir / SERVER_LINUX_NAME)
 
     @property
     def server_binary(self) -> Path:

@@ -17,6 +17,7 @@ from typing import Final
 from sptmod.core.archive import extract
 from sptmod.core.change import Step, apply_change, record_files
 from sptmod.core.errors import (
+    ArchiveError,
     CatalogUnavailableError,
     ClientBuildMismatchError,
     GitError,
@@ -53,6 +54,7 @@ from sptmod.core.sptrelease.apply import (
     ReleaseFile,
     compare_versions,
     installed_program_files,
+    missing_from_release,
     release_files,
     required_client_build,
     same_version_line,
@@ -483,6 +485,7 @@ def _apply_release(
         report_step(reporter, InstallStep.CONFLICTS, "checking the game version")
         _check_client_build(layout, release, unpacked)
         files = release_files(unpacked, layout)
+        _refuse_incomplete_release(layout, release.version, files)
 
         with game_lock(path, f"changing SPT to {release.version}", reporter):
             ensure_installable(repo)
@@ -639,6 +642,23 @@ def _check_client_build(
         f"{found}. Change the game version with the official SPT installer from "
         f"{INSTALLER_URL} first, then try again."
     )
+
+
+def _refuse_incomplete_release(
+    layout: GameLayout, version: str, files: Sequence[ReleaseFile]
+) -> None:
+    """Stop before a download replaces SPT with something that is no whole SPT.
+
+    Raises:
+        ArchiveError: a file SPT does not run without is empty or not where a
+            release holds it; the message names what is missing.
+    """
+    missing = missing_from_release(files, layout)
+    if missing:
+        raise ArchiveError(
+            f"The download of SPT {version} is not a complete SPT release. "
+            f"Missing or empty: {', '.join(missing)}. Nothing was changed."
+        )
 
 
 def _write_release(

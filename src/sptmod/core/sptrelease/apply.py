@@ -6,11 +6,12 @@ build it asks for, and how two SPT versions compare.
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from sptmod.core.errors import ArchiveError
 from sptmod.core.game_dir import (
     BEPINEX_CORE_DIR,
     RUNTIME_DIR_NAMES,
@@ -80,13 +81,83 @@ def release_files(unpacked: Path, layout: GameLayout) -> list[ReleaseFile]:
     and anything else a release may ship are left where they are. Releases
     name the runtime directory ``SPT_Runtime``, which is rewritten to the
     runtime directory the installation actually uses.
+
+    Raises:
+        ArchiveError: the release holds more than one runtime directory.
     """
     files: list[ReleaseFile] = []
     for source in sorted(_tree(unpacked)):
         target = _to_layout(source.relative_to(unpacked), layout)
         if is_game_program_path(target, layout) and not _is_excluded(target):
             files.append(ReleaseFile(source=source, target=target))
+    tops = {file.source.relative_to(unpacked).parts[0] for file in files}
+    if len(tops.intersection(RUNTIME_DIR_NAMES)) > 1:
+        raise ArchiveError(
+            f"The downloaded SPT release holds more than one SPT folder "
+            f"({' and '.join(RUNTIME_DIR_NAMES)}), so it is unclear which one is "
+            f"meant. Nothing was changed."
+        )
     return files
+
+
+def essential_files(layout: GameLayout) -> tuple[Path, ...]:
+    """Return the single files an SPT that has them does not run without."""
+    return (
+        layout.runtime_dir / "SPT.Server.dll",
+        layout.runtime_dir / "SPTarkov.Server.Core.dll",
+        layout.spt_data_dir / "database" / "templates" / "items.json",
+        Path("winhttp.dll"),
+        Path("doorstop_config.ini"),
+    )
+
+
+def missing_parts(files: Collection[Path], layout: GameLayout) -> list[str]:
+    """Name what ``files`` lacks to be a whole SPT for the folder of ``layout``.
+
+    That is a server executable, SPT's data, the BepInEx runtime and every
+    essential file the game directory has now.
+    """
+    parts = {
+        f"the server program {layout.server_exe.name}": any(
+            program in files for program in layout.server_programs
+        ),
+        f"the folder {layout.spt_data_dir.name}": any(
+            file.is_relative_to(layout.spt_data_dir) for file in files
+        ),
+        f"the folder {BEPINEX_CORE_DIR.as_posix()}": any(
+            file.is_relative_to(BEPINEX_CORE_DIR) for file in files
+        ),
+        **{
+            file.as_posix(): file in files
+            for file in essential_files(layout)
+            if (layout.root / file).is_file()
+        },
+    }
+    return [name for name, present in parts.items() if not present]
+
+
+def missing_from_release(files: Sequence[ReleaseFile], layout: GameLayout) -> list[str]:
+    """Name what the release ``files`` lack to replace the SPT of ``layout``.
+
+    Beyond :func:`missing_parts` a release needs every server executable the
+    game directory has now, and an empty file counts as missing.
+    """
+    shipped = {file.target for file in files}
+    filled = {file.target for file in files if file.source.stat().st_size}
+    named = [
+        *missing_parts(filled, layout),
+        *(
+            file.as_posix()
+            for file in (*layout.server_programs, *essential_files(layout))
+            if file in shipped - filled
+        ),
+        *(
+            program.as_posix()
+            for program in layout.server_programs
+            if program not in shipped and (layout.root / program).is_file()
+        ),
+    ]
+    return list(dict.fromkeys(named))
 
 
 def installed_program_files(layout: GameLayout) -> list[Path]:

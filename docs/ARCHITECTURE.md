@@ -100,7 +100,7 @@ src/sptmod/
       client.py         the ONLY module allowed httpx for the SPT release source
       cache.py          the stored release listing (one JSON file per set of sources)
       apply.py          pure path/version logic of a release (include set, stale set,
-                        required client build, version comparison)
+                        completeness, required client build, version comparison)
   watch.py              process entry for detached game watcher
   cli/                  typer adapter; exceptions -> exit codes; rich tables
     __init__.py         imports every module below for its command-registration
@@ -1503,12 +1503,18 @@ so instead of promising more.
    an unreadable installed build both raise `ClientBuildMismatchError` naming the official installer — a deviation
    from the design's proposal to warn and proceed, because writing a program set the game cannot load is the worse
    outcome. Only a release that names no build and ships no readable `core.json` skips the comparison.
-7. Under the game lock: `ensure_installable` again, then the tracked program files the release no longer ships are
-   deleted, the include set is copied in with the release's `SPT_Runtime/` prefix rewritten to the layout's runtime
-   directory, empty directories are pruned, and everything lands in **one** commit `spt: <version>` — no trailers, so
-   the touched paths stay unowned by any mod and later changes to them classify as `game_files_changed`. Afterwards
-   `sptmod.sptversion` is resolved again from the freshly written `SPT.Server.exe` and stored.
-8. A re-apply of the version already in place writes the same bytes, leaves the tree clean and commits nothing: the
+7. **Completeness check, before anything is written.** The release has to hold a server program, something below
+   `SPT_Data`, something below `BepInEx/core`, every server program the game folder has now, and each of these files the
+   game folder has now: `SPT.Server.dll` and `SPTarkov.Server.Core.dll` in the runtime directory,
+   `SPT_Data/database/templates/items.json`, `winhttp.dll` and `doorstop_config.ini`. None of these files may be empty,
+   and two runtime directories that map to the same place are refused. A wrapper folder is refused, not unwrapped. The
+   `ArchiveError` names what is missing.
+8. Under the game lock: `ensure_installable` again, then one switch deletes the program files the release no longer
+   ships and puts the include set in place, with the release's `SPT_Runtime/` prefix rewritten to the layout's runtime
+   directory. Everything lands in **one** commit `spt: <version>` — no trailers, so the touched paths stay unowned by any
+   mod and later changes to them classify as `game_files_changed`. Afterwards `sptmod.sptversion` is resolved again from
+   the freshly written `SPT.Server.exe` and stored.
+9. A re-apply of the version already in place writes the same bytes, leaves the tree clean and commits nothing: the
    result carries the version with an empty commit and no files.
 
 **Judging the installed mods** (`services.check_spt_compatibility(path, version, *, db_path=None)`) is a seam of its
@@ -2113,12 +2119,6 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   hit/miss, resume 206/200, interruption, size mismatch, sweep).
 - Guards worth knowing before "simple" changes: route-per-function,
   dataclass↔schema parity, exact whitelist behavior, trailer roundtrips.
-
-## Environment variables
-
-| Variable | Effect |
-|---|---|
-| `SPTMOD_FORGE_URL` | Forge API base URL (mirrors/testing) |
 - Ownership and switch tests: `tests/test_sequences_take_out.py` (install, update,
   disable, enable and remove in sequence), `tests/test_sequences_settings.py`
   (edited settings), `tests/test_sequences_git_environment.py` (foreign git
@@ -2126,6 +2126,12 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   operation ends in the old or the new state), `tests/test_interrupted_folders.py`
   (leftover locks, parallel operations) and `tests/test_review_sequences.py` with
   `tests/test_review_second_look.py` (shared files, leftovers, recovery).
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `SPTMOD_FORGE_URL` | Forge API base URL (mirrors/testing) |
 | `SPTMOD_SPT_RELEASE_URL` | SPT release list endpoint (mirrors/testing); keys its own stored listing |
 | `SPTMOD_CLI` | path to `sptmod` binary (Tauri RPC driver); wins over the bundled sidecar |
 | `SPTMOD_DOWNLOAD_CACHE_MAX_GB` | cap for the download cache (default 20, fractional allowed, non-finite/invalid/≤0 falls back) |

@@ -4,6 +4,18 @@ Specification (current, English). Developed by Philipp Baumm (Linux,
 EndeavourOS; game via Wine/Proton/UMU-Launcher); targets Linux and Windows.
 Code uses `pathlib`; no Linux-only assumptions in the core.
 
+## Vision
+
+sptmod should become for Single Player Tarkov what Content Manager is for
+Assetto Corsa: the one app players open instead of the game's own launcher.
+Mods, mod sets, profiles, settings, servers and starting the game all live
+there.
+
+Launching, profiles and servers are therefore core features, not extras around
+the mod list. Git-based, reversible mod management is the foundation they build
+on and is not up for trade. Where a narrower statement below conflicts with
+this vision, the vision wins.
+
 ## 1. Context
 
 Single Player Tarkov (SPT, currently 4.1.x) lacks a mod manager that versions

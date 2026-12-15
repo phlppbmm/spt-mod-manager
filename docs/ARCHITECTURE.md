@@ -136,7 +136,7 @@ src-tauri/              Tauri v2 desktop app
     driver.rs           spawns `sptmod rpc <name>` as child process
   tests/
     rpc_driver_tests.rs   with mocked subprocess
-    rpc_e2e_ignored.rs    against real CLI on _data/fakegame/
+    rpc_e2e.rs            against the real CLI on a synthetic game folder
   tauri.conf.json       bundle targets, updater endpoint and pubkey
   tauri.bundle.conf.json bundle-only overlay declaring the sidecar resource
   sidecar/              PyInstaller output, untracked, declared as bundle resource
@@ -170,6 +170,8 @@ tests/                  Python test suite
   test_cli_spt.py       `sptmod spt list|update|downgrade`
   test_version_agreement.py  the version single-source rule
   test_*.py             individual test modules
+blackbox/               drives any sptmod binary as a process; imports nothing from sptmod
+apptest/                drives the packaged desktop app through WebDriver
 Cargo.toml              workspace (members: src-tauri)
 typings/                local stubs for untyped packages
   rarfile.pyi           stub for rarfile (rar support)
@@ -1770,14 +1772,16 @@ download the new version from the releases page."
 
 ### CI
 
-`.github/workflows/ci.yml` runs on push and pull request with six jobs: `python`
-(pytest --cov, ruff, mypy, pyright, pylint), `frontend` (check, vitest with
+`.github/workflows/ci.yml` runs on push and pull request with eight jobs: `python`
+(pytest --cov, ruff, mypy, pyright, pylint), `blackbox` (the black-box suite
+against the CLI from source), `frontend` (check, vitest with
 coverage, the component suite with coverage, build), `sidecar` (matrix
 Linux/Windows: build the frozen CLI, then
 smoke-test `sptmod version`, `rpc list_directories` and an offline
 `rpc search_catalog` against a scaffolded game directory, upload as artifact),
-`rust` (`cargo build` + `cargo test`, no sidecar needed), `app`
-(matrix Linux/Windows, needs sidecar and frontend, full `tauri build`) and
+`blackbox-packaged` (the black-box suite against the Linux sidecar), `rust` (`cargo build` + `cargo test` against the CLI
+from source, no sidecar needed), `app` (matrix Linux/Windows, needs sidecar and
+frontend, full `tauri build`, on Linux `apptest/` against the Debian package) and
 `workflows` (actionlint). `app` downloads the sidecar artifact and restores its
 exec bit because upload-artifact drops file permissions; it passes
 `-c src-tauri/tauri.bundle.conf.json` to bundle the sidecar and overrides
@@ -1789,7 +1793,7 @@ test builds of that commit, not release artifacts.
 Linux-only by design, and therefore never proven on Windows CI: the pytest suite
 (POSIX shell stubs, `chmod 0o000` cases, `/proc`) and its 100% coverage gate (the
 `sys.platform == "win32"` exclusion only covers the excluded clause itself), plus
-`cargo test` (the Rust test files use `std::os::unix`). Windows CI proves that the
+`blackbox/`, `apptest/` and `cargo test` (the Rust test files use `std::os::unix`). Windows CI proves that the
 sidecar builds and runs and that the desktop app compiles and bundles. Only CI can prove the
 Windows installers, `CREATE_NO_WINDOW`, and the signed `latest.json` that
 `.github/workflows/release.yml` produces; a real self-update has not been
@@ -1997,11 +2001,15 @@ behavior-focused; do not weaken them to make an implementation fit.
 uv run pytest                        # Python suite
 uv run pytest --cov                  # with coverage gates (line & branch 100%)
 uv run pyright                       # strict type checking on src + tests
-uv run pylint src tests              # strict linting (design limits to observed maxima)
+uv run pylint src tests blackbox apptest  # strict linting (design limits to observed maxima)
 uv run mypy --strict src tests       # strict typing on both src and tests
+uv run mypy --strict blackbox apptest     # a run of its own: each tree has a conftest
+uv run ruff check src blackbox apptest
+uv run --group blackbox pytest blackbox -n auto  # black-box suite; --sptmod-binary=PATH picks the binary
+uv run pytest apptest --app-package=X.deb  # packaged app's UI (needs Xvfb, WebKitWebDriver)
 cd frontend && pnpm vitest run --coverage  # src/lib (gated at 100% coverage)
 cd frontend && pnpm test:components --coverage  # components (measured coverage floor)
-cargo build && cargo test            # Rust (driver tests plus ignored e2e)
+cargo build && cargo test            # Rust (needs sptmod on PATH or SPTMOD_CLI)
 cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforced floor
 ```
 
@@ -2022,10 +2030,11 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `src/lib/components/**/*.svelte` are the measured floor of what these tests
   reach — statements 94.19, branches 76.68, functions 93.91, lines 93.17 — not a
   100% gate: raise them together with new tests, never round them up.
-- **Rust (Tauri):** 15 driver tests + 2 ignored e2e tests. No coverage floor is
+- **Rust (Tauri):** driver tests against stub scripts plus end-to-end tests against
+  the real CLI. No coverage floor is
   enforced anywhere, so `cargo llvm-cov` reports a number nothing verifies. rpc.rs's
-  `#[tauri::command] rpc()` glue is covered only by the `#[ignore]` e2e test,
-  which needs Wry display; the rest of the uncovered lines in `cargo llvm-cov`
+  `#[tauri::command] rpc()` glue is exercised only by `apptest/`, which
+  `cargo llvm-cov` does not see; the rest of the uncovered lines in `cargo llvm-cov`
   are async resume points it cannot attribute plus the error path in
   `child.wait()`.
 - The component suite mocks `src/lib/api/transport.ts` and nothing else, so the
@@ -2115,7 +2124,21 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   round-trips in `tests/test_rpc_lifecycle.py`, `tests/test_rpc_catalog.py` and
   `tests/test_rpc_forge.py`.
   Rust: `src-tauri/tests/rpc_driver_tests.rs` (stub-script driven),
-  `src-tauri/tests/rpc_e2e_ignored.rs` (real CLI, `#[ignore]`).
+  `src-tauri/tests/rpc_e2e.rs` (the real CLI on a synthetic game folder; fails without one).
+- Black-box suite: `blackbox/` has its own `pytest.ini`, so `uv run pytest` does
+  not collect it. It runs an sptmod binary (`--sptmod-binary`, else
+  `SPTMOD_BINARY`, else `sptmod` on PATH) against synthetic game folders, real
+  git and a fake Forge and SPT release source on localhost, and checks exit
+  status, the whole file tree and the mod list after each step. It must not
+  import `sptmod` or anything from `tests/`: the Rust port has to run it
+  unchanged. CI runs it against the source CLI and against the frozen sidecar.
+  A scenario for an open bug is a strict xfail naming its bead
+  (`blackbox/known_bugs.py`); whoever fixes the bug removes the marker.
+  Two scenarios run stubs under SPT's real process names for a few seconds, so a
+  `uv run pytest` on the same machine at that moment can see a running server.
+- Desktop app test: `apptest/` unpacks the built Debian package and drives its
+  window through WebKitWebDriver under Xvfb, down to the bundled sidecar and the
+  fake Forge of `blackbox/`.
 - SPT release tests: `tests/test_sptrelease_client.py` (respx mocks shaped by
   `tests/github_json.py`: assets present/absent, `v`-prefixed tags, names without a
   build, error statuses, malformed bodies, the rate-limit refusal with and without a readable reset, and a 403
@@ -2152,7 +2175,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
 | `SPTMOD_CLI` | path to `sptmod` binary (Tauri RPC driver); wins over the bundled sidecar |
 | `SPTMOD_DOWNLOAD_CACHE_MAX_GB` | cap for the download cache (default 20, fractional allowed, non-finite/invalid/≤0 falls back) |
 | `SPTMOD_PROCESS_SCAN` | `off` switches both scans of the process table for SPT off; inherited by children |
-| `SPTMOD_SMOKE_GAME_DIR` | Rust e2e test only; override game directory path for `src-tauri/tests/rpc_e2e_ignored.rs` |
+| `SPTMOD_BINARY` | `blackbox/` only; the binary under test |
+| `SPTMOD_APP_PACKAGE` | `apptest/` only; the Debian package under test |
 | `XDG_CONFIG_HOME` | relocates the catalog cache (platformdirs) |
 | `XDG_CACHE_HOME` | relocates the staging dir, the download and thumbnail caches and the stored SPT release listing (platformdirs) |
 

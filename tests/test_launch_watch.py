@@ -21,7 +21,7 @@ import pytest
 
 from fixture_types import SpawnProcess, SpawnSleeper
 from fixtures_launch import process_ref, write_launch_state
-from launch_helpers import no_tick, ticking
+from launch_helpers import no_tick, sleep_program, ticking
 from sptmod.core.game_dir import SERVER_LINUX_NAME
 from sptmod.core.launch import (
     CLIENT_NEVER_STARTED,
@@ -68,10 +68,8 @@ def spawn_server(
     of :func:`spawn_client`, so a launch log can be asserted to name a real
     scanned process.
     """
-    sleep_bin = shutil.which("sleep")
-    assert sleep_bin is not None
     executable = tmp_path_factory.mktemp("server") / SERVER_LINUX_NAME
-    shutil.copy(sleep_bin, executable)
+    shutil.copy(sleep_program(), executable)
 
     def _spawn() -> subprocess.Popen[bytes]:
         return spawn_process([str(executable), "30"])

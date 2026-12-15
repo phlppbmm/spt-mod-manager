@@ -3,10 +3,14 @@
 # Verifies: Python quality gates, frontend checks, Rust build/tests, the PyInstaller
 # sidecar on Linux and Windows, and that the Tauri app compiles on both platforms.
 #
+# The black-box suite (blackbox/) runs against the CLI from source and, in the
+# `blackbox-packaged` job, unchanged against the frozen one. It runs in an environment without sptmod, which
+# keeps it free of imports from it. apptest/ drives the built Debian package.
+#
 # Linux-only by design: pytest with coverage (the suite relies on POSIX shell stubs,
-# chmod 0o000 and /proc, and the 100% gate is unreachable on Windows) and `cargo test`
-# (the Rust tests use std::os::unix). Windows proves only that the sidecar builds and
-# runs and that the app compiles.
+# chmod 0o000 and /proc, and the 100% gate is unreachable on Windows), `cargo test`
+# (the Rust tests use std::os::unix), blackbox/ and apptest/. Windows proves only that
+# the sidecar builds and runs and that the app compiles.
 #
 # The `app` job depends on `sidecar`: the bundle overlay tauri.bundle.conf.json
 # declares `sidecar/sptmod` as a bundle resource, so the bundled build fails with
@@ -36,8 +40,20 @@ jobs:
       - run: uv run pytest --cov
       - run: uv run ruff check src
       - run: uv run mypy --strict src tests
+      - run: uv run ruff check blackbox apptest
+      - run: uv run mypy --strict blackbox apptest
       - run: uv run pyright
-      - run: uv run pylint src tests
+      - run: uv run pylint src tests blackbox apptest
+
+  blackbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-dev
+      - run: uv run --isolated --locked --only-group blackbox pytest blackbox -n auto --sptmod-binary=.venv/bin/sptmod
 
   frontend:
     runs-on: ubuntu-latest
@@ -93,6 +109,25 @@ jobs:
           name: sidecar-${{ matrix.os }}
           path: src-tauri/sidecar
 
+  # A job of its own, so that `app` does not wait for it.
+  blackbox-packaged:
+    needs: sidecar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: sidecar-ubuntu-latest
+          path: src-tauri/sidecar
+      # upload-artifact drops file permissions.
+      - run: chmod +x src-tauri/sidecar/sptmod/sptmod
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: >-
+          uv run --isolated --locked --only-group blackbox
+          pytest blackbox -n auto --sptmod-binary=src-tauri/sidecar/sptmod/sptmod
+
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -106,8 +141,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-dev
       - run: cargo build
+      # src-tauri/tests/rpc_e2e.rs drives the real CLI and fails without it.
       - run: cargo test
+        env:
+          SPTMOD_CLI: ${{ github.workspace }}/.venv/bin/sptmod
 
   app:
     needs: [sidecar, frontend]
@@ -158,6 +200,22 @@ jobs:
           name: bundle-${{ matrix.os }}
           path: target/release/bundle/**
           retention-days: 7
+      - uses: astral-sh/setup-uv@v7
+        if: runner.os == 'Linux'
+        with:
+          enable-cache: true
+      - name: Drive the packaged app
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y webkitgtk-webdriver xvfb
+          uv run --isolated --locked --only-group blackbox pytest apptest \
+            --app-package="$(ls target/release/bundle/deb/*.deb)" --app-artifacts=apptest-evidence
+      - uses: actions/upload-artifact@v7
+        if: failure() && runner.os == 'Linux'
+        with:
+          name: apptest-evidence
+          path: apptest-evidence
+          if-no-files-found: ignore
 
   workflows:
     runs-on: ubuntu-latest

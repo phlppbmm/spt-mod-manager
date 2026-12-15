@@ -4,7 +4,6 @@ import pytest
 
 from blackbox.http_server import Fault
 from blackbox.interrupted_scenario import REALISM, REMOVE, UPDATE, PlayedGame
-from blackbox.known_bugs import known_bug
 from blackbox.snapshot import describe_differences
 
 
@@ -14,7 +13,6 @@ from blackbox.snapshot import describe_differences
         pytest.param(
             REALISM.client("old.bundle"),
             id="file-the-new-version-drops",
-            marks=known_bug("0o3", "the update fails because the file it wants to delete is gone already"),
         ),
         pytest.param(REALISM.client("Realism.dll"), id="file-the-new-version-ships"),
     ],
@@ -35,7 +33,6 @@ def test_updating_a_mod_that_has_deleted_one_of_its_files(played_game: PlayedGam
     assert played_game.sptmod.pending() == {}
 
 
-@known_bug("0o3", "the update installs the new version of the removed mod")
 def test_a_mod_removed_during_the_download_of_its_update_stays_removed(played_game: PlayedGame) -> None:
     """Remove a mod while its update is still downloading, then let the download finish.
 

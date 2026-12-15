@@ -11,7 +11,6 @@ from blackbox.archives import server_mod, zip_archive
 from blackbox.forge import FakeForge
 from blackbox.http_server import Fault
 from blackbox.json_values import as_object
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import Layout
 from blackbox.operations import Operations, Refusal
 from blackbox.spt_releases import (
@@ -177,7 +176,6 @@ class Defect:
         return zip_archive({f"{self.wrapper}{path}": content for path, content in files.items()})
 
 
-@known_bug("cjw", "the change reports success and has deleted the program files the archive lacks")
 @pytest.mark.parametrize(
     "defect",
     [

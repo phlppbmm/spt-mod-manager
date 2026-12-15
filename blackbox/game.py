@@ -202,6 +202,7 @@ def profile_document(
 def _vanilla_database(version: str) -> dict[str, bytes]:
     templates = [VANILLA_STASH_TEMPLATE, VANILLA_ROUBLES, VANILLA_RIFLE]
     return {
+        "globals.json": _json({"config": {}, "release": version}),
         "templates/items.json": _json(
             {
                 template: {"_id": template, "_name": f"item {index}", "_props": {"release": version}}

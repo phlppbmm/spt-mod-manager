@@ -23,7 +23,6 @@ from blackbox.game import (
 )
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.json_values import as_object
-from blackbox.known_bugs import known_bug
 from blackbox.operations import Operations
 from blackbox.played_profiles import Content, played_profile, remove
 from blackbox.snapshot import assert_same_tree
@@ -50,7 +49,6 @@ def _overrides() -> dict[str, bytes]:
     return {path: json.dumps(document).encode() for path, document in _OVERRIDES.items()}
 
 
-@known_bug("q78", "the overridden vanilla entries are planned for deletion and deleted from the profile")
 @pytest.mark.parametrize(
     "path",
     [
@@ -75,7 +73,6 @@ def test_a_cleanup_keeps_overridden_vanilla_content(managed: Operations, tmp_pat
     assert (plan["profiles"], plan["removals"]) == ([], [])
 
 
-@known_bug("q78", "the removal is refused because the profile uses vanilla content")
 def test_overrides_do_not_block_the_removal(managed: Operations, tmp_path: Path) -> None:
     """Remove a mod that only overrides vanilla content, without any cleanup.
 
@@ -93,7 +90,6 @@ def test_overrides_do_not_block_the_removal(managed: Operations, tmp_path: Path)
     sptmod.check(without_mod, [("Overhaul", "1.0.0", "removed")], exact_modes=True)
 
 
-@known_bug("q78", "the vanilla stash, its contents, the trader and the quest go together with the mod's content")
 def test_the_content_of_an_overhaul_goes_and_vanilla_stays(managed: Operations, tmp_path: Path) -> None:
     """Remove, with the cleanup, a mod that adds content and overrides vanilla content.
 
@@ -110,7 +106,6 @@ def test_the_content_of_an_overhaul_goes_and_vanilla_stays(managed: Operations, 
     assert profile == played_profile("Nikita", DEFAULT_PROFILE_ID)
 
 
-@known_bug("q78", "the cleanup runs without knowing which IDs are vanilla")
 def test_a_cleanup_without_the_vanilla_database_is_refused(managed: Operations, tmp_path: Path) -> None:
     """Lose SPT's own database, then ask for a cleanup.
 
@@ -129,8 +124,6 @@ def test_a_cleanup_without_the_vanilla_database_is_refused(managed: Operations, 
     assert not attempt.succeeded, attempt.describe()
 
 
-# The rollback of spt-mod-manager-0o3 may make this pass before q78 is fixed, or be needed besides it.
-@known_bug("q78", "the profile is cleaned first and stays cleaned when the removal cannot be recorded")
 def test_a_refused_removal_leaves_the_profile_alone(
     managed: Operations, environment: IsolatedEnvironment, tmp_path: Path
 ) -> None:

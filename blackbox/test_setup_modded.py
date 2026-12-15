@@ -237,17 +237,14 @@ def _clone(environment: IsolatedEnvironment, game: GameFolder, folder: str) -> N
         pytest.param(
             replace(_PLAIN, repositories=("SPT/user/mods/Odd",)),
             id="git-clone",
-            marks=known_bug("xje", "disabling an adopted git clone leaves all its files in place"),
         ),
         pytest.param(
             _server({**_SOURCES, ".gitignore": b"src/\n*.log\n", "run.log": b"log\n"}, package=_PACKAGE),
             id="own-gitignore-hiding-some-files",
-            marks=known_bug("xje", "disabling loses the files the mod's own .gitignore names for good"),
         ),
         pytest.param(
             _server({**_SOURCES, ".gitignore": b"*\n"}, package=_PACKAGE),
             id="own-gitignore-hiding-everything",
-            marks=known_bug("xje", "the mod is neither adopted nor reported"),
         ),
         pytest.param(
             OddMod({**_PLAIN.files, **_server({"other.js": b"1"}, package=_PACKAGE, folder="Odd-copy").files}),
@@ -329,17 +326,14 @@ def test_a_mod_with_files_below_the_patchers_folder_does_not_stop_the_setup(sptm
         pytest.param(
             "[core]\n\tautocrlf = true\n",
             id="line-ending-conversion",
-            marks=known_bug("xje", "enabling a mod rewrites its line endings under core.autocrlf"),
         ),
         pytest.param(
             "[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n",
             id="signed-commits",
-            marks=known_bug("xje", "the setup fails when the user signs commits"),
         ),
         pytest.param(
             "[core]\n\thooksPath = {home}/hooks\n",
             id="own-hooks",
-            marks=known_bug("xje", "the setup runs the user's commit hook and fails with it"),
         ),
         pytest.param(
             "[core]\n\texcludesFile = {home}/ignored\n",

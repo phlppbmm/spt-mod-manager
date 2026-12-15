@@ -99,7 +99,6 @@ def test_consecutive_updates_leave_exactly_the_new_version(scene: Scene) -> None
     scene.check(scene.tree(scene.builds[2]), "2.0.0", "updated")
 
 
-@known_bug("j1t", "a file 1.1.0 left unchanged and 2.0.0 dropped is still there after the update")
 def test_a_file_dropped_after_an_unchanged_version_is_gone(scene: Scene) -> None:
     """Update past a version that did not touch a file to one that drops it.
 
@@ -115,7 +114,6 @@ def test_a_file_dropped_after_an_unchanged_version_is_gone(scene: Scene) -> None
 
 
 @pytest.mark.parametrize("updates", [pytest.param(1, id="after-one-update"), pytest.param(2, id="after-two-updates")])
-@known_bug("j1t", "the files of the previous version return")
 def test_disabling_an_updated_mod_takes_all_its_files_away(scene: Scene, updates: int) -> None:
     """Update, then disable: no file of any version may be left for the game to load."""
     for build in scene.builds[1 : updates + 1]:
@@ -127,7 +125,6 @@ def test_disabling_an_updated_mod_takes_all_its_files_away(scene: Scene, updates
 
 
 @pytest.mark.parametrize("updates", [pytest.param(1, id="after-one-update"), pytest.param(2, id="after-two-updates")])
-@known_bug("j1t", "the files of the previous version return")
 def test_removing_an_updated_mod_takes_all_its_files_away(scene: Scene, updates: int) -> None:
     """Update, then remove: no file of any version may be left for the game to load."""
     for build in scene.builds[1 : updates + 1]:

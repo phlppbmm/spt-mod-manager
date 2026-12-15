@@ -12,7 +12,6 @@ from blackbox.archives import ModBuild, combined_mod, server_mod
 from blackbox.forge import FakeForge
 from blackbox.forge_catalog import PublishedMod
 from blackbox.json_values import Json
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import CONFIG_ROOT
 from blackbox.operations import Operations
 from blackbox.snapshot import Tree
@@ -74,7 +73,6 @@ def played(managed: Operations, forge: FakeForge) -> Played:
 _EDITED = b'{\n  "enabled": false,\n  "multiplier": 7\n}\n'
 
 
-@known_bug("lsm", "disabling is refused as a conflict with the mod's own config")
 def test_a_mod_that_rewrote_its_config_keeps_it_across_disable_and_enable(played: Played) -> None:
     """Let the mod rewrite its shipped config, then disable and enable it.
 
@@ -90,7 +88,6 @@ def test_a_mod_that_rewrote_its_config_keeps_it_across_disable_and_enable(played
     played.check(edited, "1.0.0", "enabled")
 
 
-@known_bug("lsm", "removing is refused as a conflict with the mod's own config")
 def test_a_mod_that_rewrote_its_config_can_be_removed(played: Played) -> None:
     """Let the mod rewrite its shipped config, then remove it: nothing of it stays."""
     played.write(played.installed(played.mod.server("config/config.json")), _EDITED)
@@ -107,7 +104,6 @@ def test_a_mod_that_rewrote_its_config_can_be_removed(played: Played) -> None:
         pytest.param(b'{\n  "enabled": true,\n  "multiplier": 2\n}\n', id="shipped-config-changed-too"),
     ],
 )
-@known_bug("lsm", "the update is refused because of the mod's own config")
 def test_an_update_keeps_the_config_the_mod_rewrote(played: Played, new_default: bytes | None) -> None:
     """Let the mod rewrite its shipped config, then update it without force.
 

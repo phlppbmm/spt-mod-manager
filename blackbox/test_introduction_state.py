@@ -15,7 +15,6 @@ from blackbox.conftest import Connect
 from blackbox.driver import Sptmod
 from blackbox.forge import FakeForge
 from blackbox.game import build_game, profile_document
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import SPT_40, SPT_41, Layout
 
 _OLD_SERVER = server_mod("Realism", "2.1.0", files={"notes.txt": b"one\r\ntwo\n"})
@@ -79,7 +78,6 @@ def test_taking_back_installs_and_toggles_restores_the_introduction_state(
     )
 
 
-@known_bug("j1t", "the first version of the updated mod is back in the game folder")
 def test_taking_back_an_updated_mod_restores_the_introduction_state(introduced: Sptmod, forge: FakeForge) -> None:
     """Install a new mod, update it and remove it again.
 

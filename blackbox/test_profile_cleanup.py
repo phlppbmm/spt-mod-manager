@@ -15,7 +15,6 @@ from blackbox.driver import Sptmod
 from blackbox.forge import FakeForge
 from blackbox.game import GameFolder
 from blackbox.json_values import Json, as_list, as_object, as_text
-from blackbox.known_bugs import known_bug
 from blackbox.operations import Operations, Refusal
 from blackbox.played_profiles import PROFILE_RESIDUE, Content, played_profile, remove
 from blackbox.snapshot import Tree
@@ -240,7 +239,6 @@ def test_an_unreadable_profile_is_skipped_and_named(scene: Scene) -> None:
     sptmod.check(before.with_files({**_profiles(game, _CLEANED), **backups}), _INSTALLED)
 
 
-@known_bug("j1t", "only the files the update changed are searched for IDs, so the content stays in the profile")
 def test_an_updated_mod_is_cleaned_completely(managed: Operations, forge: FakeForge) -> None:
     """Update a mod whose new version keeps its database, then remove it with the cleanup.
 

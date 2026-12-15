@@ -22,7 +22,6 @@ from blackbox.interrupted_scenario import (
     PlayedGame,
     write_protected,
 )
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import PLUGINS_ROOT, SPT_41
 
 
@@ -42,23 +41,19 @@ _MODS = SPT_41.mods
         pytest.param(
             INSTALL, PLUGINS_ROOT,
             id="install-client-mods",
-            marks=known_bug("0o3", "the server part stays and blocks the next operation"),
         ),
         pytest.param(
             UPDATE, f"{_MODS}/Realism",
             id="update-server-part",
-            marks=known_bug("0o3", "files of the old version are gone, the mod is still listed with it"),
         ),
         pytest.param(UPDATE, f"{PLUGINS_ROOT}/Realism", id="update-client-part"),
         pytest.param(
             REMOVE, f"{PLUGINS_ROOT}/Realism",
             id="remove-client-part",
-            marks=known_bug("0o3", "the client part stays and blocks the next operation"),
         ),
         pytest.param(
             DISABLE, f"{PLUGINS_ROOT}/Realism",
             id="disable-client-part",
-            marks=known_bug("0o3", "the client part stays and blocks the next operation"),
         ),
         pytest.param(ENABLE, PLUGINS_ROOT, id="enable-client-mods"),
         pytest.param(CLEAN_PROFILE, SPT_41.profiles, id="cleanup-profiles"),
@@ -76,7 +71,6 @@ def test_a_folder_that_cannot_be_written(played_game: PlayedGame, operation: Ope
     _assert_recovered(played_game, operation, result)
 
 
-@known_bug("0o3", "the mixture of two SPT versions is recorded as updated game files")
 def test_an_spt_change_that_cannot_write_one_file(played_game: PlayedGame) -> None:
     """Protect one program file in the middle of those the release replaces.
 
@@ -89,7 +83,6 @@ def test_an_spt_change_that_cannot_write_one_file(played_game: PlayedGame) -> No
     _assert_recovered(played_game, CHANGE_SPT, result)
 
 
-@known_bug("0o3", "git's leftover lock blocks every later operation")
 @pytest.mark.parametrize(
     "operation",
     [

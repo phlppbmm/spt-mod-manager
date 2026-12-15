@@ -25,7 +25,6 @@ from blackbox.forge import FakeForge
 from blackbox.forge_catalog import PublishedMod
 from blackbox.game import GameFolder, spt_program_files
 from blackbox.interrupted_scenario import REALISM, WANTED, Operation, PlayedGame, PlayedGames, State
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import SPT_41
 
 _FILES = 300
@@ -151,15 +150,9 @@ def _interrupted_copy(games: PlayedGames, operation: Operation) -> PlayedGame:
 @pytest.mark.parametrize(
     "bulky",
     [
-        pytest.param(_INSTALL, id="install", marks=known_bug("0o3", "the copied files block the next operation")),
-        pytest.param(
-            _UPDATE, id="update", marks=known_bug("0o3", "half of the new files are recorded under the old version")
-        ),
-        pytest.param(
-            _CHANGE_SPT,
-            id="spt-change",
-            marks=known_bug("0o3", "the mixture of two SPT versions is recorded as updated game files"),
-        ),
+        pytest.param(_INSTALL, id="install"),
+        pytest.param(_UPDATE, id="update"),
+        pytest.param(_CHANGE_SPT, id="spt-change"),
     ],
 )
 def test_killed_while_writing_files(played_games: PlayedGames, forge: FakeForge, bulky: Bulky) -> None:

@@ -13,7 +13,6 @@ from blackbox.driver import RpcResult, RunningCall
 from blackbox.errors import HarnessError
 from blackbox.interrupted_scenario import DISABLE, ENABLE, INSTALL, UPDATE, Operation, PlayedGames
 from blackbox.interruption_sweep import Sweep
-from blackbox.known_bugs import known_bug
 from blackbox.snapshot import describe_differences
 
 
@@ -36,7 +35,6 @@ def _wait_until_it_waits(call: RunningCall[RpcResult]) -> None:
         pytest.param(
             INSTALL, UPDATE, True,
             id="update-during-an-install",
-            marks=known_bug("0o3", "the update records the files of the install, which then fails"),
         ),
         pytest.param(UPDATE, INSTALL, True, id="install-during-an-update"),
         pytest.param(INSTALL, DISABLE, False, id="disable-during-an-install"),

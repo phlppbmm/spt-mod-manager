@@ -89,15 +89,18 @@ def collect_file_ids(
         The directory name below ``db/traders/`` a file lives in, plus the
         ``_id`` of a ``base.json`` there.
     ``quests``
-        The ``_id`` of every entry in a file below a ``quests`` path segment.
+        The ``_id`` of every entry in a file below a ``quests`` path segment,
+        or the 24-character hex key it is stored under.
     ``recipes``
         In a file below a ``hideout`` path segment: the ``_id`` of every entry
         and, for an object document, the ``_id`` of every entry of its
-        ``recipes``, ``scavRecipes`` and ``cultistRecipes`` lists.
+        ``recipes``, ``scavRecipes`` and ``cultistRecipes`` lists, or the
+        24-character hex key it is stored under.
     ``achievements``
         The ``id`` — not ``_id`` — of every entry of a file named
         ``achievements.json`` or living below an ``achievement`` or
-        ``achievements`` path segment.
+        ``achievements`` path segment, or the 24-character hex key it is stored
+        under.
 
     A file that is no valid JSON or not UTF-8 text adds a warning to the result
     and is skipped; the remaining files are still read.
@@ -144,12 +147,8 @@ def _collect_from_file(db_path: Path, data: Json, ids: ModIds) -> None:
     structure, following the rules documented on :func:`collect_file_ids`.
     """
     segments = {part.lower() for part in db_path.parts[:-1]}
-    if isinstance(data, dict):
-        ids.items.update(
-            key
-            for key, value in data.items()
-            if isinstance(value, dict) and _TEMPLATE_ID_PATTERN.match(key)
-        )
+    keyed = _keyed_ids(data)
+    ids.items.update(keyed)
     if db_path.parts[0].lower() == TRADERS_SEGMENT and len(db_path.parts) > 1:
         ids.traders.add(db_path.parts[1])
         if db_path.name.lower() == TRADER_BASE_FILE:
@@ -161,14 +160,21 @@ def _collect_from_file(db_path: Path, data: Json, ids: ModIds) -> None:
             if _TEMPLATE_ID_PATTERN.match(entry_id)
         )
     if QUESTS_SEGMENT in segments:
-        ids.quests.update(_entry_ids(data))
+        ids.quests.update(_entry_ids(data) | keyed)
     if HIDEOUT_SEGMENT in segments:
-        ids.recipes.update(_entry_ids(data))
+        ids.recipes.update(_entry_ids(data) | keyed)
         if isinstance(data, dict):
             for key in RECIPE_LIST_KEYS:
-                ids.recipes.update(_entry_ids(data.get(key)))
+                ids.recipes.update(_entry_ids(data.get(key)) | _keyed_ids(data.get(key)))
     if db_path.name.lower() == ACHIEVEMENTS_FILE or segments & ACHIEVEMENT_SEGMENTS:
-        ids.achievements.update(_entry_ids(data, key=_PLAIN_ID_FIELD))
+        ids.achievements.update(_entry_ids(data, key=_PLAIN_ID_FIELD) | keyed)
+
+
+def _keyed_ids(data: Json) -> set[str]:
+    """Return the IDs a JSON object stores its entries under."""
+    if not isinstance(data, dict):
+        return set()
+    return {key for key, value in data.items() if isinstance(value, dict) and _TEMPLATE_ID_PATTERN.match(key)}
 
 
 def _entry_ids(data: Json, key: str = ID_FIELD) -> set[str]:

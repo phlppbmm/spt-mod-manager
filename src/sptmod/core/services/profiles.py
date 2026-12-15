@@ -17,6 +17,7 @@ from sptmod.core.change import Step, apply_change
 from sptmod.core.errors import (
     InvalidPathError,
     ModFileWriteError,
+    NotAGameDirError,
     ProfileResidueError,
 )
 from sptmod.core.game_dir import GameLayout, detect_layout
@@ -24,6 +25,8 @@ from sptmod.core.models import ModInfo, ProfileResidue, ProfileSummary
 from sptmod.core.ownership import SNAPSHOT_PREFIX
 from sptmod.core.profile import (
     CheckResult,
+    ModIds,
+    all_ids,
     check_all,
     clean_document,
     collect_mod_ids,
@@ -32,6 +35,8 @@ from sptmod.core.profile import (
     profile_content,
     profile_paths,
     profile_summaries,
+    read_vanilla_ids,
+    without_vanilla,
 )
 from sptmod.core.records import MODE_FILE, TreeEntry
 from sptmod.core.repo import Repo
@@ -164,7 +169,8 @@ def plan_profile_cleanup(path: Path, mod_name: str) -> CleanupPlan:
         What would be removed and left untouched, per profile and category.
 
     Raises:
-        NotAGameDirError: ``path`` is no SPT game directory.
+        NotAGameDirError: ``path`` is no SPT game directory, or SPT's own
+            database cannot be read there.
         ModNotFoundError: no mod matches ``mod_name``.
         AmbiguousModError: several mods match ``mod_name``.
         GitError: git failed.
@@ -172,7 +178,7 @@ def plan_profile_cleanup(path: Path, mod_name: str) -> CleanupPlan:
     repo = Repo(path)
     layout = detect_layout(path)
     mod = resolve_mod(current_mods(repo), mod_name)
-    ids = collect_mod_ids(repo, mod.commit, layout)
+    ids = _removable_ids(repo, mod, layout)
     warnings = list(ids.warnings)
     profiles: list[str] = []
     removals: list[ProfileResidue] = []
@@ -219,7 +225,8 @@ def clean_profile(
         the snapshot commit hash, empty when nothing changed.
 
     Raises:
-        NotAGameDirError: ``path`` is no SPT game directory.
+        NotAGameDirError: ``path`` is no SPT game directory, or SPT's own
+            database cannot be read there; nothing has changed then.
         ModNotFoundError: no mod matches ``mod_name``.
         AmbiguousModError: several mods match ``mod_name``.
         InvalidPathError: there is no profile with one of the given names.
@@ -250,9 +257,13 @@ def clean_profile(
 def prepare_cleanup(
     repo: Repo, mod: ModInfo, profiles: list[str] | None = None
 ) -> PreparedCleanup:
-    """Work out what cleaning the profiles of ``mod`` changes, writing nothing."""
+    """Work out what cleaning the profiles of ``mod`` changes, writing nothing.
+
+    Raises:
+        NotAGameDirError: SPT's own database cannot be read.
+    """
     layout = detect_layout(repo.path)
-    ids = collect_mod_ids(repo, mod.commit, layout)
+    ids = _removable_ids(repo, mod, layout)
     warnings = list(ids.warnings)
     documents: dict[Path, bytes] = {}
     removed: list[ProfileResidue] = []
@@ -367,15 +378,40 @@ def _drop_backups(root: Path, backups: Sequence[Path]) -> None:
             (root / backup).parent.rmdir()
 
 
+def _removable_ids(repo: Repo, mod: ModInfo, layout: GameLayout) -> ModIds:
+    """Return the content IDs ``mod`` adds to the ones SPT ships itself.
+
+    Raises:
+        NotAGameDirError: SPT's own database cannot be read, so nobody can say
+            which of the IDs are the mod's.
+    """
+    ids = collect_mod_ids(repo, mod.commit, layout)
+    if not all_ids(ids):
+        return ids
+    vanilla = read_vanilla_ids(layout)
+    if vanilla is None:
+        raise NotAGameDirError(
+            f"The player profiles were not cleaned of {mod.name}: the item and "
+            f"trader files of SPT in {layout.spt_data_dir.as_posix()} are missing "
+            f"or cannot be read, so sptmod cannot tell the content of the mod "
+            f"from SPT's own. Nothing was changed. Repair the SPT installation "
+            f"and try again."
+        )
+    return without_vanilla(ids, vanilla)
+
+
 def check_profile_residue(repo: Repo, mod: ModInfo, force: bool) -> list[str]:
     """Search every profile for content IDs of ``mod``.
 
+    IDs SPT ships itself do not count, as far as its database can be read.
     Returns the collection warnings of ``collect_mod_ids`` and raises
     ``ProfileResidueError`` when a profile still references content of ``mod``
     unless ``force`` is set.
     """
     layout = detect_layout(repo.path)
     ids = collect_mod_ids(repo, mod.commit, layout)
+    if all_ids(ids):
+        ids = without_vanilla(ids, read_vanilla_ids(layout) or set())
     residues = [
         residue
         for profile in profile_paths(layout)

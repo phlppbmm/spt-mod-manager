@@ -134,7 +134,8 @@ def remove_mod(
         if profiles were cleaned.
 
     Raises:
-        NotAGameDirError: ``path`` is no SPT game directory.
+        NotAGameDirError: ``path`` is no SPT game directory, or the profiles
+            cannot be cleaned because SPT's own database cannot be read.
         ModNotFoundError: no active mod matches ``name``.
         AmbiguousModError: several mods match ``name``; the error lists them.
         ProfileResidueError: a profile still references content of the mod and

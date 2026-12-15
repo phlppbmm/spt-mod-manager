@@ -25,6 +25,7 @@ from sptmod.core.profile.categories import (
 from sptmod.core.profile.files import ParsedProfile, parse_profile, profile_paths
 from sptmod.core.profile.ids import ModIds, all_ids, collect_file_ids
 from sptmod.core.profile.nodes import Hits, dict_at, item_closure, list_at
+from sptmod.core.profile.vanilla import read_vanilla_ids, without_vanilla
 from sptmod.core.repo import Repo
 
 
@@ -125,7 +126,8 @@ def check_all(repo: Repo, layout: GameLayout) -> CheckResult:
     """Check every active mod against every profile without changing anything.
 
     Collects the IDs of each active mod from the files it owns and searches
-    them in every profile returned by :func:`profile_paths`. Neither the
+    them in every profile returned by :func:`profile_paths`. IDs SPT ships
+    itself do not count, as far as its database can be read. Neither the
     repository nor the profiles are modified.
 
     Raises:
@@ -141,11 +143,16 @@ def check_all(repo: Repo, layout: GameLayout) -> CheckResult:
     if not names:
         return result
     ledger = read_ledger(repo, layout)
-    for name in names:
-        ids = collect_file_ids(repo, ledger.commit, ledger.owned(name), layout)
+    ids_by_mod = {
+        name: collect_file_ids(repo, ledger.commit, ledger.owned(name), layout)
+        for name in names
+    }
+    vanilla = read_vanilla_ids(layout) if any(map(all_ids, ids_by_mod.values())) else None
+    for name, ids in ids_by_mod.items():
         result.warnings.extend(f"{name}: {warning}" for warning in ids.warnings)
+        own = without_vanilla(ids, vanilla or set())
         residues = [
-            residue for profile in profiles for residue in _residues_in(profile, ids)
+            residue for profile in profiles for residue in _residues_in(profile, own)
         ]
         if residues:
             result.residues[name] = residues

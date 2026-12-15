@@ -344,7 +344,12 @@ Read the db files the mod owns, or owned last when it is disabled or removed
   (or equivalent catalog file).
 - **Trader IDs:** Subdirectory names under `db/traders/` and trader `_id` in
   `base.json`.
-- **Quest IDs:** `_id` fields in quest JSON files under `db/quests/`.
+- **Quest IDs:** `_id` fields in quest JSON files under `db/quests/`, or the keys
+  they are stored under.
+
+IDs that SPT's own database (`<runtime_dir>/SPT_Data/database/`) contains are no
+mod content, even when the mod ships an entry for them. If that database cannot
+be read completely, a cleanup refuses and changes nothing.
 
 Then search all profiles for residue via field lookups (e.g.
 `characters.pmc.Inventory.items[]._tpl` for item templates,
@@ -376,7 +381,7 @@ src/sptmod/
     modmeta.py            # package.json parsing, trailer mapping, semver
     conflicts.py          # file/DLL/dependency/SPT-version checks
     profile/              # profile load, residue detection from db/ (a package:
-                          #   nodes, ids, files, categories, scan)
+                          #   nodes, ids, vanilla, files, categories, scan)
     workspace.py          # staging dir, download cache, apply lock
     services/             # all user-facing operations (pure functions; a package:
                           #   common, state, gamedir, profiles, lifecycle,

@@ -54,7 +54,8 @@ src/sptmod/
     profile/
       __init__.py       facade: the names the rest of the tree uses
       nodes.py          JSON container primitives (lookup, hits, filtered removal)
-      ids.py            a mod's content IDs collected from its install commit (§7)
+      ids.py            a mod's content IDs collected from the db files it owns (§7)
+      vanilla.py        the content IDs SPT ships itself, which no cleanup touches
       files.py          profile files: listing, parsing, summaries, atomic write
       categories.py     the residue category table: finder/remover pair per container
       scan.py           residue detection over mods and profiles, document cleanup
@@ -68,12 +69,12 @@ src/sptmod/
       gamedir.py        directory browsing/locating, init, SPT version, launch
       profiles.py       profile listing, residue detection, cleanup
       lifecycle.py      remove, disable, enable, adopt
-      install_archive.py  install from a local archive, archive metadata
       removal.py        what goes and what comes back when a mod leaves
+      install_archive.py  install from a local archive, archive metadata
       install_forge.py  Forge install planning and execution
       update.py         update discovery and application
-      catalog.py        catalog sync/search/browse, mod details, favorites
       update_files.py   what an update does with every file and edited setting of a mod
+      catalog.py        catalog sync/search/browse, mod details, favorites
       transfer.py       export and import of mod lists
       modsets.py        mod set CRUD, sharing, profile binding, plan and apply
       localsources.py   register project folders, read the mods they offer, install one
@@ -155,16 +156,16 @@ tests/                  Python test suite
   fixtures_spt.py       SPT release source and archives (pytest_plugins)
   forge_install_env.py  seeded catalogs, dependency nodes and download mocks
   forge_json.py         Forge API mock payload builders
-  github_json.py        SPT release source mock payload builders
-  launch_helpers.py     launch respx routes, progress capture, poll-until helper
   fault_injection.py    kills or hinders an operation at every step it takes
   game_sequences.py     whole-folder comparison, a multi-release Forge, legacy histories
+  github_json.py        SPT release source mock payload builders
+  launch_helpers.py     launch respx routes, progress capture, poll-until helper
   pe_builder.py         PE file assembly helpers
   profile_cleanup_corpus.py  content IDs and profiles of the cleanup tests
-  data/bcj2-*.7z        committed BCJ2 7z samples (py7zr cannot read them)
-  test_sptrelease_client.py  release source parsing and failures
   spt_database.py       a minimal SPT database for the cleanup tests
   spt_installation.py   complete SPT installations and releases for both layouts
+  data/bcj2-*.7z        committed BCJ2 7z samples (py7zr cannot read them)
+  test_sptrelease_client.py  release source parsing and failures
   test_services_spt_*.py  releases, apply, refusals and revert of an SPT release
   test_cli_spt.py       `sptmod spt list|update|downgrade`
   test_version_agreement.py  the version single-source rule
@@ -482,6 +483,21 @@ and the `_id` of `base.json`), quests (`_id` entries below a `quests` path
 segment), recipes (`_id` entries below a `hideout` path segment, plus entries of
 `recipes`, `scavRecipes`, `cultistRecipes` dicts), and achievements (`id` entries
 in `achievements.json` or files below `achievement`/`achievements` segments).
+Quests, recipes and achievements stored as `{id: {...}}` count by their key.
+
+**SPT's own IDs are no mod content.** A mod that overrides a vanilla item, trader
+or quest ships SPT's ID. `core/profile/vanilla.py` reads every 24-character hex
+ID from `templates/`, `traders/`, `hideout/` and `globals.json` below
+`<runtime>/SPT_Data/database/` plus the folder names below `traders/`, and they
+are taken out of the mod's IDs for the cleanup, its plan, the residue check and
+`check_profiles`. The database counts as readable only when
+`templates/items.json`, `templates/quests.json`, `templates/achievements.json`,
+`hideout/production.json` and `globals.json` parse, the first four hold at least
+one ID, and at least one trader has a `base.json` that parses. Otherwise the
+plan, the cleanup and `remove_mod(clean_profiles=True)` refuse with
+`NotAGameDirError` and change nothing, while the checks without a cleanup work
+with the unfiltered IDs. The database is read only for a mod that has any content
+ID.
 
 **The `_tpl` correction:** An early bug read `item.get("tpl")` instead of
 `item.get("_tpl")`, so inventory residues were detected only by the string
@@ -2073,6 +2089,13 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `tests/test_launch_stop.py` (what `stop_game` closes and what it leaves alone),
   `tests/test_launch_watch.py` (watcher: client pid poll, server lifecycle,
   `started_by_sptmod` flag).
+- Ownership and switch tests: `tests/test_sequences_take_out.py` (install, update,
+  disable, enable and remove in sequence), `tests/test_sequences_settings.py`
+  (edited settings), `tests/test_sequences_git_environment.py` (foreign git
+  settings and a mod's own git files), `tests/test_faults_at_every_step.py` (every
+  operation ends in the old or the new state), `tests/test_interrupted_folders.py`
+  (leftover locks, parallel operations) and `tests/test_review_sequences.py` with
+  `tests/test_review_second_look.py` (shared files, leftovers, recovery).
 - Mod set tests: `tests/test_modsets_store.py` (the store file itself),
   `tests/test_modsets_plan.py` (the matching table), `tests/test_modsets_apply.py`
   (order, notices, propagated errors, progress), `tests/test_modsets_transfer.py`
@@ -2119,13 +2142,6 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   hit/miss, resume 206/200, interruption, size mismatch, sweep).
 - Guards worth knowing before "simple" changes: route-per-function,
   dataclass↔schema parity, exact whitelist behavior, trailer roundtrips.
-- Ownership and switch tests: `tests/test_sequences_take_out.py` (install, update,
-  disable, enable and remove in sequence), `tests/test_sequences_settings.py`
-  (edited settings), `tests/test_sequences_git_environment.py` (foreign git
-  settings and a mod's own git files), `tests/test_faults_at_every_step.py` (every
-  operation ends in the old or the new state), `tests/test_interrupted_folders.py`
-  (leftover locks, parallel operations) and `tests/test_review_sequences.py` with
-  `tests/test_review_second_look.py` (shared files, leftovers, recovery).
 
 ## Environment variables
 

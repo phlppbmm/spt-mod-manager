@@ -431,12 +431,7 @@ def test_export_skips_a_cached_catalog_mod_that_is_not_installed(
     respx_router: respx.MockRouter,
     tmp_path: Path,
 ) -> None:
-    """catalog.classify returns one entry per *cached* mod, not per installed
-    one; a cached mod the game directory never installed has
-    installed_version=None and must be skipped when building the link map.
-    If the `if entry.installed_version is None: continue` guard in
-    _catalog_links were removed, this fails: KeyError matching the wrong
-    installed mod by name, or a spurious link for the uninstalled mod."""
+    """A cached mod the game directory never installed adds neither a line nor a link."""
     install_commit(clean_repo, "Alpha", version="2.0.0", mod_type="client")
     db_path = tmp_path / "catalog.db"
     # Both cached mods must be seeded by a single sync page: a second, later
@@ -471,6 +466,31 @@ def test_export_skips_a_cached_catalog_mod_that_is_not_installed(
     output = services.export_mods(clean_repo.path, export_format="text", db_path=db_path)
 
     assert output.strip("\n") == "Alpha 2.0.0 https://forge.sp-tarkov.com/mods/alpha"
+
+
+@pytest.mark.parametrize(
+    ("client_only", "expected"),
+    [(False, ["Twin 1.0.0 https://forge.example/twin", "twin 9.0.0"]), (True, ["twin 9.0.0"])],
+    ids=["all-mods", "client-only"],
+)
+def test_export_links_only_the_exact_spelling_of_a_cached_mod(
+    clean_repo: Repo,
+    install_commit: InstallCommit,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+    tmp_path: Path,
+    client_only: bool,
+    expected: list[str],
+) -> None:
+    """The page of "Twin" is never given for "twin", also when the list leaves "Twin" out."""
+    install_commit(clean_repo, "Twin", version="1.0.0", mod_type="server", minute=1)
+    install_commit(clean_repo, "twin", version="9.0.0", mod_type="client", minute=2)
+    db_path, url = tmp_path / "catalog.db", "https://forge.example/twin"
+    _seed_catalog_mod(client_factory, respx_router, db_path, name="Twin", mod_id=42, detail_url=url)
+
+    output = services.export_mods(clean_repo.path, client_only=client_only, db_path=db_path)
+
+    assert sorted(output.splitlines()) == expected
 
 
 def test_export_degrades_to_a_linkless_list_when_the_catalog_is_unavailable(
@@ -636,6 +656,53 @@ def test_export_import_roundtrip(
     diff = services.import_list(clean_repo.path, list_file)
 
     assert diff == services.ImportDiff()
+
+
+@pytest.mark.parametrize("export_format", ["text", "json"])
+def test_export_import_roundtrip_of_names_differing_in_casing(
+    clean_repo: Repo, install_commit: InstallCommit, tmp_path: Path, export_format: services.ExportFormat
+) -> None:
+    """A folder compared with its own list has no difference, also with "Twin" and "twin" active.
+
+    Were the two taken for one mod, the version of one would be held against the other.
+    """
+    install_commit(clean_repo, "Twin", version="1.0.0", minute=1)
+    install_commit(clean_repo, "twin", version="9.0.0", minute=2)
+
+    content = services.export_mods(clean_repo.path, export_format=export_format, db_path=tmp_path / "catalog.db")
+
+    assert services.import_list(clean_repo.path, content=content) == services.ImportDiff()
+
+
+@pytest.mark.parametrize(
+    ("active", "content", "missing", "extra"),
+    [
+        pytest.param(["Twin"], "Twin 1.0.0\ntwin 9.0.0\n", ["twin"], [], id="second-of-the-list-missing"),
+        pytest.param(["Twin"], "twin 9.0.0\nTwin 1.0.0\n", ["twin"], [], id="first-of-the-list-missing"),
+        pytest.param(["Twin", "twin"], "Twin 1.0.0\n", [], ["twin"], id="one-not-listed"),
+        pytest.param(["Twin"], "TWIN 1.0.0\n", [], [], id="other-casing-of-the-only-mod"),
+    ],
+)
+def test_import_tells_names_differing_in_casing_apart(
+    clean_repo: Repo,
+    install_commit: InstallCommit,
+    active: list[str],
+    content: str,
+    missing: list[str],
+    extra: list[str],
+) -> None:
+    """The exact spelling decides; another casing only finds a mod the list does not name itself.
+
+    "Twin" is 1.0.0 and "twin" 9.0.0, so a mix-up also shows as a different version.
+    """
+    for minute, name in enumerate(active, start=1):
+        install_commit(clean_repo, name, version={"Twin": "1.0.0", "twin": "9.0.0"}[name], minute=minute)
+
+    diff = services.import_list(clean_repo.path, content=content)
+
+    assert [entry.name for entry in diff.missing] == missing
+    assert not diff.different
+    assert [entry.name for entry in diff.extra] == extra
 
 
 # --- CLI -----------------------------------------------------------------

@@ -129,19 +129,19 @@ def export_mods(
         GitError: git failed.
     """
     mods = list_mods(path)
-    if client_only:
-        mods = [mod for mod in mods if mod.mod_type in _CLIENT_TYPES]
     try:
         links = _catalog_links(mods, db_path)
     except CatalogUnavailableError:
         links = {}
+    if client_only:
+        mods = [mod for mod in mods if mod.mod_type in _CLIENT_TYPES]
     entries = sorted(
         (
             ExportEntry(
                 name=mod.name,
                 version=mod.version,
                 mod_type=mod.mod_type,
-                link=links.get(mod.name.casefold(), ""),
+                link=links.get(mod.name, ""),
             )
             for mod in mods
         ),
@@ -182,11 +182,12 @@ def import_list(
     The list comes either from ``list_file`` or, for callers that already hold
     it, as ``content``; exactly one of the two must be given. Both formats of
     :func:`export_mods` are read, recognised by content rather than by file
-    name, and the entries are matched against the active mods
-    case-insensitively by name. Mods only the list has are ``missing``, mods
-    both know with a different version are ``different``, and mods only the
-    game directory has are ``extra``, sorted by name. ``link`` is taken from
-    the list where it carries one and stays empty otherwise.
+    name, and the entries are matched against the active mods by name, the
+    exact spelling before another casing; a mod one entry names exactly is
+    never matched by another spelling. Mods only the list has are ``missing``,
+    mods both know with a different version are ``different``, and mods only
+    the game directory has are ``extra``, sorted by name. ``link`` is taken
+    from the list where it carries one and stays empty otherwise.
 
     ``apply`` additionally installs every ``missing`` mod through
     :func:`install_mod`, each with its own plan and conflict handling, and
@@ -208,19 +209,25 @@ def import_list(
         GitError: git failed.
     """
     wanted = _mod_list_entries(list_file, content)
-    installed = {mod.name.casefold(): mod for mod in list_mods(path)}
+    mods = list_mods(path)
+    by_name = {mod.name: mod for mod in mods}
+    named = {entry.name for entry in wanted}
+    by_other_casing = {mod.name.casefold(): mod for mod in mods if mod.name not in named}
+    listed: set[str] = set()
 
     missing: list[ImportEntry] = []
     different: list[ImportEntry] = []
     for entry in wanted:
-        mod = installed.get(entry.name.casefold())
+        mod = by_name.get(entry.name) or by_other_casing.get(entry.name.casefold())
         if mod is None:
             missing.append(
                 ImportEntry(
                     name=entry.name, wanted_version=entry.version, link=entry.link
                 )
             )
-        elif mod.version != entry.version:
+            continue
+        listed.add(mod.name)
+        if mod.version != entry.version:
             different.append(
                 ImportEntry(
                     name=mod.name,
@@ -230,11 +237,10 @@ def import_list(
                 )
             )
 
-    listed = {entry.name.casefold() for entry in wanted}
     extra = [
         ImportEntry(name=mod.name, installed_version=mod.version)
-        for key, mod in sorted(installed.items())
-        if key not in listed
+        for mod in sorted(mods, key=lambda mod: (mod.name.casefold(), mod.name))
+        if mod.name not in listed
     ]
 
     diff = ImportDiff(missing=missing, different=different, extra=extra)
@@ -273,22 +279,19 @@ def _apply_import(
 
 
 def _catalog_links(mods: Sequence[ModInfo], db_path: Path | None) -> dict[str, str]:
-    """Return the Forge detail URL per installed mod name, case-folded.
+    """Return the Forge detail URL per installed mod name.
 
     Raises:
         CatalogUnavailableError: the catalog cache cannot be opened, for
             example because its directory cannot be created.
     """
-    by_forge_id = {mod.forge_id: mod for mod in mods if mod.forge_id}
-    links: dict[str, str] = {}
     with open_catalog(db_path) as catalog:
-        for entry in catalog.classify(mods):
-            if entry.installed_version is None:
-                continue
-            matched = by_forge_id.get(str(entry.mod.id))
-            name = matched.name if matched is not None else entry.mod.name
-            links[name.casefold()] = entry.mod.detail_url
-    return links
+        matches = catalog.match_mods(mods)
+        return {
+            matches[cached.id].name: cached.detail_url
+            for cached in catalog.search("")
+            if cached.id in matches
+        }
 
 
 def _mod_list_entries(list_file: Path | None, content: str | None) -> list[ExportEntry]:

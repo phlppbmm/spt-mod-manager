@@ -44,6 +44,13 @@
 	import { filtersEqual, getFilter, setFilter, subscribeFilter } from '$lib/filterstate';
 	import { findSet } from '$lib/modsets';
 	import {
+		beginRun,
+		changesMods,
+		getOperations,
+		reportChange,
+		subscribeOperations
+	} from '$lib/operations';
+	import {
 		bulkActions,
 		pruneSelection,
 		runBulk,
@@ -65,7 +72,6 @@
 
 	let { path, refreshKey, locked, sptVersion, onbusy, onupdatable }: Props = $props();
 
-	const busyIds = new Set<number>();
 	const restored = getFilter();
 
 	let chips = $state(new Set(restored.chips));
@@ -79,7 +85,6 @@
 	let loading = $state(false);
 	let error = $state('');
 	let bulkError = $state('');
-	let bulkBusy = $state(false);
 	let bulkProgress: BulkProgress | null = $state(null);
 	let selected = $state(new Set<number>());
 	let setName = $state('');
@@ -88,14 +93,18 @@
 	let setNote = $state('');
 	let setError = $state('');
 	let replaceName = $state('');
-	let reload = $state(0);
+	let operations = $state.raw(getOperations());
+	let reportedBusy = false;
 	let requestId = 0;
 	let releaseRequestId = 0;
-	let seenMutations: string | null = null;
+	let seenRefreshKey: number | null = null;
 	let now = $state(Date.now());
 
 	let replacePrompt = $derived(
 		replaceName !== '' && replaceName.toLowerCase() === setName.trim().toLowerCase()
+	);
+	let busyIds = $derived(
+		new Set(operations.rows.filter((row) => row.gameDir === path).map((row) => row.modId))
 	);
 	let disabled = $derived(disabledIds(entries, mods));
 	let installed = $derived(linkInstalled(entries, mods));
@@ -130,7 +139,17 @@
 		setSearchEnabled(true);
 		setSubNav([], null);
 		const unsubscribeFilter = subscribeFilter(adopt);
+		const stopOperations = subscribeOperations((next) => {
+			operations = next;
+			if (changesMods(next) !== reportedBusy) {
+				reportedBusy = !reportedBusy;
+				onbusy(reportedBusy);
+			}
+		});
 		return () => {
+			stopOperations();
+			requestId += 1;
+			releaseRequestId += 1;
 			setSearchEnabled(false);
 			setSubNav([], null);
 			setCommandMods([]);
@@ -198,14 +217,13 @@
 	}
 
 	$effect(() => {
-		// Any mutating action bumps `reload` (mod rows) or `refreshKey` (page
-		// level), so the cached views for this game directory are stale then.
-		const mutations = `${refreshKey}:${reload}`;
-		if (seenMutations !== null && seenMutations !== mutations) {
+		// Any mutating action bumps `refreshKey`, so the cached views for this
+		// game directory are stale then.
+		if (seenRefreshKey !== null && seenRefreshKey !== refreshKey) {
 			invalidate(path);
 		}
-		seenMutations = mutations;
-		void load(path, refreshKey, reload, judgedVersion);
+		seenRefreshKey = refreshKey;
+		void load(path, judgedVersion);
 	});
 
 	$effect(() => {
@@ -256,12 +274,7 @@
 		onupdatable(sptVersion === undefined ? updatableFromCatalog(catalog, installed) : []);
 	}
 
-	async function load(
-		gameDir: string,
-		_refreshKey: number,
-		_reload: number,
-		sptVersion: string | undefined
-	): Promise<void> {
+	async function load(gameDir: string, sptVersion: string | undefined): Promise<void> {
 		const request = ++requestId;
 		now = Date.now();
 		const catalogView = cached(gameDir, 'browse_catalog', [sptVersion ?? null], () =>
@@ -308,23 +321,14 @@
 		void cached(path, 'list_favorites', [], () => Promise.resolve(ids)).refresh();
 	}
 
-	function onRowBusy(modId: number, busy: boolean): void {
-		if (busy) {
-			busyIds.add(modId);
-		} else {
-			busyIds.delete(modId);
-		}
-		onbusy(busyIds.size > 0);
-	}
-
-	function runOne(id: BulkActionId, name: string): Promise<unknown> {
+	function runOne(gameDir: string, id: BulkActionId, name: string): Promise<unknown> {
 		if (id === 'enable') {
-			return enableMod(path, name);
+			return enableMod(gameDir, name);
 		}
 		if (id === 'disable') {
-			return disableMod(path, name);
+			return disableMod(gameDir, name);
 		}
-		return updateMod(path, name);
+		return updateMod(gameDir, name);
 	}
 
 	async function saveAsSet(): Promise<void> {
@@ -357,22 +361,29 @@
 		if (action === undefined) {
 			return;
 		}
-		bulkBusy = true;
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		bulkError = '';
-		onbusy(true);
-		const result = await runBulk(
-			action.names,
-			(name) => runOne(id, name),
-			(progress) => (bulkProgress = progress)
-		);
-		bulkBusy = false;
-		bulkProgress = null;
-		bulkError = result.failed
-			.map((failure) => `${failure.name}: ${failure.message}`)
-			.join(' · ');
-		selected = new Set();
-		reload += 1;
-		onbusy(busyIds.size > 0);
+		try {
+			const result = await runBulk(
+				action.names,
+				(name) => runOne(gameDir, id, name),
+				(progress) => (bulkProgress = progress)
+			);
+			if (path === gameDir) {
+				bulkError = result.failed
+					.map((failure) => `${failure.name}: ${failure.message}`)
+					.join(' · ');
+				selected = new Set();
+			}
+			reportChange(gameDir);
+		} finally {
+			bulkProgress = null;
+			finish();
+		}
 	}
 </script>
 
@@ -409,7 +420,7 @@
 		<SelectionBar
 			count={selected.size}
 			{actions}
-			busy={bulkBusy}
+			busy={changesMods(operations)}
 			progress={bulkProgress}
 			onrun={(id) => void runAction(id)}
 			onclear={() => (selected = new Set())}
@@ -421,7 +432,7 @@
 		{rows}
 		{disabled}
 		{installed}
-		locked={locked || bulkBusy}
+		locked={locked || operations.running}
 		{favoriteIds}
 		{selected}
 		{sort}
@@ -430,8 +441,7 @@
 		onsort={toggleSort}
 		onselect={(next) => (selected = next)}
 		onfavorite={onFavorites}
-		onchanged={() => (reload += 1)}
-		onbusy={onRowBusy}
+		{busyIds}
 	/>
 </section>
 

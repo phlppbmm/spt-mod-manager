@@ -16,7 +16,7 @@ interface Store<T> {
 	subscribe: (fn: (value: T) => void) => () => void;
 }
 
-function store<T>(initial: T): Store<T> {
+export function store<T>(initial: T): Store<T> {
 	let current = initial;
 	const listeners = new Set<(value: T) => void>();
 	return {
@@ -42,7 +42,7 @@ interface Signal<A extends unknown[]> {
 	on: (fn: (...args: A) => void) => () => void;
 }
 
-function signal<A extends unknown[]>(): Signal<A> {
+export function signal<A extends unknown[]>(): Signal<A> {
 	const listeners = new Set<(...args: A) => void>();
 	return {
 		emit: (...args: A) => {

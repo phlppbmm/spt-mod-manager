@@ -1914,6 +1914,11 @@ there lists what is implemented and what is not. What exists:
   mod row. At most one request per kind is pending and a newer one replaces
   it; the page that owns the action drains its kinds on mount and on every
   notification, so a request survives until its page is there.
+- `operations.ts` — which operations run, kept outside the pages so that a page
+  mounted later sees them too. "Update all", a bulk run and row operations
+  exclude each other, except that two different rows may be changed at once; a
+  catalog sync only excludes a second sync. It also tells the mounted page to
+  reload once an operation has changed something.
 - `fuzzy.ts` — the subsequence match behind the palette: a score that rewards
   a prefix, a word start and consecutive letters and penalises gaps, plus
   `rank`, which drops the non-matches, orders by score and truncates.
@@ -1980,6 +1985,9 @@ there lists what is implemented and what is not. What exists:
   `update_mod` sequentially; there is no multi-row RPC. Two mod operations at
   once would queue on the backend lock for minutes. Failures are collected and
   shown as one line above the table.
+- Every operation keeps the game folder it was started in. Changing the folder
+  neither redirects the rest of a run nor lets its result touch the new
+  folder's rows, note or update count.
 - `ModTable` owns the focused row, keeps it valid when the rows change and
   focuses it when the palette reveals a mod; `ModRow` carries the focus ring
   and applies the key handling of `rownav.ts` to its own actions.

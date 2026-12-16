@@ -308,6 +308,60 @@ describe('bulk actions', () => {
 	});
 });
 
+describe('changing the folder while a bulk run is going', () => {
+	it.each([
+		{ label: 'Enable (2)', operation: 'enable_mod', state: 'disabled' as const },
+		{ label: 'Disable (2)', operation: 'disable_mod', state: 'installed' as const },
+		{ label: 'Update selected (2)', operation: 'update_mod', state: 'installed' as const }
+	])('keeps $operation in the folder it started in', async ({ label, operation, state }) => {
+		const user = userEvent.setup();
+		const newDir = '/games/other';
+		const names = ['Gamma', 'Delta'];
+		stubView({
+			catalog: names.map((name, index) =>
+				catalogEntry({
+					mod: catalogMod({ id: index + 3, name }),
+					state: 'update_available',
+					installed_version: '1.0.0',
+					latest_version: catalogVersion({ version: '2.0.0' })
+				})
+			),
+			mods: names.map((name, index) => modInfo({ name, forge_id: String(index + 3), state }))
+		});
+		let release: () => void = () => undefined;
+		const released = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		rpc.handle(operation, () => released);
+		const props = {
+			path: GAME_DIR,
+			refreshKey: 0,
+			locked: false,
+			sptVersion: '4.1.0',
+			onbusy: () => undefined,
+			onupdatable: () => undefined
+		};
+		const { rerender } = render(ModsView, { props });
+		await user.click(await screen.findByRole('checkbox', { name: 'Select Gamma' }));
+		await user.click(screen.getByRole('checkbox', { name: 'Select Delta' }));
+		await user.click(await screen.findByRole('button', { name: label }));
+
+		await rerender({ ...props, path: newDir });
+		release();
+		await vi.waitFor(() => {
+			expect(rpc.payloads(operation)).toHaveLength(2);
+		});
+
+		expect(rpc.payloads(operation)).toEqual(
+			names.map((name): unknown => expect.objectContaining({ path: GAME_DIR, name }))
+		);
+		await vi.waitFor(() => {
+			expect(screen.getByRole('checkbox', { name: 'Select Gamma' })).toBeEnabled();
+		});
+		invalidate(newDir);
+	});
+});
+
 describe('a disabled mod whose own name differs from its Forge name', () => {
 	const entry = catalogEntry({ mod: catalogMod({ id: 47, name: 'Forge Name' }) });
 	const mod = modInfo({ name: 'own-name', forge_id: '47', state: 'disabled' });

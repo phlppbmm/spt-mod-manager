@@ -28,8 +28,7 @@
 		onsort: (key: SortKey) => void;
 		onselect: (next: Set<number>) => void;
 		onfavorite: (ids: number[]) => void;
-		onchanged: () => void;
-		onbusy: (modId: number, busy: boolean) => void;
+		busyIds: ReadonlySet<number>;
 		loading: boolean;
 		showInstalledColumns: boolean;
 	}
@@ -46,8 +45,7 @@
 		onsort,
 		onselect,
 		onfavorite,
-		onchanged,
-		onbusy,
+		busyIds,
 		loading,
 		showInstalledColumns
 	}: Props = $props();
@@ -75,7 +73,6 @@
 	let viewport = $state(0);
 	let listTop = $state(0);
 	let measuredRowHeight = $state(0);
-	let busyIds = $state(new Set<number>());
 	let grown: RowWindow = $state({ start: 0, end: 0 });
 	let growthFrame = 0;
 	let scrollFrame = 0;
@@ -255,17 +252,6 @@
 		return items.sort((a, b) => a.index - b.index);
 	}
 
-	function trackBusy(modId: number, isBusy: boolean): void {
-		const next = new Set(busyIds);
-		if (isBusy) {
-			next.add(modId);
-		} else {
-			next.delete(modId);
-		}
-		busyIds = next;
-		onbusy(modId, isBusy);
-	}
-
 	function reveal(): void {
 		for (const intent of takeIntents(['reveal-mod'])) {
 			focusedId = intent.modId;
@@ -344,8 +330,7 @@
 					onfocusrow={(id) => (focusedId = id)}
 					onselect={() => onselect(toggleSelection(selected, item.entry.mod.id))}
 					{onfavorite}
-					{onchanged}
-					onbusy={trackBusy}
+					working={busyIds.has(item.entry.mod.id)}
 					{showInstalledColumns}
 				/>
 			</div>

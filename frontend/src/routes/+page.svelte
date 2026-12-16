@@ -20,6 +20,14 @@
 	import { forgetGameDir, loadGameDir, saveGameDir } from '$lib/gamedir';
 	import { onIntents, takeIntents } from '$lib/intents';
 	import { bannerText, isGameUp, nextPollDelay } from '$lib/launch';
+	import {
+		beginRun,
+		beginSync,
+		getOperations,
+		onDataChanged,
+		reportChange,
+		subscribeOperations
+	} from '$lib/operations';
 	import { setGameDir } from '$lib/shellstate';
 	import { runUpdates, summarize, type UpdateTarget } from '$lib/updateall';
 	import { cached } from '$lib/viewcache';
@@ -33,7 +41,7 @@
 	let syncProgress: ProgressEvent | null = $state(null);
 	let syncNote = $state('');
 	let syncNoteSuccess = $state(false);
-	let syncing = $state(false);
+	let syncing = $state(getOperations().syncing);
 	let refreshKey = $state(0);
 	let candidates: UpdateTarget[] = $state([]);
 	let updatesChecked = $state(false);
@@ -53,6 +61,10 @@
 	let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
 	onMount(() => {
+		const stopOperations = subscribeOperations((operations) => {
+			syncing = operations.syncing;
+		});
+		const stopChanges = onDataChanged(() => (refreshKey += 1));
 		void detect();
 		const unsubscribe = onIntents(() => {
 			if (phase === 'ready') {
@@ -61,6 +73,8 @@
 		});
 		return () => {
 			clearTimeout(pollTimer);
+			stopOperations();
+			stopChanges();
 			unsubscribe();
 		};
 	});
@@ -160,19 +174,25 @@
 	// Keep the catalog fresh once per game directory and app session; delta
 	// syncs are cheap, but a sync on every tab switch is not.
 	function autoSync(gameDir: string): void {
-		if (autoSynced.has(gameDir)) {
-			return;
+		if (!autoSynced.has(gameDir)) {
+			void sync();
 		}
-		autoSynced.add(gameDir);
-		void sync();
 	}
 
 	function onReady(gameDir: string): void {
 		saveGameDir(gameDir);
+		candidates = [];
+		updatesChecked = false;
+		rowsBusy = false;
+		syncNote = '';
 		path = gameDir;
 		phase = 'ready';
 		void pollGameStatus(gameDir);
 		autoSync(gameDir);
+	}
+
+	function isShown(gameDir: string): boolean {
+		return phase === 'ready' && path === gameDir;
 	}
 
 	function syncSummary(result: SyncCatalogResponse): string {
@@ -194,58 +214,79 @@
 	}
 
 	async function sync(): Promise<void> {
-		syncing = true;
+		const finish = beginSync();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
+		autoSynced.add(gameDir);
 		syncNote = '';
 		syncNoteSuccess = false;
 		syncProgress = null;
 		const operationId = crypto.randomUUID();
-		const unsubscribe = await subscribe(operationId, (event) => {
-			syncProgress = event;
-		});
+		let unsubscribe: (() => void) | undefined;
 		try {
-			const result = await syncCatalog(path, false, operationId);
-			syncNote = syncSummary(result);
-			syncNoteSuccess = true;
-			refreshKey += 1;
+			unsubscribe = await subscribe(operationId, (event) => {
+				syncProgress = event;
+			});
+			const result = await syncCatalog(gameDir, false, operationId);
+			if (isShown(gameDir)) {
+				syncNote = syncSummary(result);
+				syncNoteSuccess = true;
+			}
+			reportChange(gameDir);
 		} catch (cause) {
-			syncNote = cause instanceof Error ? cause.message : String(cause);
-			syncNoteSuccess = false;
+			if (isShown(gameDir)) {
+				syncNote = cause instanceof Error ? cause.message : String(cause);
+				syncNoteSuccess = false;
+			}
 		} finally {
-			unsubscribe();
+			unsubscribe?.();
 			syncProgress = null;
-			syncing = false;
+			finish();
 		}
 	}
 
 	async function updateAll(): Promise<void> {
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		const targets = candidates;
 		updatingAll = true;
 		syncNote = '';
 		syncNoteSuccess = false;
-		const result = await runUpdates(targets, {
-			update: updateOne,
-			onProgress: (index, total, name) => {
-				updateIndex = index;
-				updateTotal = total;
-				updateName = name;
-				updateProgress = null;
+		try {
+			const result = await runUpdates(targets, {
+				update: (name, operationId) => updateOne(gameDir, name, operationId),
+				onProgress: (index, total, name) => {
+					updateIndex = index;
+					updateTotal = total;
+					updateName = name;
+					updateProgress = null;
+				}
+			});
+			if (isShown(gameDir)) {
+				candidates = targets.filter((target) =>
+					result.failed.some((failure) => failure.name === target.name)
+				);
+				syncNote = summarize(result);
 			}
-		});
-		candidates = targets.filter((target) =>
-			result.failed.some((failure) => failure.name === target.name)
-		);
-		syncNote = summarize(result);
-		refreshKey += 1;
-		updatingAll = false;
-		updateName = '';
+			reportChange(gameDir);
+		} finally {
+			updatingAll = false;
+			updateName = '';
+			finish();
+		}
 	}
 
-	async function updateOne(name: string, operationId: string): Promise<void> {
+	async function updateOne(gameDir: string, name: string, operationId: string): Promise<void> {
 		const unsubscribe = await subscribe(operationId, (event) => {
 			updateProgress = event;
 		});
 		try {
-			await updateMod(path, name, false, operationId);
+			await updateMod(gameDir, name, false, operationId);
 		} finally {
 			unsubscribe();
 			updateProgress = null;

@@ -25,6 +25,7 @@
 	import { ApiError, subscribe, type ProgressEvent } from '$lib/api/transport';
 	import { groupRemovalsByProfile } from '$lib/cleanup';
 	import type { RowState } from '$lib/modfilter';
+	import { beginRow, reportChange } from '$lib/operations';
 	import { rowKey } from '$lib/rownav';
 	import { loadThumbnail } from '$lib/thumbnails';
 
@@ -42,9 +43,8 @@
 		tabStopId: number | null;
 		onfocusrow: (modId: number | null) => void;
 		onselect: () => void;
-		onchanged: () => void;
 		onfavorite: (modIds: number[]) => void;
-		onbusy: (modId: number, busy: boolean) => void;
+		working: boolean;
 		showInstalledColumns: boolean;
 	}
 
@@ -62,9 +62,8 @@
 		tabStopId,
 		onfocusrow,
 		onselect,
-		onchanged,
 		onfavorite,
-		onbusy,
+		working,
 		showInstalledColumns
 	}: Props = $props();
 
@@ -81,7 +80,8 @@
 	let rowElement: HTMLElement | null = $state(null);
 	let onScreen = $state(false);
 	let thumbnail: string | null = $state(null);
-	let busy = $state(false);
+	let reading = $state(false);
+	let busy = $derived(working || reading);
 	let progress: ProgressEvent | null = $state(null);
 	let plan: InstallPlan | null = $state(null);
 	let planning = $state(false);
@@ -182,8 +182,11 @@
 		force: boolean,
 		forceLabel: string | null
 	): Promise<void> {
-		busy = true;
-		onbusy(entry.mod.id, true);
+		const finish = beginRow(path, entry.mod.id);
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		errorMessage = '';
 		errorConflicts = [];
 		errorResidues = [];
@@ -191,7 +194,7 @@
 		retry = null;
 		try {
 			await action(force);
-			onchanged();
+			reportChange(gameDir);
 		} catch (cause) {
 			if (cause instanceof ApiError) {
 				errorMessage = cause.message;
@@ -206,15 +209,17 @@
 				errorMessage = cause instanceof Error ? cause.message : String(cause);
 			}
 		} finally {
-			busy = false;
-			onbusy(entry.mod.id, false);
 			progress = null;
+			finish();
 		}
 	}
 
 	async function openPlan(): Promise<void> {
+		const finish = beginRow(path, entry.mod.id);
+		if (finish === null) {
+			return;
+		}
 		planning = true;
-		onbusy(entry.mod.id, true);
 		errorMessage = '';
 		try {
 			plan = await planModInstall(path, entry.mod.id);
@@ -222,7 +227,7 @@
 			errorMessage = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			planning = false;
-			onbusy(entry.mod.id, false);
+			finish();
 		}
 	}
 
@@ -239,15 +244,15 @@
 	}
 
 	function install(force: boolean): Promise<void> {
-		return withProgress((operationId) =>
-			installMod(path, entry.mod.id, null, force, operationId)
-		);
+		const gameDir = path;
+		const modId = entry.mod.id;
+		return withProgress((operationId) => installMod(gameDir, modId, null, force, operationId));
 	}
 
 	function update(force: boolean): Promise<void> {
-		return withProgress((operationId) =>
-			updateMod(path, installed?.name ?? entry.mod.name, force, operationId)
-		);
+		const gameDir = path;
+		const name = installedName();
+		return withProgress((operationId) => updateMod(gameDir, name, force, operationId));
 	}
 
 	function installedName(): string {
@@ -275,26 +280,26 @@
 		if (isLocal) {
 			return;
 		}
-		busy = true;
+		reading = true;
 		errorMessage = '';
 		try {
 			details = await getModDetails(entry.mod.id);
 		} catch (cause) {
 			errorMessage = cause instanceof Error ? cause.message : String(cause);
 		} finally {
-			busy = false;
+			reading = false;
 		}
 	}
 
 	async function showFiles(): Promise<void> {
-		busy = true;
+		reading = true;
 		errorMessage = '';
 		try {
 			files = await modFiles(path, installedName());
 		} catch (cause) {
 			errorMessage = cause instanceof Error ? cause.message : String(cause);
 		} finally {
-			busy = false;
+			reading = false;
 		}
 	}
 
@@ -515,6 +520,7 @@
 			<button
 				type="button"
 				class="btn-primary"
+				disabled={locked || busy}
 				onclick={() => {
 					plan = null;
 					void perform(install, false, 'Install anyway');
@@ -582,6 +588,7 @@
 			<button
 				type="button"
 				class="btn-primary"
+				disabled={locked || busy}
 				onclick={() => {
 					const kind = confirmation;
 					const clean = cleanProfiles;
@@ -745,6 +752,7 @@
 				<button
 					type="button"
 					class="btn-primary"
+					disabled={locked || busy}
 					onclick={() => {
 						const again = retry;
 						errorMessage = '';

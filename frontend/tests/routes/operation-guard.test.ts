@@ -40,6 +40,7 @@ import {
 	statusReport,
 	updateResult
 } from '../support/factories';
+import { candidate, suggestion } from '../support/links';
 import { restorePlan, restoreResult } from '../support/restore';
 import { rpc } from '../support/rpc';
 
@@ -627,6 +628,18 @@ describe('why changes have to wait', () => {
 			await runGate.opened;
 			return { name: 'gamma', state: 'disabled' };
 		});
+		rpc.returns('suggest_links', {
+			suggestions: [suggestion('own', [candidate(47, 'Alpha')])],
+			notice: ''
+		});
+		rpc.handle('link_mods', async () => {
+			await runGate.opened;
+			return [];
+		});
+		rpc.handle('unlink_mod', async () => {
+			await runGate.opened;
+			return modInfo({ name: 'gamma', forge_id: '' });
+		});
 	});
 
 	const modsRow = (): HTMLElement => {
@@ -665,6 +678,24 @@ describe('why changes have to wait', () => {
 			page: SettingsPage,
 			start: (user) =>
 				user.click(within(modsRoot).getByRole('button', { name: `Adopt ${TRADER}` })),
+			startedOn: 'mods'
+		},
+		{
+			id: 'linking a mod beside the settings',
+			page: SettingsPage,
+			start: async (user) => {
+				await user.click(within(modsRoot).getByRole('button', { name: 'Review' }));
+				await user.click(within(modsRoot).getByRole('button', { name: 'Link 1 mod' }));
+			},
+			startedOn: 'mods'
+		},
+		{
+			id: 'removing a link beside the settings',
+			page: SettingsPage,
+			start: async (user) => {
+				await user.click(within(modsRow()).getByRole('button', { name: 'Remove Forge link' }));
+				await user.click(within(modsRoot).getByRole('button', { name: 'Remove link' }));
+			},
 			startedOn: 'mods'
 		},
 		...OPERATIONS.map((operation) => ({

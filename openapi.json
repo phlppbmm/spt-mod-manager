@@ -756,6 +756,124 @@
         }
       }
     },
+    "/api/suggest_links": {
+      "post": {
+        "summary": "Suggest Links",
+        "operationId": "suggest_links_api_suggest_links_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestLinksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkSuggestions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/link_mods": {
+      "post": {
+        "summary": "Link Mods",
+        "operationId": "link_mods_api_link_mods_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkModsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ModInfo"
+                  },
+                  "title": "Response Link Mods Api Link Mods Post"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unlink_mod": {
+      "post": {
+        "summary": "Unlink Mod",
+        "operationId": "unlink_mod_api_unlink_mod_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlinkModRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/status": {
       "post": {
         "summary": "Status",
@@ -4902,6 +5020,141 @@
         "title": "LaunchStatusRequest",
         "type": "object"
       },
+      "LinkCandidate": {
+        "description": "A mod of the Forge an installed mod could be.",
+        "properties": {
+          "mod_id": {
+            "title": "Mod Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "latest_version": {
+            "title": "Latest Version",
+            "type": "string"
+          },
+          "detail_url": {
+            "title": "Detail Url",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/MatchReason"
+          }
+        },
+        "required": [
+          "mod_id",
+          "name",
+          "author",
+          "latest_version",
+          "detail_url",
+          "reason"
+        ],
+        "title": "LinkCandidate",
+        "type": "object"
+      },
+      "LinkModsRequest": {
+        "description": "Parameters of ``link_mods``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/ModLink"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "db_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Db Path"
+          }
+        },
+        "required": [
+          "path",
+          "links"
+        ],
+        "title": "LinkModsRequest",
+        "type": "object"
+      },
+      "LinkSuggestion": {
+        "description": "An installed mod without a link and what it could be on the Forge.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "installed_version": {
+            "title": "Installed Version",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/LinkCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "clear": {
+            "title": "Clear",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "author",
+          "installed_version",
+          "source",
+          "candidates",
+          "clear"
+        ],
+        "title": "LinkSuggestion",
+        "type": "object"
+      },
+      "LinkSuggestions": {
+        "description": "Outcome of ``suggest_links``.",
+        "properties": {
+          "suggestions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/LinkSuggestion"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          },
+          "notice": {
+            "default": "",
+            "title": "Notice",
+            "type": "string"
+          }
+        },
+        "title": "LinkSuggestions",
+        "type": "object"
+      },
       "ListDirectoriesRequest": {
         "description": "Parameters of ``list_directories``.",
         "properties": {
@@ -5178,6 +5431,13 @@
         "title": "ManualMod",
         "type": "object"
       },
+      "MatchReason": {
+        "enum": [
+          "identifier",
+          "name"
+        ],
+        "type": "string"
+      },
       "ModDetails": {
         "description": "Outcome of ``get_mod_details``: cached data plus live description.",
         "properties": {
@@ -5316,6 +5576,25 @@
           "source"
         ],
         "title": "ModInfo",
+        "type": "object"
+      },
+      "ModLink": {
+        "description": "The player's word that an installed mod is this mod of the Forge.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "mod_id": {
+            "title": "Mod Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "mod_id"
+        ],
+        "title": "ModLink",
         "type": "object"
       },
       "ModSet": {
@@ -6855,6 +7134,33 @@
         "title": "StopResult",
         "type": "object"
       },
+      "SuggestLinksRequest": {
+        "description": "Parameters of ``suggest_links``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "db_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Db Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "SuggestLinksRequest",
+        "type": "object"
+      },
       "SyncCatalogRequest": {
         "description": "Parameters of ``sync_catalog``.\n\n``operation_id`` names the progress stream of this sync; a generated one is\nused and echoed back when the caller sends none.",
         "properties": {
@@ -7001,6 +7307,26 @@
           "state"
         ],
         "title": "ToggleResult",
+        "type": "object"
+      },
+      "UnlinkModRequest": {
+        "description": "Parameters of ``unlink_mod``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name"
+        ],
+        "title": "UnlinkModRequest",
         "type": "object"
       },
       "UntouchedResidue": {

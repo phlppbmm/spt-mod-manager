@@ -207,6 +207,40 @@ describe('entryRows', () => {
 		]);
 	});
 
+	// The server and the client half of a mod can be linked to the same Forge mod.
+	const halves = {
+		server: makeEntry({ forge_id: '47', name: 'sain-server' }),
+		client: makeEntry({ forge_id: '47', name: 'sain-client' })
+	};
+	const serverMod = makeMod({ forge_id: '47', name: 'sain-server', version: '1.1.1' });
+	const clientMod = makeMod({
+		forge_id: '47',
+		name: 'sain-client',
+		version: '2.2.2',
+		state: 'disabled'
+	});
+
+	it.each([
+		{ id: 'in the order of the set', mods: [serverMod, clientMod] },
+		{ id: 'in the other order', mods: [clientMod, serverMod] }
+	])('keeps two halves with one Forge id apart, installed $id', ({ mods }) => {
+		const set = makeSet('Set A', [halves.server, halves.client]);
+
+		expect(entryRows(set, mods)).toEqual([
+			{ entry: halves.server, installed: true, installedVersion: '1.1.1', status: 'on' },
+			{ entry: halves.client, installed: true, installedVersion: '2.2.2', status: 'off' }
+		]);
+	});
+
+	it('reports one half as missing instead of showing the other half for it', () => {
+		const set = makeSet('Set A', [halves.server, halves.client]);
+
+		expect(entryRows(set, [serverMod])).toEqual([
+			{ entry: halves.server, installed: true, installedVersion: '1.1.1', status: 'on' },
+			{ entry: halves.client, installed: false, installedVersion: '', status: 'missing' }
+		]);
+	});
+
 	it.each<{ id: string; entryVersion: string; state: ModInfo['state']; status: EntryStatus }>([
 		{ id: 'same version, installed', entryVersion: '2.0.0', state: 'installed', status: 'on' },
 		{ id: 'same version, updated', entryVersion: '2.0.0', state: 'updated', status: 'on' },

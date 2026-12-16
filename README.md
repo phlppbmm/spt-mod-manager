@@ -155,6 +155,21 @@ sptmod adopt SPT/user/mods/some-server-mod --name SomeMod --version 1.0.0
 Name and version come from the mod's `package.json`, otherwise from the folder or file name and its
 main DLL. `--name` and `--version` override them. A version nobody knows is recorded as `0.0.0`.
 
+### Getting updates for adopted mods
+
+Only mods linked to the Forge get updates. sptmod suggests which Forge mod an adopted one looks
+like, but never links it on its own, so a mod you changed yourself stays untouched:
+
+```sh
+sptmod links             # what the mods look like on the Forge
+sptmod link --all        # link the clear matches, after asking
+sptmod link MyMod 1234   # link to the Forge mod with that ID
+sptmod unlink MyMod      # remove the link, or stop the suggestions
+```
+
+In the app the suggestions open after the setup and later with *Review* above the mod list. The
+menu of each installed mod links it to any Forge mod or removes its link.
+
 A mod you copy in by hand after the setup stops further mod changes until you adopt it or move it
 away.
 
@@ -196,6 +211,9 @@ cache resets and game directory switches.
 | `sptmod remove NAME [--force] [--yes]` | Delete the mod's files after the profile check. |
 | `sptmod disable NAME` / `sptmod enable NAME` | Take a mod out of the game directory and bring it back. |
 | `sptmod adopt PATH [--name] [--version]` | Let sptmod manage a mod folder or DLL that was installed by hand. |
+| `sptmod links` | Suggest which Forge mods the mods without a link are. |
+| `sptmod link NAME [FORGE_ID]` / `sptmod link --all [--yes]` | Link mods to the Forge, so they get updates. |
+| `sptmod unlink NAME` | Remove the link of a mod or decline the suggestions for it. |
 | `sptmod status` | Interpret the working tree: changed profiles, changed configs, manually installed mods. |
 | `sptmod snapshot [-m MSG]` | Commit the player profiles and BepInEx configs. |
 | `sptmod check` | Report mod content that the player profiles still reference. |
@@ -213,7 +231,7 @@ cache resets and game directory switches.
 ## Known limitation
 
 Metadata is read from a mod's `package.json`. Client-only mods that ship a bare DLL have none,
-and sptmod does not read version or GUID out of the assembly, so `sptmod install --file` records
+and installing an archive does not read the version out of the DLL, so `sptmod install --file` records
 them without a version unless you pass `--version`.
 
 ## Development

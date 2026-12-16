@@ -17,6 +17,10 @@ export type UntouchedResidue = Schemas['UntouchedResidue'];
 export type InitResult = Schemas['InitResult'];
 export type NotAdoptedMod = Schemas['NotAdoptedMod'];
 export type AdoptResult = Schemas['AdoptResult'];
+export type LinkCandidate = Schemas['LinkCandidate'];
+export type LinkSuggestion = Schemas['LinkSuggestion'];
+export type LinkSuggestions = Schemas['LinkSuggestions'];
+export type ModLink = Schemas['ModLink'];
 export type SetSptVersionResponse = Schemas['SetSptVersionResponse'];
 export type RemoveResult = Schemas['RemoveResult'];
 export type ToggleResult = Schemas['ToggleResult'];
@@ -104,6 +108,18 @@ export function initGameDir(
 
 export function adoptMod(path: string, target: string): Promise<AdoptResult> {
 	return call<AdoptResult>('adopt_mod', { path, target } satisfies Schemas['AdoptModRequest']);
+}
+
+export function suggestLinks(path: string): Promise<LinkSuggestions> {
+	return call<LinkSuggestions>('suggest_links', { path } satisfies Schemas['SuggestLinksRequest']);
+}
+
+export function linkMods(path: string, links: ModLink[]): Promise<ModInfo[]> {
+	return call<ModInfo[]>('link_mods', { path, links } satisfies Schemas['LinkModsRequest']);
+}
+
+export function unlinkMod(path: string, name: string): Promise<ModInfo> {
+	return call<ModInfo>('unlink_mod', { path, name } satisfies Schemas['UnlinkModRequest']);
 }
 
 export function setSptVersion(path: string, version: string): Promise<SetSptVersionResponse> {

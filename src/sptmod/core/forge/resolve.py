@@ -1,6 +1,6 @@
 """Install-plan resolution: wanted version plus its Forge dependency tree."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from sptmod.core.errors import UnresolvableDependencyError
 from sptmod.core.forge.catalog import Catalog, NoCompatibleVersionError
@@ -10,19 +10,30 @@ from sptmod.core.modmeta import UnsupportedRangeError, version_matches
 
 
 def _is_satisfied(
-    node: DependencyNode, version: str, installed_mods: Sequence[ModInfo]
+    node: DependencyNode, version: str, installed_mods: Sequence[ModInfo], known_ids: Collection[str]
 ) -> bool:
     """Return whether an installed mod already covers the dependency node.
+
+    A mod without a Forge ID is the player's own and must not be replaced, so
+    one with the name or the GUID of the node covers it in any version. One
+    with a Forge ID counts by that ID, and by its name only when the ID is
+    none of ``known_ids``: otherwise it is another mod.
 
     Fails closed: an installed version the semver matcher cannot compare
     counts as not satisfying the dependency, so the plan reinstalls it.
     """
+    guid = (node.guid or "").casefold()
+    if any(
+        not mod.forge_id and (mod.name.casefold() == node.name.casefold() or (guid and mod.guid.casefold() == guid))
+        for mod in installed_mods
+    ):
+        return True
     match = next(
         (
             mod
             for mod in installed_mods
-            if (mod.forge_id and mod.forge_id == str(node.id))
-            or mod.name.casefold() == node.name.casefold()
+            if mod.forge_id == str(node.id)
+            or (mod.forge_id not in known_ids and mod.name.casefold() == node.name.casefold())
         ),
         None,
     )
@@ -39,6 +50,7 @@ def _collect(
     path: frozenset[int],
     planned: set[int],
     installed_mods: Sequence[ModInfo],
+    known_ids: Collection[str],
     entries: list[PlanEntry],
 ) -> None:
     """Recursively collect a dependency node and its unsatisfied dependencies.
@@ -53,6 +65,7 @@ def _collect(
         path: Node IDs from root to node; used for cycle detection.
         planned: Node IDs already processed; modified in-place.
         installed_mods: Mods currently installed; checked for satisfaction.
+        known_ids: The Forge IDs of the cached mods.
         entries: Plan entries to populate; modified in-place.
 
     Raises:
@@ -72,9 +85,9 @@ def _collect(
             node.name, "Forge has no compatible version for this SPT release"
         )
     for child in node.dependencies:
-        _collect(child, path | {node.id}, planned, installed_mods, entries)
+        _collect(child, path | {node.id}, planned, installed_mods, known_ids, entries)
     planned.add(node.id)
-    if _is_satisfied(node, version.version, installed_mods):
+    if _is_satisfied(node, version.version, installed_mods, known_ids):
         return
     entries.append(
         PlanEntry(
@@ -110,9 +123,10 @@ def plan_install(
     distinct from an empty list (no dependencies).
 
     A dependency counts as satisfied, and is left out of the plan, when a mod
-    with its Forge ID (or, without one, its name matched case-insensitively) is
-    installed at a version that is not older than the version Forge picked for
-    the node; an outdated installed dependency stays in the plan.
+    with its Forge ID is installed at a version that is not older than the
+    version Forge picked for the node; an outdated installed dependency stays
+    in the plan. A mod without a Forge ID that has the name or the GUID of the
+    dependency satisfies it in any version.
 
     Args:
         mod_id_or_name: The numeric Forge mod ID or the mod name of the target.
@@ -162,8 +176,9 @@ def plan_install(
 
     entries: list[PlanEntry] = []
     planned: set[int] = {mod.id}
+    known_ids = {str(cached.id) for cached in catalog.search("")}
     for node in trees[pair]:
-        _collect(node, frozenset({mod.id}), planned, installed_mods, entries)
+        _collect(node, frozenset({mod.id}), planned, installed_mods, known_ids, entries)
 
     entries.append(
         PlanEntry(

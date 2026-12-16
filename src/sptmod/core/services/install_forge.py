@@ -28,8 +28,9 @@ from sptmod.core.services.common import (
     required_spt_version,
 )
 from sptmod.core.services.install_archive import (
+    InstallOptions,
     InstallResult,
-    install_from_archive,
+    install_archive,
 )
 from sptmod.core.services.state import (
     list_mods,
@@ -136,11 +137,12 @@ def install_mod(
 
     Resolves the plan of :func:`plan_mod_install` and works it off in order:
     every entry is downloaded into a temporary directory and installed through
-    :func:`install_from_archive`, so each mod becomes its own commit with the
+    :func:`install_archive`, so each mod becomes its own commit with the
     conflict and profile rules of a local install. The commits carry
     ``Mod-Forge-Id`` and ``Mod-Forge-Version-Id`` of the planned entry and
     ``Mod-Source`` set to the download URL. ``force`` is passed to every
-    install of the plan.
+    install of the plan, but never lets a dependency replace files of a mod
+    that is not linked to the Forge.
 
     Progress is reported through the ``download`` step while an archive
     arrives and through the steps of :func:`install_from_archive` while it is
@@ -180,7 +182,8 @@ def install_mod(
         DirtyTreeError: the working tree has uncommitted or untracked changes.
         GameRunningError: the SPT server or client is running.
         ConflictError: a file or DLL conflict blocks an install and ``force``
-            is not set.
+            is not set, or a dependency would replace a mod that is not linked
+            to the Forge.
         DependencyError: a dependency check blocks an install and ``force`` is
             not set.
         ModFileWriteError: a file of a mod could not be written into the
@@ -358,15 +361,18 @@ def _install_entry(
         reporter,
     )
     with dropping_unusable_download(str(entry.version_id)):
-        return install_from_archive(
+        return install_archive(
             path,
             archive,
-            version_override=entry.version,
-            force=force,
-            progress=reporter,
-            forge_id=str(entry.mod_id),
-            forge_version_id=str(entry.version_id),
-            source=entry.link,
+            InstallOptions(
+                version_override=entry.version,
+                force=force,
+                forge_id=str(entry.mod_id),
+                forge_version_id=str(entry.version_id),
+                source=entry.link,
+                is_dependency=entry.is_dependency,
+            ),
+            reporter,
         )
 
 

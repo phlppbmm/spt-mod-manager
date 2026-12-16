@@ -64,6 +64,9 @@ This file supersedes the provisional endpoint/field names in docs/HANDOFF.md §3
 `featured`, `contains_ads`, `contains_ai_content`, `shows_profile_binding_notice`,
 `published_at`, `created_at`, `updated_at` (ISO-8601 `...Z`).
 
+`guid` is the GUID in the mod's own files, required for mods of SPT 4.0 and later. The Forge
+stores it in lower case and matches it case-insensitively.
+
 ## Version object (GET /mod/{modId}/versions)
 
 `id`, `hub_id`, `version`, `description`, `link` (download URL), `content_length` (bytes,
@@ -94,6 +97,8 @@ Common query params (both required):
 - `up_to_date`: `[{id,mod_id,guid,name,version,spt_versions}]`
 - `incompatible_with_spt`: `[{id,mod_id,guid,name,version,reason,latest_compatible_version}]`
 - Prerelease-aware: stable installs never get prerelease recommendations.
+- A pair whose version is not exactly a published one (`1.2.0.0` for `1.2.0`) is in none of
+  the four lists, without an error.
 
 `/mods/dependencies` → `data`: object keyed by each queried `identifier:version` pair verbatim
 (unresolvable pairs omitted; no deps = `[]`). Node:

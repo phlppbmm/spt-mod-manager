@@ -25,9 +25,14 @@ from sptmod.core.models import (
     ACTIVE_STATES,
     MOD_TYPES,
     TRAILER_MOD,
+    TRAILER_MOD_FORGE_ID,
+    TRAILER_MOD_FORGE_VERSION_ID,
+    TRAILER_MOD_LINK,
     TRAILER_MOD_SOURCE,
     TRAILER_MOD_STATE,
     TRAILER_MOD_TYPE,
+    TRAILER_MOD_VERSION,
+    CommitInfo,
     ModInfo,
     ModState,
 )
@@ -363,13 +368,19 @@ def _adoptions(repo: Repo, layout: GameLayout, entries: dict[Path, Tree]) -> lis
     """Return the mods adopted from files that were there at setup.
 
     ``entries`` are those files. A mod adopted more than once counts as it was
-    adopted last.
+    adopted last, and keeps what the player said since about its link to the
+    Forge: going back changes files, not which mod it is.
     """
     found: list[_Adoption] = []
+    answers: dict[str, CommitInfo] = {}
     for commit in repo.log():
         mod = mod_info_from_commit(commit) if commit.trailers.get(TRAILER_MOD_TYPE) in MOD_TYPES else None
+        if mod is not None and TRAILER_MOD_LINK in commit.trailers:
+            answers.setdefault(mod.name, commit)
         if mod is None or mod.state != ModState.INSTALLED:
             continue
+        # An answer is about the mod that was in place then, not an earlier one of that name.
+        mod = _with_answer(mod, answers.pop(mod.name, None))
         files = entries.get(mod_entry_of(Path(mod.source), layout) or Path(), {})
         if Path(mod.source) not in entries:
             files = {file: entry for file, entry in files.items() if file.is_relative_to(mod.source)}
@@ -377,6 +388,19 @@ def _adoptions(repo: Repo, layout: GameLayout, entries: dict[Path, Tree]) -> lis
         if files and not known:
             found.append(_Adoption(mod=mod, subject=commit.subject, files=files))
     return found
+
+
+def _with_answer(mod: ModInfo, answer: CommitInfo | None) -> ModInfo:
+    """Return the adopted ``mod`` with the link ``answer`` gives it or takes from it."""
+    if answer is None:
+        return mod
+    trailers = answer.trailers
+    is_same_version = trailers.get(TRAILER_MOD_VERSION) == mod.version
+    return replace(
+        mod,
+        forge_id=trailers.get(TRAILER_MOD_FORGE_ID, ""),
+        forge_version_id=trailers.get(TRAILER_MOD_FORGE_VERSION_ID, "") if is_same_version else "",
+    )
 
 
 def _mod_steps(way: _Way, now: _Present, adoptions: list[_Adoption]) -> bool:

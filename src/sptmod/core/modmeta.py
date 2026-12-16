@@ -1,6 +1,7 @@
 """Mod metadata: package.json, client-mod fallbacks, trailer mapping, semver."""
 
 import json
+import re
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,7 @@ DLL_SUFFIX: Final = ".dll"
 _WILDCARDS: Final[frozenset[str]] = frozenset({"*", "x", "X"})
 _COMPARATORS: Final[tuple[str, ...]] = (">=", "<=", ">", "<", "=")
 _UNSUPPORTED_RANGE_TOKENS: Final[tuple[str, ...]] = ("||", "-", "+")
+_DOTTED_NUMBERS: Final = re.compile(r"[vV]?(\d+(?:\.\d+)*)")
 
 
 class InvalidMetadataError(SptmodError):
@@ -237,6 +239,20 @@ def mod_info_from_commit(commit: CommitInfo) -> ModInfo | None:
         guid=trailers.get(TRAILER_MOD_GUID, ""),
         source=trailers.get(TRAILER_MOD_SOURCE, ""),
     )
+
+
+def version_key(version: str) -> tuple[int, ...] | None:
+    """Return the numbers of ``version`` to compare it by, ``None`` when it has other parts.
+
+    Every number counts and trailing zeros do not, so ``6.0.2.0`` equals ``6.0.2``.
+    """
+    match = _DOTTED_NUMBERS.fullmatch(version.strip())
+    if match is None:
+        return None
+    parts = [int(part) for part in match[1].split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
 
 
 def _numeric_parts(text: str) -> list[int]:

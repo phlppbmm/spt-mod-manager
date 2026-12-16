@@ -15,10 +15,12 @@ from sptmod.core.archive import (
     extract,
     find_anchor,
 )
+from sptmod.core.assembly import read_assembly
 from sptmod.core.change import Step, apply_change, record_files
 from sptmod.core.conflicts import (
     apply_force,
     check_dependencies,
+    check_disabled_files,
     check_dll_duplicates,
     check_file_conflicts,
     check_spt_compat,
@@ -62,6 +64,7 @@ from sptmod.core.services.common import (
     mods_in,
     report_step,
     resolve_active_mod,
+    unlinked_mods,
 )
 from sptmod.core.services.removal import Removal, plan_removal, secure_unmanaged
 from sptmod.core.services.state import (
@@ -94,8 +97,10 @@ class InstallResult:
 class InstallOptions:
     """What :func:`install_archive` is told besides the archive itself.
 
-    ``replaces`` names an active mod that is taken out in the same change; the
-    other fields are the parameters of :func:`install_from_archive`.
+    ``replaces`` names an active mod that is taken out in the same change.
+    ``is_dependency`` marks a mod nobody asked for by name: ``force`` does not
+    let it take the place of a mod without a Forge ID. The other fields are the
+    parameters of :func:`install_from_archive`.
     """
 
     name_override: str | None = None
@@ -105,6 +110,7 @@ class InstallOptions:
     forge_version_id: str = ""
     source: str | None = None
     replaces: str = ""
+    is_dependency: bool = False
 
 
 def install_from_archive(
@@ -319,7 +325,8 @@ def _check_install_conflicts(
     ``DependencyError`` for dependency problems; both carry the complete list
     of findings, warnings included. A mod that is replaced by this install,
     and every file that goes with it, is no finding. Neither is an unedited
-    file an earlier installation of the same mod left behind.
+    file an earlier installation of the same mod left behind. What a dependency
+    would take from a mod without a Forge ID blocks also with ``force``.
     """
     mods = mods_in(ledger.commits)
     active = [
@@ -337,11 +344,13 @@ def _check_install_conflicts(
         if finding.path not in leaving
         and not (is_back and finding.mod == meta.name and finding.path and ledger.is_as_delivered(finding.path))
     ]
+    protected = unlinked_mods(mods) if options.is_dependency else set[str]()
     findings = apply_force(
         [
             *file_findings,
             *_check_same_name(ledger, active, meta.name, file_findings),
             *_check_disabled_same_name(mods, meta.name, options.forge_id),
+            *(check_disabled_files(repo, layout.files, mods, ledger) if options.is_dependency else []),
             *[
                 finding
                 for finding in check_dll_duplicates(repo.path, layout.files)
@@ -353,11 +362,12 @@ def _check_install_conflicts(
             ),
         ],
         options.force,
+        protected,
     )
     blocking = [finding for finding in findings if finding.severity == "error"]
     files = [finding for finding in blocking if finding.kind not in DEPENDENCY_KINDS]
     if files:
-        raise ConflictError(blocked_message(meta.name, blocking), findings)
+        raise ConflictError(blocked_message(meta.name, blocking, protected), findings)
     if blocking:
         raise DependencyError(blocked_message(meta.name, blocking), findings)
     return findings
@@ -495,7 +505,11 @@ def _dll_meta(
     if not dlls:
         return ModMeta(name=name_override or "", version=version_override or "")
     dll, derived_name = preferred_dll(dlls, archive_stem)
-    return meta_from_dll(dll, name_override or derived_name, version_override)
+    plugins = read_assembly(layout_sources(layout)[dll]).plugins
+    return replace(
+        meta_from_dll(dll, name_override or derived_name, version_override),
+        guid=plugins[0].guid if plugins else "",
+    )
 
 
 def preferred_dll(dlls: Sequence[Path], archive_stem: str) -> tuple[Path, str]:

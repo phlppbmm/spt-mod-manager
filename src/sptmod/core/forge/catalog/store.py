@@ -47,6 +47,13 @@ from sptmod.core.forge.catalog.schema import VERSIONS_SCHEMA as _VERSIONS_SCHEMA
 from sptmod.core.forge.catalog.schema import UpsertOutcome as _UpsertOutcome
 from sptmod.core.forge.client import MAX_PER_PAGE, ForgeClient
 from sptmod.core.models import ACTIVE_STATES, ModInfo, Progress
+from sptmod.core.modmeta import version_key
+
+
+def _update_rank(mod: ModInfo) -> tuple[bool, bool, tuple[int, ...]]:
+    """Return what sorts mods by who decides on an update, the one that does last."""
+    key = version_key(mod.version)
+    return mod.state in ACTIVE_STATES, key is not None, tuple(-part for part in key or ())
 
 
 class Catalog:
@@ -404,13 +411,14 @@ class Catalog:
         The ``Mod-Forge-Id`` decides. A cached mod none of them is linked to
         stands for a mod of its name whose own Forge ID is missing or belongs
         to no cached mod: the one spelled exactly like it, otherwise one that
-        differs only in casing. An active mod goes before a disabled one.
+        differs only in casing. An active mod goes before a disabled one, and of two
+        halves of one mod the older one, because it decides whether there is an update.
         """
         cached = self._all_mods()
         cached_ids = {str(mod.id) for mod in cached}
         ranked = sorted(mods, key=lambda mod: mod.state in ACTIVE_STATES)
         unlinked = [mod for mod in ranked if mod.forge_id not in cached_ids]
-        by_forge_id = {mod.forge_id: mod for mod in ranked}
+        by_forge_id = {mod.forge_id: mod for mod in sorted(ranked, key=_update_rank)}
         by_name = {mod.name: mod for mod in unlinked}
         by_other_casing = {mod.name.casefold(): mod for mod in unlinked}
         matches: dict[int, ModInfo] = {}

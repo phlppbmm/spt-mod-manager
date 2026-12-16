@@ -51,6 +51,7 @@ src/sptmod/
     ownership.py        who owns which file, replayed from the history
     change.py           switching the game directory to a new state, rollback, recovery
     archive.py          extraction (.7z/.zip/.rar), traversal guard, anchor search
+    assembly.py         identifier, name and version a mod's DLL declares
     modmeta.py          package.json parsing, trailer mapping, npm-style semver
     conflicts.py        file/DLL/dependency/SPT-version checks (HANDOFF §6)
     profile/
@@ -71,6 +72,7 @@ src/sptmod/
       gamedir.py        directory browsing/locating, init, SPT version, launch
       profiles.py       profile listing, residue detection, cleanup
       lifecycle.py      remove, disable, enable, adopt
+      links.py          suggest, confirm and remove the link of a mod to the Forge
       removal.py        what goes and what comes back when a mod leaves
       introduction.py   the state at setup: recording it, reading it, what was left alone
       adoption.py       what a mod already in the folder is adopted as, or why not
@@ -102,6 +104,7 @@ src/sptmod/
       download.py       streaming downloads, cache hit/resumption, size verification
       thumbnails.py     persistent thumbnail cache; fetches images with the Referer the host demands
       resolve.py        install plans over /mods/dependencies
+      matching.py       which Forge mods an installed mod could be
     sptrelease/
       __init__.py       package docstring only
       client.py         the ONLY module allowed httpx for the SPT release source
@@ -114,6 +117,7 @@ src/sptmod/
                         side effect; that import order fixes `sptmod --help`
     base.py             the typer `app`, shared error handling, progress printing
     mods.py             install, update, list, files, remove, disable, enable, adopt
+    links.py            links, link, unlink
     repo.py             status, snapshot, export, import
     sources.py          sync, search, browse
     spt.py              the `sptmod spt` group: list, update, downgrade
@@ -132,6 +136,7 @@ src/sptmod/
       requests.py       request/response models of the mod, profile and catalog functions
       modsets.py        mod set models and the models of their service functions
       localsources.py   local mod source models and the models of their service functions
+      links.py          Forge link models and the models of their service functions
       runtime.py        Fika, game launch and SPT release models
     errors.py           RPC error mapping and exit codes
     dump_openapi.py     python -m sptmod.server.dump_openapi openapi.json
@@ -207,8 +212,9 @@ frontend/               SvelteKit, Svelte 5 runes, adapter-static, no SSR
   src/lib/fika.ts            role options, canonical host address, host label, address error
   src/lib/thumbnails.ts      thumbnail loading: session cache, coalesced batches, in-memory LRU
   src/lib/warnings.ts        what installs and updates that worked still have to say
-  src/lib/components/        SetupScreen, ModsView, UnmanagedMods, ModRow, Dialog, ModSetEditor,
-                             ModSetDialog
+  src/lib/forgelinks.ts      selection, search and texts of the Forge link dialog
+  src/lib/components/        SetupScreen, ModsView, UnmanagedMods, LinkDialog, UnlinkDialog, ModRow,
+                             Dialog, ModSetEditor, ModSetDialog
   src/routes/+layout.svelte  app shell: top bar, nav tabs, window controls
   src/routes/                / (setup or mods), /history, /profile, /settings
   tests/                     component and route tests (own vitest config, happy-dom)
@@ -528,10 +534,10 @@ managed, whatever `adopt` says; one odd mod never ends the setup.
 ### Adoption
 
 `adopt_mod` takes a mod folder or a loose file below the server mods,
-`BepInEx/plugins` or `BepInEx/patchers`. SPT's own client files are no mods. Name
-and version come from `package.json`. What is missing there comes from the folder or
-file name and the version resource of the main DLL, and the version is `0.0.0` when
-nothing names one. Passed values win. A name that an installed or disabled mod
+`BepInEx/plugins` or `BepInEx/patchers`. SPT's own client files are no mods. Name,
+version and GUID come from `package.json`. What is missing there comes from the folder
+or file name and the main DLL: what its plugin attribute declares goes before the version
+resource, which is often a default. The version is `0.0.0` when nothing names one. Passed values win. A name that an installed or disabled mod
 already has gets ` (client)` or ` (server)` appended, then a number. `Mod-Source`
 is the path in the game folder.
 
@@ -894,6 +900,60 @@ download cache.
   Forge id is accepted and duplicate marks are idempotent. Returns the full id
   list. Frontend joins the favorites set with browse results by id, so a
   favorited-but-uncached mod displays as a favorite without a catalog entry.
+
+## Forge links
+
+A mod gets updates only with a Forge id. One that was adopted or installed from an
+archive has none, so sptmod suggests which Forge mod it looks like and the player
+confirms, picks another one or declines. Nothing is ever linked without that answer,
+because a mod of the same name can be the player's own fork (`services/links.py`).
+
+**Finding candidates** (`core/forge/matching.py`). The strongest thing both sides know
+is the mod's GUID: the Forge demands it since SPT 4.0 and expects the one in the mod's
+own files. `core/assembly.py` reads it from the DLL as plain bytes, without running or
+loading anything:
+
+- A client plugin carries it in the `[BepInPlugin]` attribute, with name and version.
+- A server mod stores or returns it as a string literal. The GUIDs of its dependencies
+  are used differently in the code and are not taken for its own. Literals count only
+  when no DLL of the mod is a plugin.
+
+Only without a match by GUID does the name count: name, slug, or author and name are
+compared as letters and digits. A suggestion is `clear`, and then preselected and part
+of "link all", only with exactly one candidate that has the only GUID the mod's files
+name, or exactly the same name, no contradicting GUID or author, and no other mod competing for it. Names that
+differ only in casing are never clear, nor is a disabled mod found by name. Mods built in a project folder of the player are
+not suggested, but can be linked by hand. Without a catalog `suggest_links` answers with
+a `notice` instead of an error.
+
+**The record.** An answer is one commit without file changes. It carries the mod's full
+trailers with the state it has (`enabled` or `disabled`) and `Mod-Link`:
+
+- `confirmed` comes with `Mod-Forge-Id`, and with `Mod-Forge-Version-Id` when the
+  catalog knows the installed version.
+- `declined` comes with both empty. It stands for a declined suggestion and for a
+  removed link. Suggestions for a mod of that name stay away until it is linked by hand.
+
+`mods_in` takes the Forge ids from such a commit, but never state, date or files of the
+mod. Older versions of sptmod read it as a mod with that id. Folders from before have no
+such commit, so their mods simply have no link yet. Going back to the state at setup
+changes files and keeps the answer given for the same adopted mod.
+
+**Versions the Forge never published.** `/mods/updates` leaves out a mod whose version it
+does not know under exactly that name, such as `6.0.2.0` or `0.0.0`. `check_updates` then
+asks once more with the closest version in the catalog cache.
+
+**Two halves.** Many mods consist of a server folder and a client plugin, which are
+adopted as two mods. Both can be linked to the same Forge mod, which no other pair can.
+An update replaces both in one switch with one commit each: the server half gets what is
+below the server mods folder, the client half the rest. A disabled half stays as it is.
+A half without the link is a foreign mod, so its files block the update. The older active
+half stands for the catalog row, so the row shows an update as long as one is behind.
+
+**Mods without a link stay as they are.** They satisfy a dependency with their name or GUID
+in any version. Neither an update nor a dependency replaces their files, also not with
+`force`, or takes the place of a disabled one that could be enabled. Only installing a mod
+by name or from an archive with `force` can.
 
 ## Mod thumbnails
 
@@ -2204,6 +2264,11 @@ there lists what is implemented and what is not. What exists:
   id decides, and the name links only a mod whose Forge id no row carries. A
   disabled mod therefore keeps its row even when its own name differs from the
   one on the Forge.
+- A line above the list counts the mods with a suggested Forge link and opens the
+  review (`LinkDialog`). It also opens once by itself after a setup that adopted mods,
+  as soon as there are suggestions, which can be after the first catalog sync. The row
+  menu of an installed mod links it by hand or removes its link (`UnlinkDialog`). The
+  second half of a linked mod has no catalog row and is tagged "Linked".
 - Bulk actions reuse the per-row RPCs `enable_mod`, `disable_mod` and
   `update_mod` sequentially; there is no multi-row RPC. Two mod operations at
   once would queue on the backend lock for minutes. Failures are collected and

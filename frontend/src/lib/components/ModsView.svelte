@@ -2,9 +2,11 @@
 	import { onMount, untrack } from 'svelte';
 	import Dialog from './Dialog.svelte';
 	import FilterBar from './FilterBar.svelte';
+	import LinkDialog from './LinkDialog.svelte';
 	import ModTable from './ModTable.svelte';
 	import QuickTabs from './QuickTabs.svelte';
 	import SelectionBar from './SelectionBar.svelte';
+	import UnlinkDialog from './UnlinkDialog.svelte';
 	import UnmanagedMods from './UnmanagedMods.svelte';
 	import {
 		browseCatalog,
@@ -16,8 +18,11 @@
 		listSptReleases,
 		saveModSet,
 		status,
+		suggestLinks,
 		updateMod,
 		type CatalogEntry,
+		type LinkSuggestion,
+		type LinkSuggestions,
 		type ManualMod,
 		type ModInfo,
 		type ModType,
@@ -47,6 +52,7 @@
 		type QuickTabId
 	} from '$lib/filterpills';
 	import { filtersEqual, getFilter, setFilter, subscribeFilter } from '$lib/filterstate';
+	import { linkedLocalRows, suggestionFor, suggestionsText } from '$lib/forgelinks';
 	import { findSet } from '$lib/modsets';
 	import {
 		beginRun,
@@ -77,9 +83,13 @@
 		updating?: boolean;
 		/** What the last operations that worked still have to say. */
 		warnings?: string[];
+		/** Open the review of the suggested Forge links as soon as there are some. */
+		reviewLinks?: boolean;
 		onbusy: (busy: boolean) => void;
 		onupdatable: (targets: UpdateTarget[]) => void;
 		onstatus?: (report: StatusReport) => void;
+		/** The review was shown, or there is nothing to review. */
+		onreviewed?: () => void;
 	}
 
 	let {
@@ -89,9 +99,11 @@
 		sptVersion,
 		updating = false,
 		warnings = $bindable([]),
+		reviewLinks = false,
 		onbusy,
 		onupdatable,
-		onstatus
+		onstatus,
+		onreviewed
 	}: Props = $props();
 
 	const restored = getFilter();
@@ -106,6 +118,15 @@
 	let mods: ModInfo[] = $state([]);
 	let unmanaged: ManualMod[] = $state([]);
 	let unmanagedError = $state('');
+	let answeredLinks = $state.raw<(LinkSuggestions & { gameDir: string }) | null>(null);
+	let linksError = $state('');
+	let linkReview = $state.raw<{
+		gameDir: string;
+		suggestions: LinkSuggestion[];
+		target: string | null;
+	} | null>(null);
+	let unlinkTarget = $state.raw<{ gameDir: string; name: string } | null>(null);
+	let linkBusy = $state(false);
 	let loading = $state(false);
 	let error = $state('');
 	let bulkError = $state('');
@@ -125,6 +146,7 @@
 	let requestId = 0;
 	let releaseRequestId = 0;
 	let unmanagedRequestId = 0;
+	let linksRequestId = 0;
 	let seenRefreshKey: number | null = null;
 	let now = $state(Date.now());
 
@@ -136,10 +158,16 @@
 	);
 	let changedElsewhere = $derived(
 		earlierRows.length > 0 ||
-			(operations.running && !updating && bulkProgress === null && adopting === null)
+			(operations.running &&
+				!updating &&
+				bulkProgress === null &&
+				adopting === null &&
+				!linkBusy)
 	);
 	let disabled = $derived(disabledIds(entries, mods));
 	let installed = $derived(linkInstalled(entries, mods));
+	let linkedLocalIds = $derived(linkedLocalRows(entries, installed));
+	let links = $derived(answeredLinks?.gameDir === path ? answeredLinks : null);
 	let modTypes = $derived(
 		new Map<number, ModType>([...installed].map(([id, mod]) => [id, mod.mod_type]))
 	);
@@ -190,6 +218,7 @@
 			requestId += 1;
 			releaseRequestId += 1;
 			unmanagedRequestId += 1;
+			linksRequestId += 1;
 			setSearchEnabled(false);
 			setSubNav([], null);
 			setCommandMods([]);
@@ -272,6 +301,16 @@
 	});
 
 	$effect(() => {
+		void loadLinks(path, refreshKey);
+	});
+
+	$effect(() => {
+		if (reviewLinks && linkReview === null && links !== null && links.suggestions.length > 0) {
+			openReview(links.suggestions);
+		}
+	});
+
+	$effect(() => {
 		const gameDir = path;
 		untrack(() => void loadInstallable(gameDir));
 	});
@@ -293,6 +332,53 @@
 			if (request === unmanagedRequestId) {
 				unmanagedError = cause instanceof Error ? cause.message : String(cause);
 			}
+		}
+	}
+
+	async function loadLinks(gameDir: string, _refreshKey: number): Promise<void> {
+		const request = ++linksRequestId;
+		const view = cached(gameDir, 'suggest_links', [], () => suggestLinks(gameDir));
+		if (view.value !== undefined) {
+			answeredLinks = { ...view.value, gameDir };
+		}
+		linksError = '';
+		try {
+			const answer = await view.refresh();
+			if (request !== linksRequestId) {
+				return;
+			}
+			answeredLinks = { ...answer, gameDir };
+			// A running sync reloads this view at its end and may still bring suggestions.
+			if (answer.suggestions.length === 0 && answer.notice === '' && !operations.syncing) {
+				onreviewed?.();
+			}
+		} catch (cause) {
+			if (request === linksRequestId) {
+				linksError = cause instanceof Error ? cause.message : String(cause);
+			}
+		}
+	}
+
+	function openReview(suggestions: LinkSuggestion[]): void {
+		linkReview = { gameDir: path, suggestions, target: null };
+		onreviewed?.();
+	}
+
+	function onForgeLink(mod: ModInfo): void {
+		if (mod.forge_id === '') {
+			const suggestion = suggestionFor(mod, links?.suggestions ?? []);
+			linkReview = { gameDir: path, suggestions: [suggestion], target: mod.name };
+		} else {
+			unlinkTarget = { gameDir: path, name: mod.name };
+		}
+	}
+
+	function onLinksSettled(gameDir: string, names: string[]): void {
+		if (answeredLinks?.gameDir === gameDir) {
+			answeredLinks = {
+				...answeredLinks,
+				suggestions: answeredLinks.suggestions.filter(({ name }) => !names.includes(name))
+			};
 		}
 	}
 
@@ -528,6 +614,20 @@
 		/>
 	{/if}
 
+	{#if linksError !== ''}
+		<p class="error-text">Mods that look like mods on the Forge cannot be listed. {linksError}</p>
+	{/if}
+
+	{#if links !== null && links.notice !== ''}
+		<p class="note">{links.notice}</p>
+	{:else if links !== null && links.suggestions.length > 0}
+		{@const { suggestions } = links}
+		<div class="links">
+			<span>{suggestionsText(suggestions.length)}</span>
+			<button type="button" class="btn-sm" onclick={() => openReview(suggestions)}>Review</button>
+		</div>
+	{/if}
+
 	{#if selected.size > 0}
 		<SelectionBar
 			count={selected.size}
@@ -554,9 +654,34 @@
 		onselect={(next) => (selected = next)}
 		onfavorite={onFavorites}
 		{busyIds}
+		{linkedLocalIds}
+		onforgelink={onForgeLink}
 		onwarnings={addWarnings}
 	/>
 </section>
+
+{#if linkReview !== null && linkReview.gameDir === path}
+	<LinkDialog
+		{path}
+		suggestions={linkReview.suggestions}
+		target={linkReview.target}
+		{entries}
+		locked={locked || changesMods(operations)}
+		bind:busy={linkBusy}
+		onsettled={onLinksSettled}
+		onclose={() => (linkReview = null)}
+	/>
+{/if}
+
+{#if unlinkTarget !== null && unlinkTarget.gameDir === path}
+	<UnlinkDialog
+		{path}
+		name={unlinkTarget.name}
+		locked={locked || changesMods(operations)}
+		bind:busy={linkBusy}
+		onclose={() => (unlinkTarget = null)}
+	/>
+{/if}
 
 {#if namingSet}
 	<Dialog
@@ -602,6 +727,13 @@
 	.warnings {
 		margin-bottom: var(--space-4);
 		overflow-wrap: anywhere;
+	}
+
+	.links {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		margin-bottom: var(--space-4);
 	}
 
 	.sets {

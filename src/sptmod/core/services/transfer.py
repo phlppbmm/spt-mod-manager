@@ -287,11 +287,11 @@ def _catalog_links(mods: Sequence[ModInfo], db_path: Path | None) -> dict[str, s
     """
     with open_catalog(db_path) as catalog:
         matches = catalog.match_mods(mods)
-        return {
-            matches[cached.id].name: cached.detail_url
-            for cached in catalog.search("")
-            if cached.id in matches
-        }
+        cached = {row.id: row.detail_url for row in catalog.search("")}
+        links = {mod.name: cached[mod_id] for mod_id, mod in matches.items()}
+        # Of the two halves of one mod only one is matched.
+        by_forge_id = {str(mod_id): link for mod_id, link in cached.items()}
+        return links | {mod.name: by_forge_id[mod.forge_id] for mod in mods if mod.forge_id in by_forge_id}
 
 
 def _mod_list_entries(list_file: Path | None, content: str | None) -> list[ExportEntry]:

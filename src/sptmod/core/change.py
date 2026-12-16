@@ -181,7 +181,8 @@ def apply_change(
 
     Raises:
         ConflictError: a file to change is a folder an older version recorded
-            as a link only, which could not be brought back.
+            as a link only, which could not be brought back, or lies in a
+            folder that is a link to another place.
         ModFileWriteError: a file could not be read, written or deleted; the
             previous files are back in place. ``SptReleaseWriteError`` where
             ``write_error`` says so.
@@ -200,6 +201,13 @@ def apply_change(
         {*_differences(before, after), *(path for step in steps for path in step.changes if path in changed_since)}
     )
     _refuse_linked_folders(touched, before, after)
+    # A link the change itself takes away is gone before anything is written there.
+    going = {*touched, *discard}.difference(after)
+    if behind := set(_links_above(repo.path, [*touched, *discard])) - going:
+        raise ConflictError(
+            f"{min(behind).as_posix()} is a link to another place, and sptmod changes nothing "
+            f"there. Put a real folder in its place and try again."
+        )
 
     unsaved = [path for path in sorted({*touched, *discard}) if path not in before or path in changed_since]
     on_disk = repo.store_files(unsaved)
@@ -225,11 +233,12 @@ def apply_change(
         repo.move_head(switch.after_commit)
     except BaseException as error:
         kept: list[Path] = []
-        restored = _try_roll_back(repo, switch, kept)
+        links: list[Path] = []
+        restored = _try_roll_back(repo, switch, kept, links)
         if isinstance(error, (OSError, _StoppedError)):
-            raise write_error(_stopped_message(subject, error, restored) + _kept_message(kept)) from error
-        if kept:
-            raise write_error(f"The change ({operation}) was interrupted.{_kept_message(kept)}") from error
+            raise write_error(_stopped_message(subject, error, restored) + _notes(kept, links)) from error
+        if kept or links:
+            raise write_error(f"The change ({operation}) was interrupted.{_notes(kept, links)}") from error
         raise
     _remove_empty(repo.path, emptied)
     _clear(repo)
@@ -279,31 +288,39 @@ def recover(repo: Repo) -> None:
     repo.clear_stale_locks()
     repo.write_attributes()
     kept: list[Path] = []
+    links: list[Path] = []
     if switch is not None:
         try:
-            _roll_back(repo, switch, kept)
+            _roll_back(repo, switch, kept, links)
         except (OSError, _StoppedError) as error:
-            raise _not_undone_yet(f"The last change ({switch.operation})", error, kept) from error
+            raise _not_undone_yet(f"The last change ({switch.operation})", error, _notes(kept, links)) from error
     _clear(repo)
     repo.drop_staged_changes()
-    if switch is not None and kept:
+    if switch is not None and (kept or links):
         raise ModFileWriteError(
             f"The last change ({switch.operation}) was interrupted and has been undone."
-            f"{_kept_message(kept)} What you wanted to do now was not started; try it again."
+            f"{_notes(kept, links)} What you wanted to do now was not started; try it again."
         )
 
 
-def _not_undone_yet(change: str, error: OSError | _StoppedError, kept: Sequence[Path] = ()) -> ModFileWriteError:
+def _not_undone_yet(change: str, error: OSError | _StoppedError, notes: str = "") -> ModFileWriteError:
     return ModFileWriteError(
         f"{change} was interrupted and could not be undone yet: {_reason(error)}. "
-        f"Close every program that uses the game folder and try again.{_kept_message(kept)}"
+        f"Close every program that uses the game folder and try again.{notes}"
     )
 
 
-def _kept_message(kept: Sequence[Path]) -> str:
-    if not kept:
-        return ""
-    return f" What was written there since is kept as: {', '.join(path.as_posix() for path in kept)}."
+def _notes(kept: Sequence[Path], links: Sequence[Path]) -> str:
+    """Say where files written since are ``kept`` and that nothing was put back behind ``links``."""
+    notes = ""
+    if kept:
+        notes += f" What was written there since is kept as: {', '.join(path.as_posix() for path in kept)}."
+    if links:
+        notes += (
+            f" Nothing was put back in these folders, because they are links to another "
+            f"place: {', '.join(path.as_posix() for path in links)}."
+        )
+    return notes
 
 
 def _differences(before: Tree, after: Tree) -> list[Path]:
@@ -320,6 +337,12 @@ def _refuse_linked_folders(touched: Sequence[Path], *trees: Tree) -> None:
                     f"recorded only a link to this folder and none of its files, "
                     f"so it could not be brought back"
                 )
+
+
+def _links_above(root: Path, paths: Sequence[Path]) -> list[Path]:
+    """Return the folders below ``root`` that ``paths`` lie in and that are links, sorted."""
+    folders = {folder for path in paths for folder in path.parents} - {Path(".")}
+    return sorted(folder for folder in folders if (root / folder).is_symlink() or (root / folder).is_junction())
 
 
 def _stage(repo: Repo, tree: str, paths: Sequence[Path]) -> Path:
@@ -431,7 +454,7 @@ def _moved_dir(repo: Repo) -> Path:
     return repo.scratch_dir() / _MOVED_DIR_NAME
 
 
-def _roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> None:
+def _roll_back(repo: Repo, switch: _Switch, kept: list[Path], links: list[Path]) -> None:
     """Undo ``switch``, or finish it when its commit is already in place.
 
     A file the switch wrote is only touched while it holds what the switch put
@@ -439,6 +462,7 @@ def _roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> None:
     in any case, except for a profile the game has written anew. What somebody
     else put in its place is renamed, and ``kept`` gets the new names, also
     when this stops halfway. Calling it again then continues where it left off.
+    Nothing is put back behind a link; ``links`` gets the ones in the way.
     """
     if repo.head() == switch.after_commit:
         return
@@ -458,6 +482,9 @@ def _roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> None:
     _delete(repo.path, [path for path in added if path in switched])
     _prune(repo.path, added)
     restored = [path for path in touched if path in switched and path in before and on_disk.get(path) != before[path]]
+    links.extend(_links_above(repo.path, [*restored, *moved]))
+    restored = [path for path in restored if not set(links).intersection(path.parents)]
+    moved = [path for path in moved if not set(links).intersection(path.parents)]
     staged = _stage(repo, switch.before_tree, restored)
     for path in sorted({*restored, *moved}):
         if path in on_disk and _content(on_disk, path) not in (_content(before, path), _content(after, path)):
@@ -468,13 +495,13 @@ def _roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> None:
     _prune(repo.path, added)
 
 
-def _try_roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> bool:
+def _try_roll_back(repo: Repo, switch: _Switch, kept: list[Path], links: list[Path]) -> bool:
     """Undo ``switch`` and report whether that worked.
 
     When it did not, the marker stays and the next operation tries again.
     """
     try:
-        _roll_back(repo, switch, kept)
+        _roll_back(repo, switch, kept, links)
         _clear(repo)
         repo.drop_staged_changes()
     except (OSError, SptmodError, _StoppedError):

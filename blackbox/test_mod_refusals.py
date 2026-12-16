@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 
 from blackbox.archives import bulk, client_mod, library, server_mod, zip_archive
+from blackbox.driver import Sptmod
 from blackbox.forge import FakeForge
 from blackbox.http_server import Fault
 from blackbox.json_values import Json
+from blackbox.layouts import PLUGINS_ROOT
 from blackbox.operations import Operations, Outcome, Refusal
 
 _ARCHIVE_ERROR = Refusal(9, "ARCHIVE_ERROR")
@@ -135,6 +137,30 @@ def test_files_copied_in_by_hand_block_until_they_are_adopted(managed: Operation
         before.without(_INSTALLED.installed(layout)),
         [("Realism", "2.1.0", "disabled"), ("Copied", "1.0.0", "installed")],
     )
+
+
+def test_a_forced_install_never_writes_through_a_linked_mod_folder(sptmod: Sptmod, tmp_path: Path) -> None:
+    """Force a mod into a folder that is a link to the player's own build of it.
+
+    The install is refused and names the link. The build behind it is in no
+    backup, so overwriting it could not be undone.
+    """
+    own_build = tmp_path / "project" / "Dev.dll"
+    own_build.parent.mkdir()
+    own_build.write_bytes(library("my own build"))
+    folder = f"{PLUGINS_ROOT}/Dev"
+    sptmod.game.path(folder).symlink_to(own_build.parent)
+    sptmod.arrange_rpc("init_game_dir")
+    before = sptmod.game.tree()
+    archive = client_mod("Dev").write_archive(tmp_path)
+
+    result = sptmod.rpc("install_from_archive", archive=str(archive), version_override="1.0.0", force=True)
+
+    assert own_build.read_bytes() == library("my own build")
+    assert result.error.code == _CONFLICT.rpc_code, result.describe()
+    assert f"{folder} is a link" in result.error.message
+    assert not before.differences(sptmod.game.tree())
+    assert not sptmod.mods()
 
 
 @dataclass(frozen=True)

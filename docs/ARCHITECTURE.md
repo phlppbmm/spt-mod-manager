@@ -492,6 +492,9 @@ before. The operation is refused with `GameRunningError` while the game runs.
   names the interrupted operation and the kept files. The requested operation is
   not run, and the next call works. Putting files back at once after a failure
   names them in its error too. An interruption that kept nothing aside is silent.
+- `apply_change` refuses with a `ConflictError`, forced or not, when a file it
+  would write or delete lies in a folder that is a link. Undoing a change leaves
+  such places out and names the links in the same message.
 - `status` leaves untracked files with such a name, or in a folder of such a
   name, out of the report (`is_kept_aside`), so they neither block an operation
   nor are recorded by a snapshot.

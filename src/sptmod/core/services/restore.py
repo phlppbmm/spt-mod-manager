@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Final
 
 from sptmod.core.change import Step, apply_change
-from sptmod.core.errors import GitError, ModFileWriteError
+from sptmod.core.errors import NOT_SET_UP, GitError, ModFileWriteError
 from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
     GameLayout,
@@ -41,7 +41,6 @@ from sptmod.core.services.profiles import back_up_profiles, drop_backups
 from sptmod.core.services.removal import mod_folders
 from sptmod.core.workspace import game_lock
 
-NOT_SET_UP: Final = "This folder is not set up with sptmod yet."
 NO_SETUP_STATE: Final = (
     "This folder was set up by an older version of sptmod, which did not record "
     "the state at setup, so there is nothing to go back to."

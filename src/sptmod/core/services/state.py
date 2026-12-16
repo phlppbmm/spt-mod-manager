@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Final
 
 from sptmod.core.errors import (
+    NOT_SET_UP,
     DirtyTreeError,
     GitError,
     OperationInProgressError,
@@ -32,14 +33,16 @@ from sptmod.core.models import (
     CommitInfo,
     ModFile,
     ModInfo,
+    RepoStatus,
 )
-from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, read_ledger
-from sptmod.core.repo import Repo
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, present_ledger
+from sptmod.core.repo import Repo, ensure_git_available
 from sptmod.core.services.common import (
     GAME_FILES_SNAPSHOT,
     PROGRAM_FILES_SNAPSHOT,
     current_mods,
     mod_entry_of,
+    mods_in,
     owning_mod_dir,
     resolve_mod,
 )
@@ -182,14 +185,32 @@ def status(path: Path) -> StatusReport:
     """
     layout = detect_layout(path)
     repo = Repo(path)
+    commits = read_history(repo)
     if repo.is_ours():
         repo.write_whitelist(layout)
-    raw = repo.status()
-    ledger = read_ledger(repo, layout) if repo.head() else Ledger("", {})
+    return _interpret(repo, layout, repo.status(), commits)
+
+
+def read_history(repo: Repo) -> list[CommitInfo]:
+    """Return the history of a folder that is set up, newest first.
+
+    Raises:
+        GitMissingError: git is not installed.
+        GitError: the folder is not set up, or git failed.
+    """
+    if not (repo.path / ".git").exists():
+        ensure_git_available()
+        raise GitError(NOT_SET_UP)
+    return repo.log()
+
+
+def _interpret(repo: Repo, layout: GameLayout, raw: RepoStatus, commits: list[CommitInfo]) -> StatusReport:
+    """Sort ``raw`` into a report as :func:`status` describes it."""
+    ledger = present_ledger(repo, layout, commits) if commits else Ledger("", {})
     # Mods write runtime data -- editor defaults, generated overrides -- into
     # their own directory while the game runs. Those files are neither a manual
     # install nor tampering.
-    active = mod_folders(ledger, layout, {mod.name for mod in current_mods(repo) if mod.state in ACTIVE_STATES})
+    active = mod_folders(ledger, layout, {mod.name for mod in mods_in(commits) if mod.state in ACTIVE_STATES})
     modified_profiles: list[Path] = []
     modified_configs: list[Path] = []
     changed_rest: list[Path] = []
@@ -347,7 +368,7 @@ def check_installable(repo: Repo) -> None:
         ensure_installable(repo)
 
 
-def ensure_installable(repo: Repo) -> None:
+def ensure_installable(repo: Repo, commits: list[CommitInfo] | None = None) -> list[CommitInfo]:
     """Ensure the game is closed and the working tree is clean.
 
     Changed profiles and BepInEx configs are the normal aftermath of playing
@@ -363,19 +384,25 @@ def ensure_installable(repo: Repo) -> None:
     since the setup) and changed mod files no active mod owns stop the
     operation, in plain language; a mod that was there at setup and was never
     adopted does not. The caller holds the lock of the game directory.
+
+    ``commits`` is the history, when the caller has read it since it took the
+    lock. Returns the history as it is afterwards, newest first.
     """
     ensure_game_not_running()
     layout = detect_layout(repo.path)
-    if repo.is_ours():
-        repo.write_whitelist(layout)
-    remove_leftovers(repo, layout)
-    if repo.is_clean():
-        return
-    report = status(repo.path)
+    commits = read_history(repo) if commits is None else commits
+    repo.write_whitelist(layout)
+    if remove_leftovers(repo, layout, commits):
+        commits = repo.log()
+    raw = repo.status()
+    if not raw.modified and not raw.untracked:
+        return commits
+    report = _interpret(repo, layout, raw, commits)
     _reject_unmanaged(repo, layout, report)
     secure_updated_files(repo, report)
     if report.modified_profiles or report.modified_configs:
         take_snapshot(repo.path, "automatic snapshot before changing mods")
+    return repo.log()
 
 
 def _store_detected_version(repo: Repo) -> None:
@@ -388,7 +415,7 @@ def _store_detected_version(repo: Repo) -> None:
 def _reject_unmanaged(repo: Repo, layout: GameLayout, report: StatusReport) -> None:
     blockers: list[str] = []
     if report.manual_mods:
-        known = {mod_entry_of(file, layout) for file in files_left_alone(repo, layout)}
+        known = {mod_entry_of(file, layout) for file in files_left_alone(repo, layout, repo.log())}
         recorded = repo.tree(repo.head())
         blockers = [
             str(mod.path)

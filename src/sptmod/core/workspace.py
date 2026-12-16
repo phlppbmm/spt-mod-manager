@@ -138,8 +138,9 @@ def game_lock(
             failed.
     """
     detect_layout(game_dir)
+    repo = Repo(game_dir)
     if not is_setup:
-        refuse_other_history(game_dir)
+        refuse_other_history(repo)
     handle = _acquire(
         game_dir / LOCK_FILE_NAME,
         operation,
@@ -149,22 +150,22 @@ def game_lock(
     )
     try:
         if (game_dir / ".git").is_dir():
-            recover(Repo(game_dir))
+            recover(repo)
         yield
     finally:
         _unlock(handle)
         os.close(handle)
 
 
-def refuse_other_history(game_dir: Path) -> None:
-    """Make sure a history kept in ``game_dir`` is the one of sptmod.
+def refuse_other_history(repo: Repo) -> None:
+    """Make sure a history kept in the folder of ``repo`` is the one of sptmod.
 
     Raises:
         GitError: it is somebody else's; nothing was touched.
     """
-    if os.path.lexists(game_dir / ".git") and not Repo(game_dir).is_ours():
+    if os.path.lexists(repo.path / ".git") and not repo.is_ours():
         raise GitError(
-            f"{game_dir} is not set up with sptmod. The folder holds a history "
+            f"{repo.path} is not set up with sptmod. The folder holds a history "
             f"somebody else keeps, so sptmod changes nothing in it."
         )
 

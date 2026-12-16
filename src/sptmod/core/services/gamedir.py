@@ -518,8 +518,9 @@ def set_spt_version(path: Path, version: str) -> str:
     cleaned = version.strip()
     if not cleaned:
         raise ValueError("the SPT version must not be empty")
-    refuse_other_history(path)
-    store_spt_version(Repo(path), cleaned)
+    repo = Repo(path)
+    refuse_other_history(repo)
+    store_spt_version(repo, cleaned)
     return cleaned
 
 

@@ -50,16 +50,16 @@ from sptmod.core.modmeta import (
     meta_from_dll,
     read_package_json,
 )
-from sptmod.core.ownership import handover_trailers, read_ledger
+from sptmod.core.ownership import Ledger, handover_trailers, present_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
     UNSET_DATE,
     InstallStep,
     blocked_message,
-    current_mods,
     for_game_layout,
     layout_sources,
+    mods_in,
     report_step,
     resolve_mod,
 )
@@ -220,14 +220,14 @@ def install_archive(
         )
 
         with game_lock(path, f"installing {meta.name}", progress):
-            ensure_installable(repo)
+            ledger = present_ledger(repo, game_layout, ensure_installable(repo))
 
             report_step(
                 progress, InstallStep.CONFLICTS, "checking conflicts and dependencies"
             )
-            removal = _plan_replacement(repo, game_layout, options.replaces)
+            removal = _plan_replacement(repo, game_layout, ledger, options.replaces)
             warnings = _check_install_conflicts(
-                repo, game_layout, layout, meta, options, removal
+                repo, ledger, layout, meta, options, removal
             )
 
             report_step(
@@ -252,7 +252,7 @@ def install_archive(
             )
             files = record_files(repo, layout_sources(layout))
             secured = secure_unmanaged(
-                repo, game_layout, meta.name, files, () if removal is None else removal.runtime_data
+                repo, game_layout, ledger, meta.name, files, () if removal is None else removal.runtime_data
             )
             before = [*([removal.step] if removal else []), *([secured] if secured else [])]
             install = Step(
@@ -260,7 +260,7 @@ def install_archive(
                 trailers={
                     **build_trailers(draft),
                     **handover_trailers(
-                        read_ledger(repo, game_layout),
+                        ledger,
                         meta.name,
                         files,
                         leaving={file: entry for step in before for file, entry in step.changes.items()},
@@ -274,6 +274,7 @@ def install_archive(
                 [*before, install],
                 discard=[] if removal is None else removal.runtime_data,
                 emptied=[] if removal is None else removal.folders,
+                present=ledger,
             )[-1]
             committed = repo.commit_info(commit_hash)
     report_step(
@@ -290,19 +291,19 @@ def install_archive(
 
 
 def _plan_replacement(
-    repo: Repo, game_layout: GameLayout, replaces: str
+    repo: Repo, game_layout: GameLayout, ledger: Ledger, replaces: str
 ) -> Removal | None:
     """Return how the mod ``replaces`` goes, or ``None`` when none is replaced."""
     if not replaces:
         return None
-    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
+    active = [mod for mod in mods_in(ledger.commits) if mod.state in ACTIVE_STATES]
     mod = resolve_mod(active, replaces)
-    return plan_removal(repo, game_layout, mod, ModState.REMOVED)
+    return plan_removal(repo, game_layout, ledger, mod, ModState.REMOVED)
 
 
 def _check_install_conflicts(
     repo: Repo,
-    game_layout: GameLayout,
+    ledger: Ledger,
     layout: ArchiveLayout,
     meta: ModMeta,
     options: InstallOptions,
@@ -320,24 +321,23 @@ def _check_install_conflicts(
     """
     active = [
         mod
-        for mod in current_mods(repo)
+        for mod in mods_in(ledger.commits)
         if mod.state in ACTIVE_STATES and mod.name != options.replaces
     ]
     leaving: set[Path] = set()
     if removal is not None:
         leaving = {*removal.step.changes, *removal.runtime_data}
-    ledger = read_ledger(repo, game_layout)
     is_back = all(mod.name != meta.name for mod in active)
     file_findings = [
         finding
-        for finding in check_file_conflicts(repo, layout.files)
+        for finding in check_file_conflicts(repo, layout.files, ledger)
         if finding.path not in leaving
         and not (is_back and finding.mod == meta.name and finding.path and ledger.is_as_delivered(finding.path))
     ]
     findings = apply_force(
         [
             *file_findings,
-            *_check_same_name(repo, game_layout, active, meta.name, file_findings),
+            *_check_same_name(ledger, active, meta.name, file_findings),
             *[
                 finding
                 for finding in check_dll_duplicates(repo.path, layout.files)
@@ -345,7 +345,7 @@ def _check_install_conflicts(
             ],
             *check_dependencies(active, meta),
             *check_spt_compat(
-                resolve_spt_version(game_layout, repo) or "", meta.spt_range
+                resolve_spt_version(detect_layout(repo.path), repo) or "", meta.spt_range
             ),
         ],
         options.force,
@@ -360,8 +360,7 @@ def _check_install_conflicts(
 
 
 def _check_same_name(
-    repo: Repo,
-    game_layout: GameLayout,
+    ledger: Ledger,
     active: Sequence[ModInfo],
     name: str,
     file_findings: Sequence[Conflict],
@@ -374,7 +373,7 @@ def _check_same_name(
     known = next((mod for mod in active if mod.name.casefold() == name.casefold()), None)
     if known is None or any(finding.mod == known.name for finding in file_findings):
         return []
-    files = read_ledger(repo, game_layout).owned(known.name)
+    files = ledger.owned(known.name)
     return [
         Conflict(
             kind="tracked-file",

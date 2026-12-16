@@ -24,12 +24,12 @@ from sptmod.core.models import (
 from sptmod.core.modmeta import (
     build_trailers,
 )
-from sptmod.core.ownership import handover_trailers, last_active_ledger, read_ledger
+from sptmod.core.ownership import Ledger, handover_trailers, last_active_ledger, present_ledger
 from sptmod.core.records import TreeEntry
 from sptmod.core.repo import Repo
 from sptmod.core.services.adoption import adoption_step, adoption_target, describe_adoption
 from sptmod.core.services.common import (
-    current_mods,
+    mods_in,
     resolve_mod,
 )
 from sptmod.core.services.profiles import (
@@ -42,6 +42,7 @@ from sptmod.core.services.profiles import (
 from sptmod.core.services.removal import plan_removal, provided_elsewhere
 from sptmod.core.services.state import (
     ensure_installable,
+    read_history,
 )
 from sptmod.core.workspace import (
     game_lock,
@@ -136,11 +137,11 @@ def remove_mod(
     """
     repo = Repo(path)
     with game_lock(path, f"removing {name}"):
-        ensure_installable(repo)
+        ledger = present_ledger(repo, detect_layout(path), ensure_installable(repo))
 
-        active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
+        active = [mod for mod in mods_in(ledger.commits) if mod.state in ACTIVE_STATES]
         mod = resolve_mod(active, name)
-        removal = plan_removal(repo, detect_layout(path), mod, ModState.REMOVED)
+        removal = plan_removal(repo, detect_layout(path), ledger, mod, ModState.REMOVED)
         prepared = prepare_cleanup(repo, mod) if clean_profiles else None
         warnings = (
             list(prepared.result.warnings)
@@ -154,6 +155,7 @@ def remove_mod(
             [removal.step],
             discard=removal.runtime_data,
             emptied=removal.folders,
+            present=ledger,
         )
 
     return RemoveResult(
@@ -189,22 +191,24 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
     """
     repo = Repo(path)
     with game_lock(path, f"disabling {name}"):
-        mod = resolve_mod(current_mods(repo), name)
+        commits = read_history(repo)
+        mod = resolve_mod(mods_in(commits), name)
         if mod.state not in ACTIVE_STATES:
             return ToggleResult(
                 name=mod.name,
                 state=mod.state,
                 notice=f"{mod.name} is already {mod.state}, nothing to disable",
             )
-        ensure_installable(repo)
+        ledger = present_ledger(repo, detect_layout(path), ensure_installable(repo, commits))
 
-        removal = plan_removal(repo, detect_layout(path), mod, ModState.DISABLED)
+        removal = plan_removal(repo, detect_layout(path), ledger, mod, ModState.DISABLED)
         commit_hash = apply_change(
             repo,
             f"disabling {mod.name}",
             [removal.step],
             discard=removal.runtime_data,
             emptied=removal.folders,
+            present=ledger,
         )[-1]
 
     return ToggleResult(
@@ -239,17 +243,17 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
     """
     repo = Repo(path)
     with game_lock(path, f"enabling {name}"):
-        mod = resolve_mod(current_mods(repo), name)
+        commits = read_history(repo)
+        mod = resolve_mod(mods_in(commits), name)
         if mod.state != ModState.DISABLED:
             return ToggleResult(
                 name=mod.name,
                 state=mod.state,
                 notice=f"{mod.name} is {mod.state}, not disabled, nothing to enable",
             )
-        ensure_installable(repo)
+        now = present_ledger(repo, detect_layout(path), ensure_installable(repo, commits))
 
-        files = _files_to_restore(repo, mod)
-        now = read_ledger(repo, detect_layout(path))
+        files = _files_to_restore(repo, now, mod)
         commit_hash = apply_change(
             repo,
             f"enabling {mod.name}",
@@ -264,6 +268,7 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
                     changes={**dict.fromkeys(now.owned(mod.name)), **files},
                 )
             ],
+            present=now,
         )[-1]
 
     return ToggleResult(
@@ -315,9 +320,9 @@ def adopt_mod(
         layout = detect_layout(path)
         repo = Repo(path)
         relative = adoption_target(path, layout, target)
-        known = current_mods(repo)
+        ledger = present_ledger(repo, layout, read_history(repo))
+        known = mods_in(ledger.commits)
         active = {mod.name for mod in known if mod.state in ACTIVE_STATES}
-        ledger = read_ledger(repo, layout)
         owner = next(
             (
                 ledger.owner(file)
@@ -335,7 +340,7 @@ def adopt_mod(
             raise ConflictError(f"cannot adopt {relative.as_posix()}: it holds no files sptmod does not know already")
         step = adoption_step(draft, files)
         step = replace(step, trailers={**step.trailers, **handover_trailers(ledger, draft.name, files)})
-        commit_hash = store_steps(repo, repo.head(), [step])[0]
+        commit_hash = store_steps(repo, ledger.commit, [step])[0]
         repo.move_head(commit_hash)
         repo.tidy()
     return AdoptResult(
@@ -343,17 +348,15 @@ def adopt_mod(
     )
 
 
-def _files_to_restore(repo: Repo, mod: ModInfo) -> dict[Path, TreeEntry]:
-    """Return the files ``mod`` had when it was disabled.
+def _files_to_restore(repo: Repo, now: Ledger, mod: ModInfo) -> dict[Path, TreeEntry]:
+    """Return the files ``mod`` had when it was disabled; ``now`` is the present ledger.
 
     Raises:
         ConflictError: some of them are provided by somebody else by now, or
             were put there by hand.
         GitError: git failed.
     """
-    layout = detect_layout(repo.path)
-    before = last_active_ledger(repo, layout, mod.name)
-    now = read_ledger(repo, layout)
+    before = last_active_ledger(repo, detect_layout(repo.path), mod.name, now.commits)
     taken: dict[Path, str] = {}
     by_hand: list[str] = []
     files = {path: before.tree[path] for path in (*before.owned(mod.name), *before.shared(mod.name))}

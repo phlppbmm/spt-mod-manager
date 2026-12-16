@@ -31,6 +31,7 @@ from sptmod.core.game_dir import (
     detect_layout,
     ensure_game_not_running,
 )
+from sptmod.core.ownership import Ledger
 from sptmod.core.records import (
     MODE_FILE,
     MODE_LINKED_FOLDER,
@@ -154,6 +155,7 @@ def apply_change(
     discard: Sequence[Path] = (),
     unrecorded: Tree | None = None,
     emptied: Sequence[Path] = (),
+    present: Ledger | None = None,
     write_error: type[ModFileWriteError | SptReleaseWriteError] = ModFileWriteError,
     subject: str = "mod files",
 ) -> list[str]:
@@ -170,6 +172,8 @@ def apply_change(
         discard: Files that were never recorded and go with this change.
         unrecorded: Files to put in place without recording them.
         emptied: Folders that go with this change, as far as they are empty.
+        present: The newest recorded state, when the caller has read it since
+            it took the lock and nothing was recorded after that.
         write_error: The error a file that cannot be written is reported as.
         subject: What the files are called in that error.
 
@@ -181,17 +185,18 @@ def apply_change(
             ``write_error`` says so.
         GitError: git failed; the previous files are in place.
     """
-    head = repo.head()
-    before = repo.tree(head)
+    head = present.commit if present else repo.head()
+    before = present.tree if present else repo.tree(head)
     after = _state_after(before, steps)
     commits = store_steps(repo, head, steps)
     tree = commits[-1]
     if unrecorded:
         after.update(unrecorded)
         tree = repo.write_tree(tree, unrecorded)
-    changed_since = set(repo.status().modified)
-    edited = {path for step in steps for path in step.changes if path in changed_since}
-    touched = sorted({*_differences(before, after), *edited})
+    changed_since = set(repo.modified())
+    touched = sorted(
+        {*_differences(before, after), *(path for step in steps for path in step.changes if path in changed_since)}
+    )
     _refuse_linked_folders(touched, before, after)
 
     unreadable = [path for path in sorted({*discard}.difference(touched)) if not is_readable(repo.path / path)]
@@ -202,7 +207,9 @@ def apply_change(
         operation=operation,
         before_commit=head,
         after_commit=commits[-1],
-        before_tree=repo.write_tree(head, {path: on_disk.get(path) for path in unsaved}),
+        before_tree=_secured(
+            repo, head, {path: on_disk.get(path) for path in unsaved if path in before or path in on_disk}
+        ),
         after_tree=tree,
         moved=[path.as_posix() for path in unreadable],
     )
@@ -229,6 +236,11 @@ def apply_change(
     _clear(repo)
     repo.tidy()
     return commits
+
+
+def _secured(repo: Repo, head: str, unsaved: TreeChanges) -> str:
+    """Return the state ``head`` with ``unsaved``, which is ``head`` itself without any."""
+    return repo.write_tree(head, unsaved) if unsaved else head
 
 
 def _state_after(before: Tree, steps: Sequence[Step]) -> Tree:

@@ -143,6 +143,9 @@ class ObjectStore:
             path: The root directory of the repository.
         """
         self.path = path
+        # Answers that stay true for as long as the repository exists.
+        self._is_ours = False
+        self._keeps_modes: bool | None = None
 
     def head(self) -> str:
         """Return the hash of the newest commit, empty when there is none.
@@ -200,9 +203,7 @@ class ObjectStore:
         Raises:
             GitError: git failed.
         """
-        return self._git(
-            "hash-object", "-w", "--no-filters", "--stdin", stdin=content
-        ).strip()
+        return self._git("hash-object", "-w", "--no-filters", "--stdin", stdin=content).strip()
 
     def store_files(self, paths: Sequence[Path], *, store: bool = True) -> Tree:
         """Return the entries the files at ``paths`` would be recorded as.
@@ -219,8 +220,7 @@ class ObjectStore:
         modes: dict[Path, str] = {}
         links: Tree = {}
         behind: dict[Path, bool] = {}
-        keeps_modes = self.config_get("core.filemode") != "false"
-        recorded = {} if keeps_modes or not self.head() else self.tree("HEAD")
+        present: dict[Path, int] = {}
         for path in paths:
             try:
                 found = (self.path / path).lstat().st_mode
@@ -228,8 +228,14 @@ class ObjectStore:
                 continue
             except PermissionError as error:
                 raise _unreadable(path) from error
-            if stat.S_ISDIR(found) or self._behind_link(path, behind):
-                continue
+            if not stat.S_ISDIR(found) and not self._behind_link(path, behind):
+                present[path] = found
+        if not present:
+            return {}
+        if self._keeps_modes is None:
+            self._keeps_modes = self.config_get("core.filemode") != "false"
+        recorded = {} if self._keeps_modes or not self.head() else self.tree("HEAD")
+        for path, found in present.items():
             ensure_recordable(path)
             if not is_readable(self.path / path):
                 raise _unreadable(path)
@@ -239,14 +245,11 @@ class ObjectStore:
             elif path in recorded:
                 modes[path] = recorded[path].mode
             else:
-                program = keeps_modes and found & stat.S_IXUSR
+                program = self._keeps_modes and found & stat.S_IXUSR
                 modes[path] = MODE_PROGRAM if program else MODE_FILE
         root = self.path.absolute()
         blobs = self.hash_files([root / path for path in modes], store=store)
-        return links | {
-            path: TreeEntry(mode, blob)
-            for (path, mode), blob in zip(modes.items(), blobs, strict=True)
-        }
+        return links | {path: TreeEntry(mode, blob) for (path, mode), blob in zip(modes.items(), blobs, strict=True)}
 
     def _behind_link(self, path: Path, known: dict[Path, bool]) -> bool:
         """Return whether a folder ``path`` lies in is a link to somewhere else.
@@ -339,6 +342,22 @@ class ObjectStore:
         scratch.mkdir(exist_ok=True)
         return scratch
 
+    def modified(self) -> list[Path]:
+        """Return the recorded files that changed, as :meth:`status` reports them.
+
+        Raises:
+            GitError: git failed.
+        """
+        output = self._git(
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+            "--no-renames",
+            "-z",
+        )
+        return [Path(entry[3:]) for entry in output.split("\0") if entry]
+
     def config_get(self, key: str) -> str | None:
         """Return the local git config value of ``key``, or ``None`` if unset.
 
@@ -371,9 +390,12 @@ class ObjectStore:
         """Return whether sptmod created this repository."""
         if not (self.path / ".git" / "HEAD").is_file():
             return False
-        if self._run("config", "--local", "--get", "user.email").stdout.strip() == COMMITTER_EMAIL:
-            return True
-        return bool(self._run("log", f"--format=%(trailers:key={TRAILER_SPT_VERSION})").stdout.strip())
+        self._is_ours = (
+            self._is_ours
+            or self._run("config", "--local", "--get", "user.email").stdout.strip() == COMMITTER_EMAIL
+            or bool(self._run("log", f"--format=%(trailers:key={TRAILER_SPT_VERSION})").stdout.strip())
+        )
+        return self._is_ours
 
     def is_unused(self) -> bool:
         """Return whether the repository was created and nothing else happened to it.
@@ -388,13 +410,22 @@ class ObjectStore:
             return not any(file.is_file() for file in (git_dir / "objects").rglob("*"))
         return not any(self._git(*question) for question in (("for-each-ref",), ("ls-files", "--stage"), ("remote",)))
 
-    def introduction(self) -> str:
-        """Return the commit of the state at setup, empty when there is none.
+    def introduction(self) -> CommitInfo | None:
+        """Return the commit of the state at setup, or ``None`` when there is none.
 
         Raises:
             GitError: the repository cannot be read.
         """
-        return self._commit_at(_INTRODUCTION_REF)
+        return next(iter(self._history("-1", _INTRODUCTION_REF, at=_INTRODUCTION_REF)), None)
+
+    def _history(self, *args: str, at: str = "HEAD") -> list[CommitInfo]:
+        """Return the commits ``git log`` lists, none when there is no commit ``at``."""
+        if not (self.path / ".git").exists():
+            return []
+        result = self._run("log", f"--format={LOG_FORMAT}", *args)
+        if result.returncode != 0 and self._commit_at(at):
+            raise GitError(f"git log failed: {_failure_detail(result)}")
+        return parse_log(result.stdout)
 
     def keep_introduction(self, commit: str) -> None:
         """Remember ``commit`` as the state the game directory had at setup.
@@ -412,9 +443,7 @@ class ObjectStore:
         self._git("read-tree", base or "--empty", index=index)
         return index
 
-    def _git(
-        self, *args: str, stdin: str | bytes = b"", index: Path | None = None
-    ) -> str:
+    def _git(self, *args: str, stdin: str | bytes = b"", index: Path | None = None) -> str:
         """Run a git command and return stdout, or raise GitError on failure.
 
         Args:
@@ -599,9 +628,7 @@ class Repo(ObjectStore):
         self.tidy()
         return commit_hash
 
-    def changes_in(
-        self, commit: str, prefixes: Sequence[Path]
-    ) -> list[RecordedChange]:
+    def changes_in(self, commit: str, prefixes: Sequence[Path]) -> list[RecordedChange]:
         """Return every commit up to ``commit`` with its changes below ``prefixes``.
 
         Oldest first, also the ones that changed nothing there.
@@ -629,13 +656,8 @@ class Repo(ObjectStore):
             files: dict[Path, TreeEntry | None] = {}
             for described, name in zip(fields[::2], fields[1::2], strict=False):
                 _, mode, _, blob, status = described.split(" ")
-                files[Path(name)] = (
-                    None if status == "D" else TreeEntry(mode=mode, blob=blob)
-                )
-            changes.extend(
-                RecordedChange(commit=info, files=files)
-                for info in parse_log(header)
-            )
+                files[Path(name)] = None if status == "D" else TreeEntry(mode=mode, blob=blob)
+            changes.extend(RecordedChange(commit=info, files=files) for info in parse_log(header))
         return changes
 
     def move_head(self, commit: str) -> None:
@@ -668,11 +690,13 @@ class Repo(ObjectStore):
         Raises:
             GitError: git failed.
         """
+        if self._run("diff-index", "--cached", "--quiet", "HEAD").returncode == 0:
+            return
         head = self.head()
-        if not head:
-            self._git("read-tree", "--empty")
-        elif self._run("diff-index", "--cached", "--quiet", head).returncode != 0:
+        if head:
             self._align_index(head)
+        else:
+            self._git("read-tree", "--empty")
 
     def tidy(self) -> None:
         """Let git pack its storage when it thinks it is time, in the background."""
@@ -695,17 +719,10 @@ class Repo(ObjectStore):
         Raises:
             GitError: git failed.
         """
-        if not self.head():
-            return []
-
-        commits = parse_log(self._git("log", f"--format={LOG_FORMAT}"))
+        commits = self._history()
         if not trailer_filter:
             return commits
-        return [
-            commit
-            for commit in commits
-            if matches_filter(commit.trailers, trailer_filter)
-        ]
+        return [commit for commit in commits if matches_filter(commit.trailers, trailer_filter)]
 
     def commit_info(self, commit: str) -> CommitInfo:
         """Return the commit ``commit`` with its trailers parsed.
@@ -713,9 +730,7 @@ class Repo(ObjectStore):
         Raises:
             GitError: the commit does not exist or git failed.
         """
-        return parse_log(
-            self._git("log", "-1", f"--format={LOG_FORMAT}", commit)
-        )[0]
+        return parse_log(self._git("log", "-1", f"--format={LOG_FORMAT}", commit))[0]
 
     def show_files(self, commit_hash: str) -> list[ModFile]:
         """Return the files touched by ``commit_hash``.
@@ -723,9 +738,7 @@ class Repo(ObjectStore):
         Raises:
             GitError: the commit does not exist or git failed.
         """
-        output = self._git(
-            "show", "--name-status", "--no-renames", "--format=", "-z", commit_hash
-        )
+        output = self._git("show", "--name-status", "--no-renames", "--format=", "-z", commit_hash)
         fields = [field for field in output.split("\0") if field]
         return [
             ModFile(
@@ -761,9 +774,7 @@ class Repo(ObjectStore):
         try:
             content.encode("utf-8")
         except UnicodeEncodeError as error:
-            raise GitError(
-                f"{path.as_posix()} at {commit_hash} is not UTF-8 text"
-            ) from error
+            raise GitError(f"{path.as_posix()} at {commit_hash} is not UTF-8 text") from error
         return content
 
     def status(self) -> RepoStatus:
@@ -780,17 +791,9 @@ class Repo(ObjectStore):
         Raises:
             GitError: git failed.
         """
-        output = self._git(
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules=all",
-            "--no-renames",
-            "-z",
-        )
         others = self.everything_untracked_under(Path("."))
         return RepoStatus(
-            modified=[Path(entry[3:]) for entry in output.split("\0") if entry],
+            modified=self.modified(),
             untracked=[path for path in others if is_recordable(path)],
             unrecordable=[path for path in others if not is_recordable(path)],
         )
@@ -810,8 +813,8 @@ class Repo(ObjectStore):
         status = self.status()
         return not status.modified and not status.untracked
 
-    def untracked_under(self, prefix: Path) -> list[Path]:
-        """Return the untracked files below ``prefix`` the whitelist allows.
+    def untracked_under(self, *prefixes: Path) -> list[Path]:
+        """Return the untracked files below ``prefixes`` the whitelist allows.
 
         Only the whitelist decides: an ignore file of the player or of a mod
         neither hides nor shows anything.
@@ -821,9 +824,9 @@ class Repo(ObjectStore):
         Raises:
             GitError: git failed.
         """
-        return [path for path in self.everything_untracked_under(prefix) if is_recordable(path)]
+        return [path for path in self.everything_untracked_under(*prefixes) if is_recordable(path)]
 
-    def everything_untracked_under(self, prefix: Path) -> list[Path]:
+    def everything_untracked_under(self, *prefixes: Path) -> list[Path]:
         """Return what :meth:`untracked_under` does, with what cannot be recorded.
 
         Raises:
@@ -840,7 +843,7 @@ class Repo(ObjectStore):
             "-z",
             *rules,
             "--",
-            prefix.as_posix(),
+            *(prefix.as_posix() for prefix in prefixes),
         )
         found: list[Path] = []
         for entry in output.split("\0"):

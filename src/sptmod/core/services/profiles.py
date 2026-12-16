@@ -22,7 +22,7 @@ from sptmod.core.errors import (
 )
 from sptmod.core.game_dir import GameLayout, detect_layout
 from sptmod.core.models import ModInfo, ProfileResidue, ProfileSummary
-from sptmod.core.ownership import SNAPSHOT_PREFIX
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger
 from sptmod.core.profile import (
     CheckResult,
     ModIds,
@@ -299,6 +299,7 @@ def apply_with_cleanup(
     *,
     discard: Sequence[Path] = (),
     emptied: Sequence[Path] = (),
+    present: Ledger | None = None,
     subject: str = "mod files",
 ) -> tuple[CleanupResult, list[str]]:
     """Clean the profiles and make the changes of ``steps`` as one change.
@@ -330,7 +331,7 @@ def apply_with_cleanup(
     backups = back_up_profiles(repo.path, list(prepared.documents))
     try:
         commits = apply_change(
-            repo, operation, chain, discard=discard, emptied=emptied, subject=subject
+            repo, operation, chain, discard=discard, emptied=emptied, present=present, subject=subject
         )
     except BaseException:
         drop_backups(repo.path, backups)

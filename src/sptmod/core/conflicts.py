@@ -12,12 +12,14 @@ from sptmod.core.modmeta import (
     UnsupportedRangeError,
     version_matches,
 )
-from sptmod.core.ownership import read_ledger
+from sptmod.core.ownership import Ledger, read_ledger
 from sptmod.core.records import ensure_reachable
 from sptmod.core.repo import Repo
 
 
-def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Conflict]:
+def check_file_conflicts(
+    repo: Repo, target_files: Sequence[Path], ledger: Ledger | None = None
+) -> list[Conflict]:
     """Report the files of ``target_files`` that already exist in the game dir.
 
     ``target_files`` are game-directory-relative paths the archive wants to
@@ -31,7 +33,8 @@ def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Confl
     ``untracked-file``
         The file was put there by hand; the message hints at ``adopt``.
 
-    Both are errors. Findings keep the order of ``target_files``.
+    Both are errors. Findings keep the order of ``target_files``. ``ledger`` is
+    the present one, when the caller has read it already.
 
     Raises:
         GitError: git failed.
@@ -40,7 +43,7 @@ def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Confl
     present = [target for target in target_files if (repo.path / target).exists()]
     if not present:
         return []
-    ledger = read_ledger(repo, detect_layout(repo.path))
+    ledger = ledger or read_ledger(repo, detect_layout(repo.path))
     findings: list[Conflict] = []
     for target in present:
         if target not in ledger.tree:

@@ -15,7 +15,7 @@ import pytest
 
 from fixture_types import MakeArchive
 from game_sequences import MODS, PLUGINS, git, mod_archive, write_files
-from introduction import RefusedError, active_mods, is_plain, plan_return, return_to_setup, set_up
+from introduction import RefusedError, active_mods, call, is_plain, plan_return, return_to_setup, set_up
 from modded_installations import CONFIGS, changed_by_setup, changes_between, everything, reopen_folders
 from spt_database import write_vanilla_database
 from spt_installation import SERIES_4_0, build_installation
@@ -143,6 +143,41 @@ def test_a_folder_that_was_never_set_up_has_nothing_to_go_back_to(game: Path) ->
     assert not plan.available
     assert is_plain(plan.reason)
     assert str(refusal.value) == plan.reason
+
+
+@pytest.mark.parametrize(
+    ("name", "fields"),
+    [
+        ("install_from_archive", {"archive": "{archive}"}),
+        ("remove_mod", {"name": "Good"}),
+        ("disable_mod", {"name": "Good"}),
+        ("enable_mod", {"name": "Good"}),
+        ("adopt_mod", {"target": GOOD}),
+        ("update_mod", {"name": "Good"}),
+        ("snapshot", {}),
+        ("clean_profile", {"mod_name": "Good"}),
+        ("status", {}),
+    ],
+    ids=["install", "remove", "disable", "enable", "adopt", "update", "snapshot", "clean-profile", "status"],
+)
+def test_every_operation_says_that_the_folder_is_not_set_up(
+    game: Path, tmp_path: Path, name: str, fields: dict[str, str]
+) -> None:
+    """The one thing the player has to do first is named, in the same words everywhere.
+
+    Nothing is written into a folder nobody asked sptmod to look after.
+    """
+    archive = mod_archive(tmp_path / "more", "Newcomer", "1.0.0", {f"{PLUGINS}/Newcomer/new.dll": "MZ"})
+    request = {field: value.format(archive=archive) for field, value in fields.items()}
+    before = everything(game)
+
+    with pytest.raises(RefusedError) as refusal:
+        call(name, {"path": str(game), **request})
+
+    assert str(refusal.value) == "This folder is not set up with sptmod yet."
+    assert refusal.value.code == "GIT_ERROR"
+    assert not changes_between(before, everything(game))
+    assert not (game / ".git").exists()
 
 
 def test_damaged_records_are_reported_and_change_nothing(game: Path) -> None:

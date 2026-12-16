@@ -73,6 +73,8 @@ class Ledger:
             without being in ``tree``: its file was deleted by hand.
         delivered: Every content a mod itself brought to a path.
         missing: The paths whose file was deleted the last time it changed.
+        commits: The history up to ``commit``, newest first, where
+            :func:`present_ledger` read the ledger.
     """
 
     commit: str
@@ -80,6 +82,7 @@ class Ledger:
     layers: dict[Path, list[Layer]] = field(default_factory=dict[Path, list[Layer]])
     delivered: set[tuple[str, Path, str]] = field(default_factory=set[tuple[str, Path, str]])
     missing: set[Path] = field(default_factory=set[Path])
+    commits: Sequence[CommitInfo] = ()
 
     def owner(self, path: Path) -> str:
         """Return the mod owning ``path``, or ``""`` when none does."""
@@ -178,16 +181,24 @@ def read_ledger(repo: Repo, layout: GameLayout, commit: str = "HEAD") -> Ledger:
     return ledger
 
 
-def last_active_ledger(repo: Repo, layout: GameLayout, mod: str) -> Ledger:
+def present_ledger(repo: Repo, layout: GameLayout, commits: Sequence[CommitInfo]) -> Ledger:
+    """Return the ledger of the newest state, ``commits`` being the history as it is now.
+
+    Raises:
+        GitError: there is no commit yet, or git failed.
+    """
+    return replace(read_ledger(repo, layout, commits[0].hash if commits else "HEAD"), commits=commits)
+
+
+def last_active_ledger(repo: Repo, layout: GameLayout, mod: str, commits: Sequence[CommitInfo]) -> Ledger:
     """Return the ledger of the last state ``mod`` was active in.
 
     For an active mod that is the newest state, for a disabled or removed one
-    the state right before it was taken out.
+    the state right before it was taken out. ``commits`` is the history.
 
     Raises:
         GitError: git failed.
     """
-    commits = repo.log()
     position = taken_out_at(commits, mod)
     return read_ledger(repo, layout, "HEAD" if position is None else f"{commits[position].hash}^")
 

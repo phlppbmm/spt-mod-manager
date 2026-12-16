@@ -32,13 +32,13 @@ from sptmod.core.errors import (
 from sptmod.core.forge.catalog import Catalog
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
 from sptmod.core.game_dir import (
-    GameLayout,
     detect_layout,
     resolve_spt_version,
 )
 from sptmod.core.models import (
     ACTIVE_STATES,
     TRAILER_MOD_PREVIOUS_VERSION,
+    CommitInfo,
     Conflict,
     ModFile,
     ModInfo,
@@ -49,15 +49,15 @@ from sptmod.core.modmeta import (
     ModMeta,
     build_trailers,
 )
-from sptmod.core.ownership import SNAPSHOT_PREFIX, handover_trailers, read_ledger
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, handover_trailers, present_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
     InstallStep,
     blocked_message,
-    current_mods,
     for_game_layout,
     layout_sources,
+    mods_in,
     prefixed_progress,
     report_step,
     required_spt_version,
@@ -74,6 +74,7 @@ from sptmod.core.services.state import (
     check_installable,
     ensure_installable,
     list_mods,
+    read_history,
 )
 from sptmod.core.services.update_files import agreed_files, plan_file_update
 from sptmod.core.workspace import (
@@ -381,7 +382,7 @@ def _apply_update(
 ) -> UpdateResult:
     game_layout = detect_layout(path)
     repo = Repo(path)
-    mod = _active_mod(repo, name)
+    mod = _active_mod(read_history(repo), name)
     check_installable(repo)
 
     report = _query_updates(path, [mod.name], db_path, client)
@@ -422,16 +423,15 @@ def _apply_update(
         )
 
         with game_lock(path, f"updating {mod.name}", reporter):
-            ensure_installable(repo)
-            mod = _active_mod(repo, mod.name)
+            ledger = present_ledger(repo, game_layout, ensure_installable(repo))
+            mod = _active_mod(ledger.commits, mod.name)
 
             report_step(
                 reporter, InstallStep.CONFLICTS, "checking conflicts and dependencies"
             )
-            ledger = read_ledger(repo, game_layout)
             shipped = record_files(repo, layout_sources(layout))
             warnings = _check_update_conflicts(
-                repo, game_layout, layout, meta, mod, force, agreed_files(ledger, mod.name, shipped)
+                repo, ledger, layout, meta, mod, force, agreed_files(ledger, mod.name, shipped)
             )
 
             files = plan_file_update(
@@ -439,7 +439,7 @@ def _apply_update(
                 game_layout,
                 mod.name,
                 shipped,
-                {other.name for other in list_mods(path)} - {mod.name},
+                {other.name for other in mods_in(ledger.commits) if other.state in ACTIVE_STATES} - {mod.name},
             )
             warnings.extend([*files.warnings, *report_settings_left_out(layout.settings)])
             report_step(
@@ -461,7 +461,7 @@ def _apply_update(
                 guid=meta.guid,
                 source=candidate.link,
             )
-            secured = secure_unmanaged(repo, game_layout, mod.name, shipped)
+            secured = secure_unmanaged(repo, game_layout, ledger, mod.name, shipped)
             steps = [
                 Step(
                     message=f"mod: {mod.name} {mod.version} → {candidate.new_version}",
@@ -488,7 +488,7 @@ def _apply_update(
                     )
                 )
             before = [secured] if secured else []
-            commit_hash = apply_change(repo, f"updating {mod.name}", [*before, *steps])[len(before)]
+            commit_hash = apply_change(repo, f"updating {mod.name}", [*before, *steps], present=ledger)[len(before)]
 
     report_step(
         reporter,
@@ -506,20 +506,20 @@ def _apply_update(
     )
 
 
-def _active_mod(repo: Repo, name: str) -> ModInfo:
-    """Return the active mod ``name``.
+def _active_mod(commits: Sequence[CommitInfo], name: str) -> ModInfo:
+    """Return the active mod ``name`` of the history ``commits``.
 
     Raises:
         ModNotFoundError: no active mod carries that name.
         AmbiguousModError: several mods differ only in casing.
     """
-    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
+    active = [mod for mod in mods_in(commits) if mod.state in ACTIVE_STATES]
     return resolve_mod(active, name)
 
 
 def _check_update_conflicts(
     repo: Repo,
-    game_layout: GameLayout,
+    ledger: Ledger,
     layout: ArchiveLayout,
     meta: ModMeta,
     mod: ModInfo,
@@ -534,20 +534,20 @@ def _check_update_conflicts(
     """
     active = [
         other
-        for other in current_mods(repo)
+        for other in mods_in(ledger.commits)
         if other.state in ACTIVE_STATES and other.name != mod.name
     ]
     findings = apply_force(
         [
             *[
                 finding
-                for finding in check_file_conflicts(repo, layout.files)
+                for finding in check_file_conflicts(repo, layout.files, ledger)
                 if finding.mod != mod.name and finding.path not in agreed
             ],
             *check_dll_duplicates(repo.path, layout.files),
             *check_dependencies(active, meta),
             *check_spt_compat(
-                resolve_spt_version(game_layout, repo) or "", meta.spt_range
+                resolve_spt_version(detect_layout(repo.path), repo) or "", meta.spt_range
             ),
         ],
         force,

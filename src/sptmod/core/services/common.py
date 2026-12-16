@@ -104,9 +104,14 @@ def current_mods(repo: Repo) -> list[ModInfo]:
     described by its youngest full mod commit while state, commit
     hash and date come from its youngest commit of any kind.
     """
+    return mods_in(repo.log())
+
+
+def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
+    """Return what :func:`current_mods` does for the history ``commits``, newest first."""
     heads: dict[str, CommitInfo] = {}
     described: dict[str, ModInfo] = {}
-    for commit in repo.log():
+    for commit in commits:
         name = commit.trailers.get(TRAILER_MOD, "")
         if not name:
             continue

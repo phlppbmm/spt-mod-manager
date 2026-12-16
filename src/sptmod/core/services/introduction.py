@@ -19,7 +19,7 @@ from sptmod.core.game_dir import (
     BEPINEX_DIR,
     GameLayout,
 )
-from sptmod.core.models import TRAILER_MOD_SOURCE, TRAILER_SPT_VERSION
+from sptmod.core.models import TRAILER_MOD_SOURCE, TRAILER_SPT_VERSION, CommitInfo
 from sptmod.core.records import Tree, is_readable, is_recordable
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import mod_entry_of, mod_prefixes
@@ -81,15 +81,16 @@ def read_introduction(repo: Repo) -> Introduction | None:
     Raises:
         GitError: git failed.
     """
-    commit = repo.introduction()
-    if not commit or not repo.head():
-        return None
-    info = repo.commit_info(commit)
+    info = repo.introduction() if repo.head() else None
+    return None if info is None else _introduction_in(repo, info)
+
+
+def _introduction_in(repo: Repo, info: CommitInfo) -> Introduction:
     unreadable: list[str] = json.loads(info.trailers.get(_UNREADABLE_TRAILER, "[]"))
     return Introduction(
         date=info.date,
         spt_version=info.trailers.get(SPT_VERSION_TRAILER, ""),
-        files=repo.tree(commit),
+        files=repo.tree(info.hash),
         unreadable=[Path(name) for name in unreadable],
     )
 
@@ -99,18 +100,20 @@ def is_within(file: Path, places: Collection[Path]) -> bool:
     return bool(places) and (file in places or any(folder in places for folder in file.parents))
 
 
-def files_left_alone(repo: Repo, layout: GameLayout) -> set[Path]:
+def files_left_alone(repo: Repo, layout: GameLayout, commits: Sequence[CommitInfo]) -> set[Path]:
     """Return the mod files that were there at setup and were never adopted.
 
-    A folder that could not be opened stands for everything in it.
+    A folder that could not be opened stands for everything in it. ``commits``
+    is the history as it is now.
 
     Raises:
         GitError: git failed.
     """
-    introduction = read_introduction(repo)
-    if introduction is None:
+    info = repo.introduction() if commits else None
+    if info is None:
         return set()
-    adopted = {Path(source) for commit in repo.log() if (source := commit.trailers.get(TRAILER_MOD_SOURCE))}
+    introduction = _introduction_in(repo, info)
+    adopted = {Path(source) for commit in commits if (source := commit.trailers.get(TRAILER_MOD_SOURCE))}
     return {
         file
         for file in (*introduction.files, *introduction.unreadable)

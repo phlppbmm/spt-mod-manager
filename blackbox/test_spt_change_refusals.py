@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from blackbox.archives import server_mod, zip_archive
+from blackbox.archives import bulk, server_mod, zip_archive
 from blackbox.forge import FakeForge
 from blackbox.http_server import Fault
 from blackbox.json_values import as_object
@@ -121,6 +121,34 @@ def test_a_truncated_download_is_refused_and_can_be_repeated(managed: Operations
     forge.heal(release.file_path)
     update(managed, newer).expect_success()
     managed.sptmod.check(with_version(before, layout, layout.spt_version, newer), [])
+
+
+def test_a_wrong_file_is_cut_off_and_continued_with_the_release(managed: Operations, forge: FakeForge) -> None:
+    """Let the server start on a wrong file, drop the connection and then work again.
+
+    Nothing tells the next attempt that the part it continues belongs to
+    another file, so it may fail on a mixture of both. The one after it has to
+    succeed without the player clearing anything. The release is large,
+    because sptmod keeps no part smaller than 64 KiB.
+    """
+    sptmod = managed.sptmod
+    layout = sptmod.game.layout
+    newer = other_version(layout, 1)
+    large = {f"{layout.runtime}/SPT_Data/database/large.json": bulk(200_000)}
+    archive = zip_archive({**programs(layout, newer), **large})
+    release = forge.publish_release(newer, layout.client_build, archive)
+    before = sptmod.game.tree()
+    forge.inject(release.file_path, Fault(other_body=bulk(len(archive), seed=2), cut_after=100_000))
+
+    _check_unchanged(managed, lambda: update(managed, newer).expect_refusal(_DOWNLOAD_FAILED))
+    forge.heal(release.file_path)
+    if update(managed, newer).refusal:
+        sptmod.check(before, [], exact_modes=True)
+        update(managed, newer).expect_success()
+
+    sptmod.check(with_version(before, layout, layout.spt_version, newer).with_files(large), [])
+    ranges = [request.headers.get("range") for request in forge.requests if request.path == release.file_path]
+    assert ranges[1] is not None, "the part was not continued, so the scenario tested nothing"
 
 
 def test_incompatible_mods_stop_the_change_unless_allowed(

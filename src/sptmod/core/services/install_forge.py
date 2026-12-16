@@ -5,25 +5,17 @@ execution downloads each entry and hands it to the archive installer. Both
 report progress step by step so the caller can show what is happening.
 """
 
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.archive import (
-    LIBARCHIVE_BINDING_HINT,
-    LIBARCHIVE_INSTALL_HINT,
-    RAR_INSTALL_HINT,
-)
 from sptmod.core.errors import (
     ArchiveError,
     PartialInstallError,
 )
-from sptmod.core.forge import cache
 from sptmod.core.forge.catalog import Catalog, NoCompatibleVersionError
 from sptmod.core.forge.client import ForgeClient
-from sptmod.core.forge.download import download_cached
+from sptmod.core.forge.download import download_cached, dropping_unusable_download
 from sptmod.core.forge.resolve import plan_install
 from sptmod.core.models import (
     InstallPlan,
@@ -57,13 +49,6 @@ _FIKA_SERVER_TITLE: Final = "Project Fika - Server"
 
 
 _FIKA_CLIENT_TITLE: Final = "Project Fika"
-
-
-_MISSING_TOOL_HINTS: Final = (
-    RAR_INSTALL_HINT,
-    LIBARCHIVE_INSTALL_HINT,
-    LIBARCHIVE_BINDING_HINT,
-)
 
 
 @dataclass(frozen=True)
@@ -372,7 +357,7 @@ def _install_entry(
         entry.name,
         reporter,
     )
-    with dropping_unusable_download(entry.version_id):
+    with dropping_unusable_download(str(entry.version_id)):
         return install_from_archive(
             path,
             archive,
@@ -407,18 +392,3 @@ def download_entry(
         progress=progress,
         expected_length=content_length,
     )
-
-
-@contextmanager
-def dropping_unusable_download(version_id: int) -> Generator[None]:
-    """Remove the cached download of ``version_id`` when unpacking it fails.
-
-    The next attempt then downloads the archive again. It stays in the cache
-    when only a tool to unpack it is missing.
-    """
-    try:
-        yield
-    except ArchiveError as error:
-        if not any(hint in str(error) for hint in _MISSING_TOOL_HINTS):
-            cache.remove(str(version_id))
-        raise

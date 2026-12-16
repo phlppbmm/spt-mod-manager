@@ -1,14 +1,21 @@
 """Streaming download of mod archives into a destination directory."""
 
+import errno
 import os
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from email.message import Message
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
 from urllib.parse import urlparse
 
+from sptmod.core.archive import (
+    LIBARCHIVE_BINDING_HINT,
+    LIBARCHIVE_INSTALL_HINT,
+    RAR_INSTALL_HINT,
+)
 from sptmod.core.errors import ArchiveError
 from sptmod.core.forge import cache
 from sptmod.core.forge.client import RANGE_NOT_SATISFIABLE, DownloadStream, ForgeClient
@@ -20,6 +27,12 @@ TEMP_PREFIX: Final = ".sptmod-"
 TEMP_SUFFIX: Final = ".part"
 CACHE_HIT_MESSAGE: Final = "Using the downloaded file"
 
+_MISSING_TOOL_HINTS: Final = (
+    RAR_INSTALL_HINT,
+    LIBARCHIVE_INSTALL_HINT,
+    LIBARCHIVE_BINDING_HINT,
+)
+_DISK_FULL_ERRORS: Final = (errno.ENOSPC, errno.EDQUOT)
 _PARTIAL_CONTENT: Final = 206
 _MEBIBYTE: Final = 1024 * 1024
 # The rate is the average since the download started, over at least this many
@@ -254,6 +267,31 @@ def download_cached(
         raise
     cache.sweep(key, cache_dir)
     return archive
+
+
+@contextmanager
+def dropping_unusable_download(key: str) -> Generator[None]:
+    """Remove the cached download of ``key`` when it turns out to be unusable.
+
+    The next attempt then downloads the archive again. It stays in the cache
+    when only a tool to unpack it or space on the disk is missing.
+    """
+    try:
+        yield
+    except ArchiveError as error:
+        tool_missing = any(hint in str(error) for hint in _MISSING_TOOL_HINTS)
+        if not tool_missing and not _is_disk_full(error):
+            cache.remove(key)
+        raise
+
+
+def _is_disk_full(error: ArchiveError) -> bool:
+    cause = error.__cause__
+    while cause is not None:
+        if isinstance(cause, OSError) and cause.errno in _DISK_FULL_ERRORS:
+            return True
+        cause = cause.__cause__
+    return False
 
 
 def _fetch(

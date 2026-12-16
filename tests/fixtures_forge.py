@@ -3,12 +3,19 @@
 Registered through ``pytest_plugins`` in :mod:`conftest`.
 """
 
-from collections.abc import Iterator, Sequence
+import builtins
+import contextlib
+import errno
+import io
+import shutil
+from collections.abc import Callable, Generator, Iterator, Sequence
+from os import PathLike
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+import rarfile
 import respx
 from respx.models import Call
 
@@ -16,6 +23,7 @@ from fixture_types import ClientFactory, JsonDict
 from forge_json import page_envelope
 from sptmod.core.forge.catalog import DB_FILE_NAME, Catalog
 from sptmod.core.forge.client import DEFAULT_BASE_URL, ForgeClient
+from sptmod.core.workspace import staging_dir
 
 
 class FakeClock:
@@ -162,3 +170,40 @@ def isolated_default_db_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     config_home = tmp_path / "config"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
     return config_home / "sptmod" / DB_FILE_NAME
+
+
+@contextlib.contextmanager
+def no_space_to_unpack() -> Generator[None]:
+    """Let the disk be full for every file written where archives are unpacked, until the block ends."""
+    staging = staging_dir()
+    real_open: Callable[..., Any] = io.open
+
+    def _open(file: str | PathLike[str] | int, *args: Any, **kwargs: Any) -> Any:
+        """Open ``file`` unless that would write below the staging directory."""
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if not isinstance(file, int) and "r" not in mode and Path(file).is_relative_to(staging):
+            raise OSError(errno.ENOSPC, "No space left on device", str(file))
+        return real_open(file, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(builtins, "open", _open)
+        patch.setattr(io, "open", _open)
+        yield
+
+
+@pytest.fixture
+def no_rar_tool(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Leave git as the only program on PATH, so no tool can unpack a rar archive."""
+    git = shutil.which("git")
+    assert git is not None
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "git").symlink_to(git)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(programs))
+        with contextlib.suppress(rarfile.RarCannotExec):
+            rarfile.tool_setup(force=True)
+        yield
+    # With the real PATH back, let rarfile find the tools for the other tests again.
+    with contextlib.suppress(rarfile.RarCannotExec):
+        rarfile.tool_setup(force=True)

@@ -29,6 +29,7 @@ from sptmod.core.errors import (
     DependencyError,
 )
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
+from sptmod.core.forge.download import dropping_unusable_download
 from sptmod.core.game_dir import (
     GameLayout,
     detect_layout,
@@ -66,7 +67,6 @@ from sptmod.core.services.install_archive import (
 )
 from sptmod.core.services.install_forge import (
     download_entry,
-    dropping_unusable_download,
 )
 from sptmod.core.services.state import (
     check_installable,
@@ -394,7 +394,7 @@ def _apply_update(
         )
         unpacked = temp / "unpacked"
         unpacked.mkdir()
-        with dropping_unusable_download(candidate.version_id):
+        with dropping_unusable_download(str(candidate.version_id)):
             report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
             extract(archive, unpacked)
 

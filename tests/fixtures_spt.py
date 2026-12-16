@@ -147,12 +147,14 @@ class SptReleaseSource:
         client_build: str = DEFAULT_CLIENT_BUILD,
         published_at: str = DEFAULT_RELEASE_DATE,
         size: int | None = None,
+        size_published: bool = True,
     ) -> respx.Route:
         """Publish ``version`` and serve ``archive`` behind its download link.
 
         ``size`` overrides the size the release announces, which is how a
         download that does not arrive whole is simulated; it defaults to the
-        real size of ``archive``. Returns the download route, so a test can
+        real size of ``archive``. With ``size_published`` off the release
+        announces none at all. Returns the download route, so a test can
         tell a fetch from a cache hit by its call count.
         """
         body = archive.read_bytes()
@@ -168,7 +170,7 @@ class SptReleaseSource:
                     asset_json(
                         name=name,
                         browser_download_url=url,
-                        size=len(body) if size is None else size,
+                        size=(len(body) if size is None else size) if size_published else None,
                     )
                 ],
             )

@@ -27,7 +27,7 @@ from sptmod.core.errors import (
 )
 from sptmod.core.forge.catalog import Catalog, CatalogMod, is_compatible
 from sptmod.core.forge.client import ForgeClient
-from sptmod.core.forge.download import download_cached
+from sptmod.core.forge.download import download_cached, dropping_unusable_download
 from sptmod.core.game_dir import (
     GameLayout,
     detect_layout,
@@ -479,13 +479,14 @@ def _apply_release(
         unpacked.mkdir()
         report_step(reporter, InstallStep.CHECK, "downloading the release")
         archive = _download(release, reporter)
-        report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
-        extract(archive, unpacked)
+        with dropping_unusable_download(f"{CACHE_KEY_PREFIX}{release.version}"):
+            report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
+            extract(archive, unpacked)
 
-        report_step(reporter, InstallStep.CONFLICTS, "checking the game version")
-        _check_client_build(layout, release, unpacked)
-        files = release_files(unpacked, layout)
-        _refuse_incomplete_release(layout, release.version, files)
+            report_step(reporter, InstallStep.CONFLICTS, "checking the game version")
+            _check_client_build(layout, release, unpacked)
+            files = release_files(unpacked, layout)
+            _refuse_incomplete_release(layout, release.version, files)
 
         with game_lock(path, f"changing SPT to {release.version}", reporter):
             ensure_installable(repo)

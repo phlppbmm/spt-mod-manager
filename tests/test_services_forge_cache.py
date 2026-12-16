@@ -8,19 +8,17 @@ vocabulary of a cache-hit message and a new attempt after a download that
 could not be unpacked.
 """
 
-import contextlib
 import json
-import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 import pytest
-import rarfile
 import respx
 
 from conftest import forge_trailers
 from fixture_types import InstallCommit, MakeArchive
+from fixtures_forge import no_space_to_unpack
 from forge_install_env import (
     SPT_VERSION,
     echo_dependencies,
@@ -599,24 +597,6 @@ def test_update_mod_downloads_again_after_an_unusable_download(
     assert (clean_repo.path / installed_file).read_text(encoding="utf-8") == new
 
 
-@pytest.fixture
-def no_rar_tool(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """Leave git as the only program on PATH, so no tool can unpack a rar archive."""
-    git = shutil.which("git")
-    assert git is not None
-    programs = tmp_path / "programs"
-    programs.mkdir()
-    (programs / "git").symlink_to(git)
-    with monkeypatch.context() as patch:
-        patch.setenv("PATH", str(programs))
-        with contextlib.suppress(rarfile.RarCannotExec):
-            rarfile.tool_setup(force=True)
-        yield
-    # With the real PATH back, let rarfile find the tools for the other tests again.
-    with contextlib.suppress(rarfile.RarCannotExec):
-        rarfile.tool_setup(force=True)
-
-
 @pytest.mark.usefixtures("no_rar_tool")
 def test_a_download_only_a_missing_tool_cannot_unpack_is_kept(
     clean_repo: Repo,
@@ -645,6 +625,96 @@ def test_a_download_only_a_missing_tool_cannot_unpack_is_kept(
         with pytest.raises(ArchiveError, match="no rar backend found"):
             services.install_mod(clean_repo.path, "Rar Mod", "1.0.0", db_path=db_path, client=client)
 
+    assert route.call_count == 1
+
+
+def _bcj2_archive(make_archive: MakeArchive) -> Path:
+    """Return a 7z archive with the filter only libarchive can read."""
+    del make_archive
+    return Path(__file__).parent / "data" / "bcj2-mod.7z"
+
+
+def _archive_in(archive_format: str) -> Callable[[MakeArchive], Path]:
+    """Return what builds an archive of the mod in ``archive_format``."""
+    return lambda make_archive: make_archive({"BepInEx/plugins/Full/Full.dll": "code"}, archive_format)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(_archive_in("zip"), id="zip"),
+        pytest.param(_archive_in("7z"), id="7z"),
+        pytest.param(_bcj2_archive, id="7z-read-by-libarchive"),
+    ],
+)
+def test_a_download_is_kept_when_the_disk_is_full(
+    clean_repo: Repo,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+    db_path: Path,
+    make_archive: MakeArchive,
+    build: Callable[[MakeArchive], Path],
+) -> None:
+    """There is no room to unpack the mod, which says nothing about the file.
+
+    Fetching it again would not help either, so a second attempt on the full
+    disk needs no download.
+    """
+    archive = build(make_archive)
+    link = f"https://dl.example/{archive.name}"
+    client = seed_target(
+        client_factory,
+        respx_router,
+        db_path,
+        mod_id=707,
+        name="Full Mod",
+        version="1.0.0",
+        version_id=7070,
+        link=link,
+        content_length=archive.stat().st_size,
+    )
+    echo_dependencies(respx_router, [])
+    route = mock_download_route(respx_router, link, archive)
+
+    for _attempt in range(2):
+        with no_space_to_unpack(), pytest.raises(ArchiveError, match="No space left on device"):
+            services.install_mod(clean_repo.path, "Full Mod", "1.0.0", db_path=db_path, client=client)
+
+    assert route.call_count == 1
+
+
+def test_an_update_goes_through_with_the_first_download_once_there_is_room(
+    clean_repo: Repo,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+    db_path: Path,
+    install_commit: InstallCommit,
+    make_archive: MakeArchive,
+) -> None:
+    """An update stopped by a full disk succeeds after making room, without another download."""
+    install_commit(clean_repo, "FullMod", "1.0.0", **forge_trailers("13", "130"))
+    archive = make_archive({"BepInEx/plugins/FullMod.dll": "code of 2.0.0"}, "zip")
+    link = "https://dl.example/full-mod-2.0.0.zip"
+    _mock_updates_single(
+        respx_router,
+        current_id=130,
+        mod_id=13,
+        name="FullMod",
+        slug="full-mod",
+        current_version="1.0.0",
+        new_version_id=230,
+        new_version="2.0.0",
+        link=link,
+        content_length=archive.stat().st_size,
+    )
+    route = mock_download_route(respx_router, link, archive)
+    client = client_factory()
+
+    with no_space_to_unpack(), pytest.raises(ArchiveError, match="No space left on device"):
+        services.update_mod(clean_repo.path, "FullMod", db_path=db_path, client=client)
+    result = services.update_mod(clean_repo.path, "FullMod", db_path=db_path, client=client)
+
+    assert result.version == "2.0.0"
     assert route.call_count == 1
 
 

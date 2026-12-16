@@ -22,6 +22,7 @@ from sptmod.core.conflicts import (
     check_dll_duplicates,
     check_file_conflicts,
     check_spt_compat,
+    report_settings_left_out,
 )
 from sptmod.core.errors import (
     ConflictError,
@@ -279,7 +280,7 @@ def install_archive(
     return InstallResult(
         mod=replace(draft, commit=commit_hash, date=committed.date),
         files=list(layout.files),
-        warnings=warnings,
+        warnings=[*warnings, *report_settings_left_out(layout.settings)],
     )
 
 

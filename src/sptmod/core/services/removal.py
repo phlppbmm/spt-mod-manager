@@ -136,9 +136,13 @@ def _removal_step(
     state: ModState,
     active: Collection[str],
 ) -> Step:
-    changes: dict[Path, TreeEntry | None] = {
-        path: layer.entry if (layer := ledger.beneath(path, active)) else None for path in files
-    }
+    changes: dict[Path, TreeEntry | None] = {}
+    for path in files:
+        own, layer = ledger.layers[path][-1], ledger.beneath(path, active)
+        # Edited settings the other mod came with just the same are as good for that one.
+        if layer is not None:
+            layer = own if layer.is_same_file(own) else layer
+        changes[path] = layer.entry if layer else None
     return Step(
         message=f"mod: {mod.name} {state}",
         trailers={TRAILER_MOD: mod.name, TRAILER_MOD_STATE: state},

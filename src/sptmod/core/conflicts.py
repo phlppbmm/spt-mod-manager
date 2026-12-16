@@ -226,6 +226,29 @@ def check_spt_compat(spt_version: str, spt_range: str) -> list[Conflict]:
     ]
 
 
+def report_settings_left_out(settings: Sequence[Path]) -> list[Conflict]:
+    """Say which settings files of an archive are not installed, and what to do.
+
+    ``settings`` are the files it ships below ``BepInEx/config``. That folder
+    belongs to the player, so at most one finding results, always a warning.
+    """
+    if not settings:
+        return []
+    return [
+        Conflict(
+            kind="untracked-file",
+            severity="warning",
+            message=(
+                f"The mod comes with settings sptmod does not install: "
+                f"{', '.join(file.as_posix() for file in settings)}. The mod creates "
+                f"its settings when the game starts; to use these ones, copy them "
+                f"into the game folder by hand"
+            ),
+            path=settings[0],
+        )
+    ]
+
+
 def apply_force(conflicts: Sequence[Conflict], force: bool) -> list[Conflict]:
     """Return ``conflicts`` with every error downgraded to a warning.
 

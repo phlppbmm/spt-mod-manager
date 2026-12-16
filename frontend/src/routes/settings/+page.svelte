@@ -69,6 +69,7 @@
 		savePreference,
 		type ThemePreference
 	} from '$lib/theme';
+	import { warningMessages } from '$lib/warnings';
 	import { appVersion, checkForUpdate, installUpdate, restartApp } from '$lib/updater';
 	import {
 		describe,
@@ -339,7 +340,10 @@
 		});
 		try {
 			const result = await installLocalSource(path, folder, mod, operationId);
-			localNote = `${result.mod.name} ${result.mod.version} is installed.`;
+			localNote = [
+				`${result.mod.name} ${result.mod.version} is installed.`,
+				...warningMessages([result])
+			].join(' ');
 			localSources = await listLocalSources(path);
 		} catch (cause) {
 			localError = cause instanceof Error ? cause.message : String(cause);
@@ -520,9 +524,12 @@
 			fikaProgress = event;
 		});
 		try {
-			await installMod(path, target.server_mod_id, null, false, operationId);
-			await installMod(path, target.client_mod_id, null, false, operationId);
-			fikaNote = 'Fika is installed: the server mod and the client plugin.';
+			const server = await installMod(path, target.server_mod_id, null, false, operationId);
+			const plugin = await installMod(path, target.client_mod_id, null, false, operationId);
+			fikaNote = [
+				'Fika is installed: the server mod and the client plugin.',
+				...warningMessages([...server.installed, ...plugin.installed])
+			].join(' ');
 		} catch (cause) {
 			fikaError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -619,9 +626,10 @@
 		hostBusy = true;
 		hostError = '';
 		const failed: string[] = [];
+		const warnings: string[] = [];
 		for (const { name, target } of installTargets(set, hostMissing)) {
 			try {
-				await installMod(path, target);
+				warnings.push(...warningMessages((await installMod(path, target)).installed));
 			} catch (cause) {
 				failed.push(`${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
 			}
@@ -633,6 +641,7 @@
 		}
 		hostMissing = [];
 		await applyHostSet(set.name, false);
+		hostNote = [hostNote, ...warnings].join(' ').trim();
 	}
 
 	async function runRename(): Promise<void> {

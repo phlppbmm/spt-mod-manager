@@ -6,7 +6,7 @@ created here rather than in :mod:`sptmod.cli.spt` and :mod:`sptmod.cli.local`
 because ``app.add_typer`` needs them.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from typing import Final
 
@@ -39,6 +39,7 @@ from sptmod.core.errors import (
     SptVersionUnknownError,
     UnresolvableDependencyError,
 )
+from sptmod.core.models import Conflict
 from sptmod.core.modmeta import InvalidMetadataError
 
 app = typer.Typer(help="sptmod: mod manager for SPT (Single Player Tarkov).")
@@ -121,6 +122,13 @@ def print_install(result: services.InstallResult) -> None:
         + f" as {result.mod.commit[:SHORT_HASH_LENGTH]}",
         markup=False,
     )
+    print_warnings(result.warnings)
+
+
+def print_warnings(warnings: Sequence[Conflict]) -> None:
+    """Print what an install or update that worked has to say."""
+    for warning in warnings:
+        console.print(f"warning: {warning.message}", markup=False)
 
 
 @app.callback()

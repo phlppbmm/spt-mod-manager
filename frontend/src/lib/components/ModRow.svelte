@@ -27,6 +27,7 @@
 	import type { RowState } from '$lib/modfilter';
 	import { rowKey } from '$lib/rownav';
 	import { loadThumbnail } from '$lib/thumbnails';
+	import { warningMessages } from '$lib/warnings';
 
 	interface Props {
 		path: string;
@@ -45,6 +46,7 @@
 		onchanged: () => void;
 		onfavorite: (modIds: number[]) => void;
 		onbusy: (modId: number, busy: boolean) => void;
+		onwarnings?: (messages: string[]) => void;
 		showInstalledColumns: boolean;
 	}
 
@@ -65,6 +67,7 @@
 		onchanged,
 		onfavorite,
 		onbusy,
+		onwarnings,
 		showInstalledColumns
 	}: Props = $props();
 
@@ -239,15 +242,17 @@
 	}
 
 	function install(force: boolean): Promise<void> {
-		return withProgress((operationId) =>
-			installMod(path, entry.mod.id, null, force, operationId)
-		);
+		return withProgress(async (operationId) => {
+			const result = await installMod(path, entry.mod.id, null, force, operationId);
+			onwarnings?.(warningMessages(result.installed));
+		});
 	}
 
 	function update(force: boolean): Promise<void> {
-		return withProgress((operationId) =>
-			updateMod(path, installed?.name ?? entry.mod.name, force, operationId)
-		);
+		return withProgress(async (operationId) => {
+			const name = installed?.name ?? entry.mod.name;
+			onwarnings?.(warningMessages([await updateMod(path, name, force, operationId)]));
+		});
 	}
 
 	function installedName(): string {

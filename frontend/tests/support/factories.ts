@@ -3,13 +3,17 @@ import type {
 	CatalogMod,
 	CatalogVersion,
 	CommitInfo,
+	Conflict,
+	InstallModResponse,
 	LaunchStatus,
 	LocalSourceInfo,
 	ModInfo,
 	OfferedMod,
 	ModSet,
 	ProfileSummary,
-	SptReleaseList
+	SptReleaseList,
+	StatusReport,
+	UpdateModResponse
 } from '$lib/api/client';
 
 export function catalogMod(overrides: Partial<CatalogMod> = {}): CatalogMod {
@@ -166,6 +170,45 @@ export function offeredMod(overrides: Partial<OfferedMod> = {}): OfferedMod {
 		archive: '/home/me/projects/MyMod/build/MyMod-1.0.0.zip',
 		built_at: '2026-09-10T12:00:00Z',
 		mod: null,
+		...overrides
+	};
+}
+
+export function statusReport(overrides: Partial<StatusReport> = {}): StatusReport {
+	return {
+		spt_version: '4.1.0',
+		modified_profiles: [],
+		modified_configs: [],
+		modified_mod_settings: [],
+		manual_mods: [],
+		game_files_changed: [],
+		other_modified: [],
+		other_untracked: [],
+		...overrides
+	};
+}
+
+/** A finding a successful operation reports without having been stopped by it. */
+export function warning(message: string): Conflict {
+	return { kind: 'tracked-file', severity: 'warning', message, path: null, mod: '' };
+}
+
+export function installResult(
+	overrides: Partial<InstallModResponse['installed'][number]> = {}
+): InstallModResponse['installed'][number] {
+	return { mod: modInfo(), files: [], warnings: [], ...overrides };
+}
+
+export function updateResult(overrides: Partial<UpdateModResponse> = {}): UpdateModResponse {
+	return {
+		name: 'example-mod',
+		previous_version: '0.9.0',
+		version: '1.0.0',
+		commit: 'c0ffee',
+		files: [],
+		warnings: [],
+		notice: '',
+		operation_id: 'op',
 		...overrides
 	};
 }

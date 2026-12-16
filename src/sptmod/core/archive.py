@@ -19,6 +19,7 @@ from sptmod.core.models import ModType
 SERVER_MODS_TARGET: Final = Path("SPT/user/mods")
 CLIENT_PLUGINS_TARGET: Final = Path("BepInEx/plugins")
 CLIENT_PATCHERS_TARGET: Final = Path("BepInEx/patchers")
+CLIENT_CONFIG_TARGET: Final = Path("BepInEx/config")
 SUPPORTED_SUFFIXES: Final[tuple[str, ...]] = (".7z", ".zip", ".rar")
 _MAGIC_NUMBERS: Final[tuple[tuple[bytes, str], ...]] = (
     (b"7z\xbc\xaf\x27\x1c", ".7z"),
@@ -80,11 +81,15 @@ class ArchiveLayout:
             destination in the game directory.
         files: All files under the anchors, listed with their canonical
             target paths.
+        settings: The files shipped below ``BepInEx/config``, by the place they
+            are meant for. They are never installed, the player's settings
+            live there.
     """
 
     mod_type: ModType
     mappings: list[AnchorMapping] = field(default_factory=list[AnchorMapping])
     files: list[Path] = field(default_factory=list[Path])
+    settings: list[Path] = field(default_factory=list[Path])
 
 
 def rar_backend_available() -> bool:
@@ -291,7 +296,15 @@ def find_anchor(extracted_root: Path) -> ArchiveLayout:
     if not files:
         raise ArchiveError("The archive contains no mod files.")
 
-    return ArchiveLayout(mod_type=mod_type, mappings=mappings, files=files)
+    settings = [
+        CLIENT_CONFIG_TARGET / file.relative_to(folder)
+        for folder in sorted(extracted_root.rglob("*"))
+        if folder.parent.name.lower() == "bepinex"
+        and folder.name.lower() == "config"
+        and not any(folder.is_relative_to(mapping.source) for mapping in mappings)
+        for file in mod_files_in(folder)
+    ]
+    return ArchiveLayout(mod_type=mod_type, mappings=mappings, files=files, settings=settings)
 
 
 def mod_files_in(source: Path) -> list[Path]:

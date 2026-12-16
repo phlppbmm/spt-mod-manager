@@ -31,6 +31,7 @@
 		onfavorite: (ids: number[]) => void;
 		onchanged: () => void;
 		onbusy: (modId: number, busy: boolean) => void;
+		onwarnings?: (messages: string[]) => void;
 		loading: boolean;
 		showInstalledColumns: boolean;
 	}
@@ -50,6 +51,7 @@
 		onfavorite,
 		onchanged,
 		onbusy,
+		onwarnings,
 		loading,
 		showInstalledColumns
 	}: Props = $props();
@@ -350,6 +352,7 @@
 					{onfavorite}
 					{onchanged}
 					onbusy={trackBusy}
+					{onwarnings}
 					{showInstalledColumns}
 				/>
 			</div>

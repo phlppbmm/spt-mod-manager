@@ -373,6 +373,15 @@ the layers. With different bytes, removing, disabling and enabling raise
 `ConflictError` naming the other mod. Runtime data is deleted only in folders in
 which no other active mod owns files.
 
+**Settings in `BepInEx/config`.** Files an archive ships below `BepInEx/config` are
+not installed, because the player's settings live there. A warning of the install
+or update names them. The CLI prints the warnings of a successful install or
+update, and the Mods view shows them above the list.
+
+**Blocked updates.** `check_updates` and `update_mod` ask the Forge about all active
+mods, because any of them can block an update, and report only the mods asked for.
+A blocked update is therefore never installed.
+
 **Edited settings.** An update keeps a settings file whose content differs from
 what the mod delivered, without `force`, and warns when the new version ships
 another default. Settings files are `.json`, `.jsonc`, `.json5`, `.cfg`, `.ini`,
@@ -383,10 +392,14 @@ or a folder inside the mod contains `config`, `cfg` or `setting`; never anything
 below a `db` folder. Edited settings move along when the new version keeps the
 file at the same path in another spelling, or when exactly one dropped and one
 new file share the name, and only to a path that counts as settings by the same
-rule. The moved content is recorded as `snapshot: settings of <mod> moved`, and a
-warning names both paths. Edited settings without a new place are named in a
-warning. When an update gives a shared settings file back to the other mod, the
-edited content stays if both mods shipped the same default.
+rule. The moved content is recorded as `snapshot: settings of <mod> carried over`,
+and a warning names both paths. Edited settings without a new place are named in a
+warning.
+
+When two mods ship the same settings file with the same default, the edited content
+counts for both. It stays when the mod on top is removed, disabled or updated to a
+version without the file, and then belongs to the mod beneath. It also stays when
+the mod beneath is updated and still ships that default.
 
 **Leftovers of older versions.** Older versions could leave files of a disabled
 or removed mod in place. `ensure_installable` deletes them in one commit per mod
@@ -649,6 +662,8 @@ download cache.
 - `BepInEx/patchers/` is a recognized client anchor besides `plugins/`.
 - A hybrid archive must anchor both halves or fail — never silently install
   the client half only.
+- Files below `BepInEx/config` are no mod files; `ArchiveLayout.settings` lists them
+  for the warning of the install.
 - Canonical internal target is `SPT/user/mods`; services translate it to the
   detected runtime dir on copy (`for_game_layout` in services/common.py).
 - Extraction: traversal-validated member names for all formats; encrypted

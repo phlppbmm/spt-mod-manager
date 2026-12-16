@@ -51,6 +51,7 @@
 	import { setCommandMods, setSearchEnabled, setSubNav } from '$lib/shellstate';
 	import { updatableFromCatalog, type UpdateTarget } from '$lib/updateall';
 	import { cached, invalidate } from '$lib/viewcache';
+	import { warningMessages } from '$lib/warnings';
 
 	interface Props {
 		path: string;
@@ -77,6 +78,7 @@
 	let loading = $state(false);
 	let error = $state('');
 	let bulkError = $state('');
+	let warnings: string[] = $state([]);
 	let bulkBusy = $state(false);
 	let bulkProgress: BulkProgress | null = $state(null);
 	let selected = $state(new Set<number>());
@@ -361,7 +363,9 @@
 		if (id === 'disable') {
 			return disableMod(path, name);
 		}
-		return updateMod(path, name);
+		return updateMod(path, name).then((result) => {
+			warnings = [...warnings, ...warningMessages([result])];
+		});
 	}
 
 	async function saveAsSet(): Promise<void> {
@@ -396,6 +400,7 @@
 		}
 		bulkBusy = true;
 		bulkError = '';
+		warnings = [];
 		onbusy(true);
 		const result = await runBulk(
 			action.names,
@@ -442,6 +447,15 @@
 		<p class="error-text">Some mods could not be changed. {bulkError}</p>
 	{/if}
 
+	{#if warnings.length > 0}
+		<div class="warnings">
+			{#each warnings as warning, index (index)}
+				<p class="warn-text">{warning}</p>
+			{/each}
+			<button type="button" class="btn-sm" onclick={() => (warnings = [])}>Got it</button>
+		</div>
+	{/if}
+
 	{#if selected.size > 0}
 		<SelectionBar
 			count={selected.size}
@@ -470,6 +484,7 @@
 		onfavorite={onFavorites}
 		onchanged={() => (reload += 1)}
 		onbusy={onRowBusy}
+		onwarnings={(messages) => (warnings = messages)}
 	/>
 </section>
 
@@ -512,6 +527,11 @@
 		flex-direction: column;
 		gap: var(--space-3);
 		margin-bottom: var(--space-4);
+	}
+
+	.warnings {
+		margin-bottom: var(--space-4);
+		overflow-wrap: anywhere;
 	}
 
 	.sets {

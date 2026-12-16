@@ -23,6 +23,7 @@ from sptmod.core.conflicts import (
     check_dll_duplicates,
     check_file_conflicts,
     check_spt_compat,
+    report_settings_left_out,
 )
 from sptmod.core.errors import (
     ConflictError,
@@ -176,7 +177,8 @@ def check_updates(
     mod, identified by its ``Mod-Forge-Id`` or, without one, by the Forge ID
     the catalog matches its name to. Active mods neither identifies are
     reported as ``skipped`` instead of being queried. ``names`` restricts the
-    query to those mods, matched case-insensitively.
+    report to those mods, matched case-insensitively; the query still covers
+    all of them, because any active mod can block an update.
 
     The report keeps the four answers of the endpoint apart, so a caller can
     show blocked updates and mods without a version for the installed SPT
@@ -281,8 +283,10 @@ def _query_updates(
 ) -> UpdatesReport:
     version = required_spt_version(path)
     active = list_mods(path)
-    if names is not None:
-        active = [resolve_mod(active, name) for name in names]
+    named = active if names is None else [resolve_mod(active, name) for name in names]
+    wanted = {mod.name for mod in named}
+    # Should two mods share a Forge ID, the answer is about the one asked for.
+    active.sort(key=lambda mod: mod.name in wanted)
 
     identified: dict[str, ModInfo] = {}
     skipped: list[str] = []
@@ -295,12 +299,20 @@ def _query_updates(
                 continue
             identified[forge_id] = mod
 
-    if not identified:
+    skipped = [name for name in skipped if name in wanted]
+    if wanted <= set(skipped):
         return UpdatesReport(spt_version=version, skipped=skipped)
     result = client.updates(
         [(forge_id, mod.version) for forge_id, mod in identified.items()], version
     )
-    return _updates_report(result, identified, skipped)
+    report = _updates_report(result, identified, skipped)
+    return replace(
+        report,
+        available=[entry for entry in report.available if entry.name in wanted],
+        blocked=[entry for entry in report.blocked if entry.name in wanted],
+        up_to_date=[name for name in report.up_to_date if name in wanted],
+        incompatible=[entry for entry in report.incompatible if entry.name in wanted],
+    )
 
 
 def _updates_report(
@@ -428,7 +440,7 @@ def _apply_update(
                 shipped,
                 {other.name for other in list_mods(path)} - {mod.name},
             )
-            warnings.extend(files.warnings)
+            warnings.extend([*files.warnings, *report_settings_left_out(layout.settings)])
             report_step(
                 reporter, InstallStep.COPY, f"copying {len(layout.files)} files"
             )
@@ -463,7 +475,7 @@ def _apply_update(
                 # On their own, so the new defaults stay known as such.
                 steps.append(
                     Step(
-                        message=f"{SNAPSHOT_PREFIX}settings of {mod.name} moved",
+                        message=f"{SNAPSHOT_PREFIX}settings of {mod.name} carried over",
                         changes=files.carried,
                     )
                 )

@@ -99,3 +99,23 @@ def test_a_mod_the_history_knows_only_as_removed_has_no_content(
     plan = services.plan_profile_cleanup(clean_repo.path, MOD)
 
     assert (plan.profiles, plan.removals, plan.untouched) == ([], [], [])
+
+
+def test_a_cleaned_profile_keeps_its_permissions(
+    clean_repo: Repo, install_commit: InstallCommit
+) -> None:
+    """A profile everybody could read before the cleanup is readable afterwards.
+
+    The server may run under another account than sptmod, and a profile only
+    its owner can open is one the game no longer loads.
+    """
+    database = f"{MODS}/{MOD}/db/hideout/production.json"
+    install_commit(clean_repo, MOD, mod_type="server", files={database: json.dumps([{"_id": MOD_RECIPE}])})
+    profile = clean_repo.path / PROFILE
+    profile.write_text(json.dumps(_profile(MOD_RECIPE)), encoding="utf-8")
+    profile.chmod(0o644)
+
+    result = services.clean_profile(clean_repo.path, MOD)
+
+    assert result.profiles == [profile.stem]
+    assert profile.stat().st_mode & 0o777 == 0o644

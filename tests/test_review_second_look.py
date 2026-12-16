@@ -265,6 +265,34 @@ def test_leftovers_stay_while_a_mod_that_came_after_them_is_active(game: Path, s
 # --- settling an interruption against resistance ------------------------------
 
 
+def test_a_leftover_over_the_file_of_another_mod_goes_with_the_next_switch(game: Path, shelf: ForgeShelf) -> None:
+    """An older file of the disabled mod lies where another active mod had its own.
+
+    The older version brought back the first release, which covers that file
+    just like the second one did. In a folder another mod uses a leftover is
+    never deleted on its own. Switching the mod on and off again properly gives
+    the mod below its file back.
+    """
+    shelf.install(game, "Base", "1.0.0", {SHARED: "of Base"})
+    before = capture(game)
+    shelf.install(game, "CoolMod", "1.0.0", {SHARED: "of CoolMod 1", CODE: "1"}, force=True)
+    shelf.publish("CoolMod", "2.0.0", {SHARED: "of CoolMod 2", CODE: "2"})
+    shelf.update(game, "CoolMod", force=True)
+    legacy_take_out(game, "CoolMod", "disabled")
+    assert managed_files(game)[SHARED] == (b"of CoolMod 1", False)
+
+    services.disable_mod(game, "Neighbour")
+    services.enable_mod(game, "Neighbour")
+    assert managed_files(game) == {**before.files, SHARED: (b"of CoolMod 1", False)}
+    services.enable_mod(game, "CoolMod")
+    assert managed_files(game)[SHARED] == (b"of CoolMod 2", False)
+    services.disable_mod(game, "CoolMod")
+
+    after = capture(game)
+    assert after.files == before.files
+    assert not after.unrecorded
+
+
 def test_a_mod_is_enabled_over_its_own_leftovers(game: Path, shelf: ForgeShelf) -> None:
     """Files an older version left behind when it disabled the mod are no obstacle.
 

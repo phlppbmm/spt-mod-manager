@@ -34,6 +34,14 @@ from sptmod.core.models import Json, Progress
 from sptmod.core.workspace import acquire_lock, release_lock
 
 LAUNCH_LOCK_FILE_NAME: Final = ".sptmod-launch.lock"
+# What the holder of the launch lock is doing, as recorded in the lock file.
+LAUNCHING: Final = "starting the game"
+CLOSING: Final = "closing the game and its server"
+_REFUSALS: Final[dict[str, str]] = {
+    LAUNCHING: "A launch is already in progress. Wait for it to finish.",
+    CLOSING: "The game or its server is still being closed. Try again in a moment.",
+}
+_REFUSAL_BY_UNKNOWN: Final = "The game is still being started or closed. Try again in a moment."
 READY_TIMEOUT: Final = 300.0
 POLL_SECONDS: Final = 1.0
 _WAIT_PERCENT_START: Final = 10
@@ -124,10 +132,11 @@ def launch_profile(
         LaunchError: A program is missing, could not be started, the server
             did not answer in time, the launch was stopped while it ran, the
             host knows no such profile, another launch is already in progress,
-            or what was started could not be noted in the game directory.
+            the programs of an earlier one are still being closed, or what was
+            started could not be noted in the game directory.
     """
     layout = detect_layout(path)
-    with _launch_lock(path):
+    with launch_lock(path, LAUNCHING):
         return _launch(
             path,
             layout,
@@ -170,6 +179,7 @@ def _launch(
             fika_host=fika_host,
             request_timeout=request_timeout,
         )
+    previous = read_state(path)
     username, nickname = _profile_login(layout, profile_id)
     # The profile id is the login token, so only the player name is logged.
     log(path, f"Starting the game for {nickname}.")
@@ -179,7 +189,8 @@ def _launch(
     if answer == "foreign":
         raise ServerPortBusyError(_port_busy_message(base_url))
 
-    previous = read_state(path)
+    if read_state(path) != previous:
+        raise LaunchError("The launch was stopped.")
     own_server = _own_server(previous)
     server_started = answer == "free" or (answer == "timeout" and own_server is not None)
     state = LaunchState(profile_id=profile_id, stop_server_on_exit=stop_server_on_exit)
@@ -501,19 +512,21 @@ def _report(progress: Progress | None, step: str, percent: int, message: str) ->
         progress(step, percent, message)
 
 @contextmanager
-def _launch_lock(path: Path) -> Generator[None]:
-    """Let only one launch at a time run for the installation at ``path``.
+def launch_lock(path: Path, operation: str) -> Generator[None]:
+    """Keep every other launch at ``path`` out while the block runs.
+
+    ``operation`` is :data:`LAUNCHING` or :data:`CLOSING` and decides what a
+    launch that is refused in the meantime says. When the lock file cannot be
+    read, the refusal claims neither.
 
     Raises:
-        LaunchError: Another launch is already running, or the lock file cannot
-            be written.
+        LaunchError: Another launch is running, the programs of an earlier one
+            are still being closed, or the lock file cannot be written.
     """
     try:
-        handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, "starting the game", None, 0.0, 0.0)
+        handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, operation, None, 0.0, 0.0)
     except OperationInProgressError as error:
-        raise LaunchError(
-            "A launch is already in progress. Wait for it to finish."
-        ) from error
+        raise LaunchError(_REFUSALS.get(error.operation, _REFUSAL_BY_UNKNOWN)) from error
     except OSError as error:
         raise LaunchError(f"{path} cannot be written: {error}") from error
     try:

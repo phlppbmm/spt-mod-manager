@@ -1,9 +1,12 @@
 """Reporting what of one installation is running, and closing it again."""
 
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from sptmod.core import game_dir
+from sptmod.core.errors import LaunchError
+from sptmod.core.launch.launcher import CLOSING, launch_lock
 from sptmod.core.launch.process import TERMINATE_TIMEOUT, live_ref, running_pid, terminate
 from sptmod.core.launch.state import CLIENT_MODE, LaunchState, ProcessRef, clear_state, read_state
 
@@ -76,24 +79,40 @@ def stop_game(path: Path, *, terminate_timeout: float = TERMINATE_TIMEOUT) -> St
     process table: it belongs to somebody else, a server sptmod found running
     and did not start included. The server of another player a game was played
     on was never noted here and stays up; a server sptmod left running on this
-    machine is closed with that game. The notes are cleared before anything but
-    the watcher is closed, so a launch in progress notices that it was stopped.
+    machine is closed with that game.
+
+    No launch can begin until everything is closed, because a server answers
+    until it is gone. A launch already in progress, another stop or a folder
+    that cannot be written does not hold this one up. The notes are cleared
+    once everything is closed, so a stop that is cut short can be repeated.
+    Only when something else keeps launches out are they cleared before the
+    game and the server are closed, so a launch in progress notices that it
+    was stopped.
 
     Args:
         path: The game directory.
         terminate_timeout: Seconds a process has to close on its own before it
             is killed.
     """
-    state = read_state(path)
-    if state.watcher is not None:
-        terminate(state.watcher, terminate_timeout)
-    clear_state(path)
-    client_stopped = _stop_client(state, terminate_timeout)
-    server_stopped = (
-        state.server is not None
-        and state.server_started_by_sptmod
-        and terminate(state.server, terminate_timeout)
-    )
+    watcher = read_state(path).watcher
+    if watcher is not None:
+        terminate(watcher, terminate_timeout)
+    holds_lock = False
+    with ExitStack() as held:
+        with suppress(LaunchError):
+            held.enter_context(launch_lock(path, CLOSING))
+            holds_lock = True
+        state = read_state(path)
+        if not holds_lock:
+            clear_state(path)
+        client_stopped = _stop_client(state, terminate_timeout)
+        server_stopped = (
+            state.server is not None
+            and state.server_started_by_sptmod
+            and terminate(state.server, terminate_timeout)
+        )
+        if holds_lock:
+            clear_state(path)
     still_playing = any(
         process.kind == "client" for process in game_dir.game_processes()
     )

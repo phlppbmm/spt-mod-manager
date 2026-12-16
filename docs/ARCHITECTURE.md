@@ -1262,8 +1262,10 @@ next launch finds it.
 **Launch lock:** one launch at a time, through an operating-system lock on
 `<game dir>/.sptmod-launch.lock` (`workspace.acquire_lock`, as for
 `.sptmod-lock`). The system drops it when its holder ends, so a file left behind
-blocks nobody. The watcher takes it for its cleanup as well, so a relaunch
-during that moment is refused with "already in progress".
+blocks nobody. `stop_game` and the watcher hold it too until everything is
+closed, because a server answers until it is gone; a launch in that moment is
+refused and says what it would have to wait for. A stop never waits for the
+lock: a launch in progress notices that it was stopped and undoes itself.
 
 **Mod set:** `launch_profile(path, profile_id, stop_server_on_exit=True,
 mod_set="apply", progress=None, *, store_path=None, fika_path=None)`. The `mod_set` parameter

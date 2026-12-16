@@ -206,6 +206,32 @@ def test_a_second_launch_during_the_first_is_refused(launchable: LaunchScenario)
     assert [len(stubs.started(role)) for role in ("server", "umu")] == [1, 1]
 
 
+def test_a_launch_while_the_server_still_closes_is_refused(launchable: LaunchScenario) -> None:
+    """Launch again while stopping the game still waits for the server to close.
+
+    The server answers until it is gone, and a game started on it would lose
+    it at once. The launch is refused with that reason and starts nothing.
+    Once everything is closed, launching works again.
+    """
+    stubs = launchable.stubs
+    stubs.behave(server="closes-slowly")
+    launchable.arrange_launch()
+    stopping = launchable.sptmod.start_rpc("stop_game")
+    stubs.wait_for_closing_server()
+
+    refused = launchable.launch()
+
+    stubs.let_server_close()
+    assert refused.error.code == "LAUNCH_FAILED", refused.describe()
+    assert "being closed" in refused.error.message
+    assert [len(stubs.started(role)) for role in ("server", "umu")] == [1, 1]
+    stopped = stopping.wait()
+    assert stopped.succeeded, stopped.describe()
+    assert launchable.running_roles() == []
+    again = launchable.launch()
+    assert again.succeeded, again.describe()
+
+
 def _assert_mods_can_change(scenario: LaunchScenario, directory: Path) -> None:
     """Assert that a mod can be installed and the game folder is consistent."""
     mod = server_mod("Wanted")

@@ -11,7 +11,7 @@ from typing import Final
 import psutil
 
 from sptmod.core import game_dir
-from sptmod.core.launch.launcher import LAUNCH_LOCK_FILE_NAME
+from sptmod.core.launch.launcher import CLOSING, LAUNCH_LOCK_FILE_NAME
 from sptmod.core.launch.process import TERMINATE_TIMEOUT, live_ref, running_ref, terminate
 from sptmod.core.launch.state import (
     CLIENT_MODE,
@@ -53,7 +53,8 @@ def watch_game(
 
     A newer launch may have taken over the server and the remembered state in
     the meantime. Then both are left alone: a launch in progress is waited for,
-    and the state is only acted on while it still names the watched game.
+    and the state is only acted on while it still names the watched game. No
+    launch can begin until the cleanup is done.
 
     Args:
         path: The game directory.
@@ -88,7 +89,7 @@ def watch_game(
             f"and no game appeared within {int(grace_seconds)} seconds.",
         )
         _log_process_table(path)
-    handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, "cleaning up after the game", None, math.inf, poll_seconds)
+    handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, CLOSING, None, math.inf, poll_seconds)
     try:
         if _superseded(path, client):
             log(path, "A newer launch has taken over; nothing to close here.")

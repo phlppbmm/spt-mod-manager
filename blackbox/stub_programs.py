@@ -13,6 +13,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,8 @@ from pathlib import Path
 CERTIFICATE = "certificate.pem"
 BEHAVIOUR = "behaviour.json"
 SERVER_GATE = "server-may-answer"
+SERVER_CLOSING = "server-is-closing"
+SERVER_CLOSE_GATE = "server-may-close"
 # A stub a crashed test run left behind ends on its own after this time.
 _LIFETIME_SECONDS = 600
 _POLL_SECONDS = 0.01
@@ -56,8 +59,23 @@ def run_server(directory: Path) -> None:
     refuses = behaviour["server"] == "refuses-logins"
     server = _Server((config["ip"], config["port"]), directory, {} if refuses else _accounts())
     server.greets = behaviour["server"] != "is-no-spt"
+    if behaviour["server"] == "closes-slowly":
+        closing = threading.Thread(target=_close_slowly, args=(directory,))
+
+        def close(_signal: int, _frame: object) -> None:
+            closing.start()
+
+        signal.signal(signal.SIGTERM, close)
     answering_path(directory, os.getpid()).touch()
     server.serve_forever()
+
+
+def _close_slowly(directory: Path) -> None:
+    """End the server once the scenario allows it; it answers until then."""
+    (directory / SERVER_CLOSING).touch()
+    while not (directory / SERVER_CLOSE_GATE).exists():
+        time.sleep(_POLL_SECONDS)
+    os._exit(0)
 
 
 def run_umu(directory: Path) -> None:

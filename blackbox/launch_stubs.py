@@ -97,7 +97,8 @@ class LaunchStubs:
 
         Args:
             server: ``answers``, ``waits`` until :meth:`let_server_answer`,
-                ``exits`` at once, ``refuses-logins``, or ``is-no-spt`` and
+                ``exits`` at once, ``refuses-logins``, ``closes-slowly`` and
+                answers until :meth:`let_server_close`, or ``is-no-spt`` and
                 knows no page a launcher asks for.
             client: ``plays``, or ``exits`` with an error at once.
             visible: Whether server and game carry the process names of SPT.
@@ -108,6 +109,14 @@ class LaunchStubs:
     def let_server_answer(self) -> None:
         """Let a server that ``waits`` accept connections."""
         (self._directory / stub_programs.SERVER_GATE).touch()
+
+    def wait_for_closing_server(self) -> None:
+        """Wait until a server that ``closes-slowly`` was asked to close."""
+        self.wait_until((self._directory / stub_programs.SERVER_CLOSING).exists, "the server is asked to close")
+
+    def let_server_close(self) -> None:
+        """Let a server that ``closes-slowly`` end."""
+        (self._directory / stub_programs.SERVER_CLOSE_GATE).touch()
 
     def prepare(self, game: GameFolder, port: int | None = None) -> None:
         """Make ``game`` launchable: its server, its address and the launcher settings.

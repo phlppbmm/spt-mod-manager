@@ -19,9 +19,8 @@
 	interface Props {
 		path: string;
 		rows: CatalogEntry[];
-		disabledNames: ReadonlySet<string>;
-		installedByForgeId: ReadonlyMap<string, ModInfo>;
-		installedByName: ReadonlyMap<string, ModInfo>;
+		disabled: ReadonlySet<number>;
+		installed: ReadonlyMap<number, ModInfo>;
 		locked: boolean;
 		favoriteIds: ReadonlySet<number>;
 		selected: ReadonlySet<number>;
@@ -38,9 +37,8 @@
 	let {
 		path,
 		rows,
-		disabledNames,
-		installedByForgeId,
-		installedByName,
+		disabled,
+		installed,
 		locked,
 		favoriteIds,
 		selected,
@@ -335,10 +333,8 @@
 					{path}
 					index={item.index + 1}
 					entry={item.entry}
-					modState={rowState(item.entry, disabledNames)}
-					installed={installedByForgeId.get(String(item.entry.mod.id)) ??
-						installedByName.get(item.entry.mod.name.toLowerCase()) ??
-						null}
+					modState={rowState(item.entry, disabled)}
+					installed={installed.get(item.entry.mod.id) ?? null}
 					{locked}
 					favorite={favoriteIds.has(item.entry.mod.id)}
 					selected={selected.has(item.entry.mod.id)}

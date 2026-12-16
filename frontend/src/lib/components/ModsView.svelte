@@ -22,7 +22,9 @@
 	import {
 		categoriesOf,
 		chipCounts,
+		disabledIds,
 		filterEntries,
+		linkInstalled,
 		rowState,
 		sortEntries,
 		type FilterContext,
@@ -95,48 +97,17 @@
 	let replacePrompt = $derived(
 		replaceName !== '' && replaceName.toLowerCase() === setName.trim().toLowerCase()
 	);
-	let disabledNames = $derived(
-		new Set(
-			mods.filter((mod) => mod.state === 'disabled').map((mod) => mod.name.toLowerCase())
-		)
+	let disabled = $derived(disabledIds(entries, mods));
+	let installed = $derived(linkInstalled(entries, mods));
+	let modTypes = $derived(
+		new Map<number, ModType>([...installed].map(([id, mod]) => [id, mod.mod_type]))
 	);
-	let installedByName = $derived(
-		new Map(mods.map((mod) => [mod.name.toLowerCase(), mod] as const))
-	);
-	// The trailer name comes from the mod's own package.json and often differs
-	// from the Forge display name, so the Forge id is the reliable link.
-	let installedByForgeId = $derived(
-		new Map(
-			mods
-				.filter((mod) => mod.forge_id !== '')
-				.map((mod) => [mod.forge_id, mod] as const)
-		)
-	);
-	let modTypes = $derived.by(() => {
-		const types = new Map<number, ModType>();
-		for (const mod of mods) {
-			const forgeId = Number(mod.forge_id);
-			if (mod.forge_id !== '' && Number.isFinite(forgeId)) {
-				types.set(forgeId, mod.mod_type);
-			}
-		}
-		// A mod the player installed themselves has no Forge id; its row is
-		// keyed by the id the backend gave the entry, so the type is linked
-		// through the entry instead.
-		for (const entry of entries) {
-			const own = entry.local ? installedByName.get(entry.mod.name.toLowerCase()) : undefined;
-			if (own !== undefined) {
-				types.set(entry.mod.id, own.mod_type);
-			}
-		}
-		return types;
-	});
 	let favoriteIds = $derived(new Set(favorites));
 	let sort = $state<ModSort | null>(null);
 	let filter = $derived<ModFilter>({ chips, category, search, sptVersion: judgedVersion });
 	let context = $derived<FilterContext>({
 		favorites: favoriteIds,
-		disabled: disabledNames,
+		disabled,
 		modTypes,
 		now
 	});
@@ -149,8 +120,8 @@
 			.filter((entry) => selected.has(entry.mod.id))
 			.map((entry) => ({
 				modId: entry.mod.id,
-				name: installedFor(entry)?.name ?? entry.mod.name,
-				state: rowState(entry, disabledNames)
+				name: installed.get(entry.mod.id)?.name ?? entry.mod.name,
+				state: rowState(entry, disabled)
 			}))
 	);
 	let actions = $derived(bulkActions(selectedTargets));
@@ -215,14 +186,6 @@
 
 	function pickTab(tab: QuickTabId): void {
 		setFilterAndState(applyQuickTab(filter, tab));
-	}
-
-	function installedFor(entry: CatalogEntry): ModInfo | null {
-		return (
-			installedByForgeId.get(String(entry.mod.id)) ??
-			installedByName.get(entry.mod.name.toLowerCase()) ??
-			null
-		);
 	}
 
 	function toggleSort(key: SortKey): void {
@@ -456,9 +419,8 @@
 	<ModTable
 		{path}
 		{rows}
-		{disabledNames}
-		{installedByForgeId}
-		{installedByName}
+		{disabled}
+		{installed}
 		locked={locked || bulkBusy}
 		{favoriteIds}
 		{selected}

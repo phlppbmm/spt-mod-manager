@@ -229,6 +229,19 @@ describe('updatableFromCatalog', () => {
 			expectedNames: []
 		},
 		{
+			id: 'a disabled mod linked by its Forge id is excluded although its own name differs',
+			entries: [
+				makeCatalogEntry({
+					mod: makeCatalogMod({ id: 47, name: 'Forge Name' }),
+					state: 'update_available',
+					installed_version: '1.0.0',
+					latest_version: makeCatalogVersion({ version: '2.0.0' })
+				})
+			],
+			installed: [makeModInfo({ name: 'own-name', forge_id: '47', state: 'disabled' })],
+			expectedNames: []
+		},
+		{
 			id: 'an installed, up-to-date entry (state "installed") is excluded',
 			entries: [
 				makeCatalogEntry({

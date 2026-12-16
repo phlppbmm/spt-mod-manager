@@ -1,4 +1,4 @@
-import type { CatalogEntry, ModType } from './api/client';
+import type { CatalogEntry, ModInfo, ModType } from './api/client';
 
 export type RowState = 'active' | 'disabled' | 'update_available' | 'incompatible' | 'available';
 
@@ -46,8 +46,8 @@ const NEW_WINDOW_MS = NEW_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
 export interface FilterContext {
 	favorites: ReadonlySet<number>;
-	/** Names of the disabled mods, lowercased. */
-	disabled: ReadonlySet<string>;
+	/** Catalog entry ids of the disabled mods. */
+	disabled: ReadonlySet<number>;
 	/** Installed mod type per Forge id. */
 	modTypes: ReadonlyMap<number, ModType>;
 	/** Reference time for the `new` chip, in epoch milliseconds. */
@@ -92,8 +92,43 @@ export function matchesSearch(entry: CatalogEntry, search: string): boolean {
 	);
 }
 
-function isDisabled(entry: CatalogEntry, disabled: ReadonlySet<string>): boolean {
-	return disabled.has(entry.mod.name.toLowerCase());
+/**
+ * The installed mod behind each row, keyed by the entry id. The Forge id
+ * decides, because the install name often differs from the Forge display name.
+ * The name links only a mod whose Forge id no entry carries.
+ */
+export function linkInstalled(
+	entries: readonly CatalogEntry[],
+	mods: readonly ModInfo[]
+): Map<number, ModInfo> {
+	const entryIds = new Set(entries.map((entry) => String(entry.mod.id)));
+	const present = mods.filter((mod) => mod.state !== 'removed');
+	const byForgeId = new Map(present.map((mod) => [mod.forge_id, mod] as const));
+	const byName = new Map(
+		present
+			.filter((mod) => !entryIds.has(mod.forge_id))
+			.map((mod) => [mod.name.toLowerCase(), mod] as const)
+	);
+	const linked = new Map<number, ModInfo>();
+	for (const { mod } of entries) {
+		const installed = byForgeId.get(String(mod.id)) ?? byName.get(mod.name.toLowerCase());
+		if (installed !== undefined) {
+			linked.set(mod.id, installed);
+		}
+	}
+	return linked;
+}
+
+export function disabledIds(
+	entries: readonly CatalogEntry[],
+	mods: readonly ModInfo[]
+): Set<number> {
+	const linked = [...linkInstalled(entries, mods)];
+	return new Set(linked.filter(([, mod]) => mod.state === 'disabled').map(([id]) => id));
+}
+
+function isDisabled(entry: CatalogEntry, disabled: ReadonlySet<number>): boolean {
+	return disabled.has(entry.mod.id);
 }
 
 export const CHIP_PREDICATES: Record<
@@ -189,9 +224,9 @@ export function categoriesOf(entries: readonly CatalogEntry[]): string[] {
 
 /**
  * The state chip of a row. Disabled mods are not part of the catalog join, so
- * their names are matched against the lowercased names of the disabled mods.
+ * `disabled` names their rows, see `disabledIds`.
  */
-export function rowState(entry: CatalogEntry, disabled: ReadonlySet<string>): RowState {
+export function rowState(entry: CatalogEntry, disabled: ReadonlySet<number>): RowState {
 	if (isDisabled(entry, disabled)) {
 		return 'disabled';
 	}

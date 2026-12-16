@@ -1,5 +1,5 @@
 import type { CatalogEntry, ModInfo, UpdatesReport } from './api/client';
-import { rowState } from './modfilter';
+import { disabledIds, linkInstalled, rowState } from './modfilter';
 
 export interface UpdateTarget {
 	name: string;
@@ -46,24 +46,15 @@ export function updatableFromCatalog(
 	entries: readonly CatalogEntry[],
 	installed: readonly ModInfo[]
 ): UpdateTarget[] {
-	const disabledMods = new Set(
-		installed.filter((mod) => mod.state === 'disabled').map((mod) => mod.name.toLowerCase())
-	);
-	const byForgeId = new Map(
-		installed.filter((mod) => mod.forge_id !== '').map((mod) => [mod.forge_id, mod] as const)
-	);
-	const byName = new Map(installed.map((mod) => [mod.name.toLowerCase(), mod] as const));
+	const disabled = disabledIds(entries, installed);
+	const linked = linkInstalled(entries, installed);
 	return entries
-		.filter((entry) => rowState(entry, disabledMods) === 'update_available')
-		.map((entry) => {
-			const mod =
-				byForgeId.get(String(entry.mod.id)) ?? byName.get(entry.mod.name.toLowerCase());
-			return {
-				name: mod?.name ?? entry.mod.name,
-				installedVersion: entry.installed_version ?? '',
-				newVersion: entry.latest_version?.version ?? ''
-			};
-		});
+		.filter((entry) => rowState(entry, disabled) === 'update_available')
+		.map((entry) => ({
+			name: linked.get(entry.mod.id)?.name ?? entry.mod.name,
+			installedVersion: entry.installed_version ?? '',
+			newVersion: entry.latest_version?.version ?? ''
+		}));
 }
 
 /**

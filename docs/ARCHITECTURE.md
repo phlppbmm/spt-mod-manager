@@ -1682,7 +1682,7 @@ not read from a live install — the first live run should confirm it.
   confirmation (mod + deps + sizes), RPC progress via Tauri event listener,
   force-retry dialogs rendering conflicts/residues/partial installs. Rows linked
   to installed mods BY FORGE ID first (trailer name ≠ catalog display name!),
-  name fallback; all actions use the installed trailer name.
+  name fallback only for a mod no row carries the id of; all actions use the installed trailer name.
 - Detail dialog (click the mod name): stats, category/flag tags, license and
   source links, dates, description, version table with per-version Fika
   compatibility (compatible/incompatible shown as tags).
@@ -1970,9 +1970,12 @@ there lists what is implemented and what is not. What exists:
   entry as compatible unconditionally: the "empty constraint counts as
   incompatible" rule exists to keep old hub imports out of the Forge list and
   has no bearing on a mod that is already installed, and without the exception
-  the default Compatibility pill would hide it. `ModsView` maps the mod type of
-  these rows through the entry id instead of the Forge id, so the Client/Server
-  filters work for them as well.
+  the default Compatibility pill would hide it.
+- `linkInstalled` (`modfilter.ts`) is the one link between rows and installed
+  mods, for the row state, the filters, the mod type and every action: the Forge
+  id decides, and the name links only a mod whose Forge id no row carries. A
+  disabled mod therefore keeps its row even when its own name differs from the
+  one on the Forge.
 - Bulk actions reuse the per-row RPCs `enable_mod`, `disable_mod` and
   `update_mod` sequentially; there is no multi-row RPC. Two mod operations at
   once would queue on the backend lock for minutes. Failures are collected and

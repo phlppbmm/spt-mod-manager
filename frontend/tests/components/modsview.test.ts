@@ -308,6 +308,127 @@ describe('bulk actions', () => {
 	});
 });
 
+describe('a disabled mod whose own name differs from its Forge name', () => {
+	const entry = catalogEntry({ mod: catalogMod({ id: 47, name: 'Forge Name' }) });
+	const mod = modInfo({ name: 'own-name', forge_id: '47', state: 'disabled' });
+
+	function row(name: string): HTMLElement {
+		const found = screen.getByRole('checkbox', { name: `Select ${name}` }).closest('[role="row"]');
+		if (!(found instanceof HTMLElement)) {
+			throw new Error(`no row for ${name}`);
+		}
+		return found;
+	}
+
+	it('shows as disabled and is enabled by its own name', async () => {
+		const user = userEvent.setup();
+		stubView({ catalog: [alpha, entry], mods: [mod] });
+		rpc.returns('enable_mod', { name: 'own-name', state: 'enabled' });
+		mount();
+
+		await screen.findByLabelText('Select Forge Name');
+		expect(within(row('Forge Name')).getByText('Disabled')).toBeInTheDocument();
+		expect(within(row('Alpha')).getByText('Not installed')).toBeInTheDocument();
+		await user.click(within(row('Forge Name')).getAllByRole('button', { name: 'Enable' })[0]);
+
+		expect(rpc.payloads('enable_mod')).toEqual([{ path: GAME_DIR, name: 'own-name' }]);
+	});
+
+	it('is removed by its own name', async () => {
+		const user = userEvent.setup();
+		stubView({ catalog: [entry], mods: [mod] });
+		rpc.returns('plan_profile_cleanup', { removals: [], untouched: [] });
+		rpc.returns('remove_mod', { name: 'own-name' });
+		mount();
+
+		await screen.findByLabelText('Select Forge Name');
+		await user.click(within(row('Forge Name')).getByRole('button', { name: 'Remove' }));
+		const dialog = await screen.findByRole('dialog', { name: 'Remove Forge Name?' });
+		await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+
+		expect(rpc.payloads('remove_mod')).toEqual([
+			{ path: GAME_DIR, name: 'own-name', force: false, clean_profiles: false }
+		]);
+	});
+
+	it('is enabled by its own name through the selection', async () => {
+		const user = userEvent.setup();
+		stubView({ catalog: [entry], mods: [mod] });
+		rpc.returns('enable_mod', { name: 'own-name', state: 'enabled' });
+		mount();
+
+		await user.click(await screen.findByRole('checkbox', { name: 'Select Forge Name' }));
+		await user.click(await screen.findByRole('button', { name: 'Enable (1)' }));
+
+		expect(rpc.payloads('enable_mod')).toEqual([{ path: GAME_DIR, name: 'own-name' }]);
+	});
+
+	it.each(['Installed', 'Disabled'])('is listed under the %s state filter', async (option) => {
+		const user = userEvent.setup();
+		stubView({ catalog: [alpha, entry], mods: [mod] });
+		mount();
+
+		await screen.findByLabelText('Select Alpha');
+		await user.click(screen.getByRole('button', { name: 'Add filter' }));
+		await user.click(await screen.findByRole('button', { name: 'State' }));
+		const popover = await screen.findByRole('dialog', { name: 'Filter by State' });
+		await user.click(within(popover).getByRole('radio', { name: new RegExp(`^${option}`) }));
+		await user.click(within(popover).getByRole('button', { name: 'Apply' }));
+
+		await vi.waitFor(() => {
+			expect(screen.queryByLabelText('Select Alpha')).toBeNull();
+		});
+		expect(screen.queryByLabelText('Select Forge Name')).toBeInTheDocument();
+	});
+
+	it('is no "Update all" target even when a newer version is out', async () => {
+		const outdated = { ...entry, state: 'update_available' as const, installed_version: '1.0.0' };
+		stubView({ catalog: [outdated], mods: [mod] });
+		const recorded = mount();
+
+		await screen.findByLabelText('Select Forge Name');
+
+		expect(recorded.updatable.at(-1)).toEqual([]);
+	});
+});
+
+describe('a disabled mod that shares its name with a catalog row', () => {
+	it('leaves that row alone when its Forge id has a row of its own', async () => {
+		stubView({
+			catalog: [alpha, catalogEntry({ mod: catalogMod({ id: 99, name: 'Renamed' }) })],
+			mods: [modInfo({ name: 'alpha', forge_id: '99', state: 'disabled' })]
+		});
+		mount();
+
+		await screen.findByLabelText('Select Alpha');
+
+		const [, alphaRow, renamedRow] = screen.getAllByRole('row');
+		expect(within(alphaRow).getByText('Not installed')).toBeInTheDocument();
+		expect(within(alphaRow).getByRole('button', { name: 'Install' })).toBeInTheDocument();
+		expect(within(renamedRow).getByText('Disabled')).toBeInTheDocument();
+	});
+
+	it.each([
+		{ id: 'it carries no Forge id', forgeId: '' },
+		{ id: 'no row carries its Forge id', forgeId: '99' }
+	])('shows that row as disabled and offers Enable when $id', async ({ forgeId }) => {
+		const user = userEvent.setup();
+		stubView({
+			catalog: [alpha],
+			mods: [modInfo({ name: 'alpha', forge_id: forgeId, state: 'disabled' })]
+		});
+		rpc.returns('enable_mod', { name: 'alpha', state: 'enabled' });
+		mount();
+
+		await screen.findByLabelText('Select Alpha');
+		const [, alphaRow] = screen.getAllByRole('row');
+		expect(within(alphaRow).getByText('Disabled')).toBeInTheDocument();
+		await user.click(within(alphaRow).getAllByRole('button', { name: 'Enable' })[0]);
+
+		expect(rpc.payloads('enable_mod')).toEqual([{ path: GAME_DIR, name: 'alpha' }]);
+	});
+});
+
 describe('quick tabs', () => {
 	it('narrows the rows to the installed mods and marks the tab as the current one', async () => {
 		const user = userEvent.setup();

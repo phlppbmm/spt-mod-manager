@@ -4,6 +4,7 @@ import {
 	NEW_WINDOW_DAYS,
 	categoriesOf,
 	chipCounts,
+	disabledIds,
 	filterEntries,
 	isCompatible,
 	isFavorite,
@@ -12,7 +13,7 @@ import {
 	sortEntries
 } from './modfilter';
 import type { ChipId, FilterContext, ModFilter } from './modfilter';
-import type { CatalogEntry, CatalogMod, CatalogVersion, ModType } from './api/client';
+import type { CatalogEntry, CatalogMod, CatalogVersion, ModInfo, ModType } from './api/client';
 
 let nextId = 1;
 
@@ -75,13 +76,31 @@ function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
 	};
 }
 
+function makeModInfo(overrides: Partial<ModInfo> = {}): ModInfo {
+	return {
+		name: 'Some Mod',
+		version: '1.0.0',
+		mod_type: 'client',
+		author: 'Some Author',
+		spt_range: '~3.9.0',
+		state: 'disabled',
+		commit: 'abc123',
+		date: '2026-01-01T00:00:00Z',
+		forge_id: '',
+		forge_version_id: '',
+		guid: 'com.example.somemod',
+		source: '',
+		...overrides
+	};
+}
+
 const NOW = Date.parse('2026-01-15T00:00:00Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function makeContext(overrides: Partial<FilterContext> = {}): FilterContext {
 	return {
 		favorites: new Set<number>(),
-		disabled: new Set<string>(),
+		disabled: new Set<number>(),
 		modTypes: new Map<number, ModType>(),
 		now: NOW,
 		...overrides
@@ -229,29 +248,29 @@ describe('CHIP_PREDICATES.installed', () => {
 		{
 			id: 'state installed, not in the disabled set',
 			state: 'installed' as const,
-			disabled: [] as string[],
+			disabled: [] as number[],
 			expected: true
 		},
 		{
 			id: 'state update_available, not in the disabled set',
 			state: 'update_available' as const,
-			disabled: [] as string[],
+			disabled: [] as number[],
 			expected: true
 		},
 		{
 			id: 'state available, not in the disabled set',
 			state: 'available' as const,
-			disabled: [] as string[],
+			disabled: [] as number[],
 			expected: false
 		},
 		{
-			id: 'state available but the name is in the disabled set (disabled mods drop out of the join)',
+			id: 'state available but the id is in the disabled set (disabled mods drop out of the join)',
 			state: 'available' as const,
-			disabled: ['a'],
+			disabled: [47],
 			expected: true
 		}
 	])('is $expected for $id', ({ state, disabled, expected }) => {
-		const entry = makeEntry({ mod: makeMod({ name: 'A' }), state });
+		const entry = makeEntry({ mod: makeMod({ id: 47 }), state });
 		const context = makeContext({ disabled: new Set(disabled) });
 		expect(CHIP_PREDICATES.installed(entry, context)).toBe(expected);
 	});
@@ -262,19 +281,19 @@ describe('CHIP_PREDICATES.update_available', () => {
 		{
 			id: 'update_available and not disabled',
 			state: 'update_available' as const,
-			disabled: [] as string[],
+			disabled: [] as number[],
 			expected: true
 		},
 		{
 			id: 'update_available but disabled (disabled wins in rowState)',
 			state: 'update_available' as const,
-			disabled: ['a'],
+			disabled: [47],
 			expected: false
 		},
 		{ id: 'installed with no update', state: 'installed' as const, disabled: [], expected: false },
 		{ id: 'not installed', state: 'available' as const, disabled: [], expected: false }
 	])('is $expected for $id', ({ state, disabled, expected }) => {
-		const entry = makeEntry({ mod: makeMod({ name: 'A' }), state });
+		const entry = makeEntry({ mod: makeMod({ id: 47 }), state });
 		const context = makeContext({ disabled: new Set(disabled) });
 		expect(CHIP_PREDICATES.update_available(entry, context)).toBe(expected);
 	});
@@ -282,11 +301,11 @@ describe('CHIP_PREDICATES.update_available', () => {
 
 describe('CHIP_PREDICATES.disabled', () => {
 	it.each([
-		{ disabled: ['a'], expected: true },
-		{ disabled: ['b'], expected: false },
+		{ disabled: [47], expected: true },
+		{ disabled: [48], expected: false },
 		{ disabled: [], expected: false }
 	])('is $expected for disabled=$disabled', ({ disabled, expected }) => {
-		const entry = makeEntry({ mod: makeMod({ name: 'A' }) });
+		const entry = makeEntry({ mod: makeMod({ id: 47 }) });
 		const context = makeContext({ disabled: new Set(disabled) });
 		expect(CHIP_PREDICATES.disabled(entry, context)).toBe(expected);
 	});
@@ -572,82 +591,148 @@ describe('categoriesOf', () => {
 	});
 });
 
+describe('disabledIds', () => {
+	it.each([
+		{
+			id: 'a disabled mod is found by its Forge id although its own name differs',
+			mods: [makeModInfo({ name: 'own-name', forge_id: '47' })],
+			expected: [47]
+		},
+		{
+			id: 'a disabled mod without a Forge id is found by its name in any casing',
+			mods: [makeModInfo({ name: 'fOO bAR', forge_id: '' })],
+			expected: [47]
+		},
+		{
+			id: 'a disabled mod whose Forge id has a row of its own is not found by a shared name',
+			mods: [makeModInfo({ name: 'Foo Bar', forge_id: '99' })],
+			expected: [99]
+		},
+		{
+			id: 'a disabled mod whose Forge id no row carries is found by its name',
+			mods: [makeModInfo({ name: 'Foo Bar', forge_id: '1234' })],
+			expected: [47]
+		},
+		{
+			id: 'a removed mod with the same Forge id does not hide the disabled one',
+			mods: [
+				makeModInfo({ name: 'own-name', forge_id: '47' }),
+				makeModInfo({ name: 'former-name', forge_id: '47', state: 'removed' })
+			],
+			expected: [47]
+		},
+		{
+			id: 'an installed mod is not disabled, whether linked by Forge id or by name',
+			mods: [
+				makeModInfo({ name: 'own-name', forge_id: '47', state: 'installed' }),
+				makeModInfo({ name: 'Other Mod', forge_id: '', state: 'installed' })
+			],
+			expected: []
+		},
+		{
+			id: 'the mod with the Forge id wins over a disabled one that only shares the name',
+			mods: [
+				makeModInfo({ name: 'Foo Bar', forge_id: '' }),
+				makeModInfo({ name: 'own-name', forge_id: '47', state: 'installed' })
+			],
+			expected: []
+		},
+		{
+			id: 'several disabled mods are each linked their own way',
+			mods: [
+				makeModInfo({ name: 'own-name', forge_id: '47' }),
+				makeModInfo({ name: 'Other Mod', forge_id: '' })
+			],
+			expected: [47, 48]
+		},
+		{ id: 'no mod is installed', mods: [], expected: [] }
+	])('$id', ({ mods, expected }) => {
+		const entries = [
+			makeEntry({ mod: makeMod({ id: 47, name: 'Foo Bar' }) }),
+			makeEntry({ mod: makeMod({ id: 48, name: 'Other Mod' }) }),
+			makeEntry({ mod: makeMod({ id: 99, name: 'Renamed' }) })
+		];
+
+		expect(disabledIds(entries, mods)).toEqual(new Set(expected));
+	});
+
+	it.each([
+		{ id: 'without a Forge id', forgeId: '' },
+		{ id: 'with a Forge id the catalog does not know', forgeId: '1234' }
+	])('keys a disabled mod $id by the id of its local row', ({ forgeId }) => {
+		const own = makeEntry({
+			mod: makeMod({ id: -42, name: 'My Own Mod' }),
+			state: 'installed',
+			latest_version: null,
+			local: true
+		});
+
+		const ids = disabledIds([own], [makeModInfo({ name: 'My Own Mod', forge_id: forgeId })]);
+
+		expect(ids).toEqual(new Set([-42]));
+	});
+});
+
 describe('rowState', () => {
 	it.each([
 		{
-			id: 'an installed mod whose name is in the disabled set',
+			id: 'an installed mod whose id is in the disabled set',
 			state: 'installed' as const,
 			latestVersion: makeVersion(),
-			disabled: ['foo bar'],
-			name: 'Foo Bar',
+			disabled: [47],
 			expected: 'disabled'
 		},
 		{
 			id: 'a disabled mod that also has an update available (disabled wins)',
 			state: 'update_available' as const,
 			latestVersion: makeVersion(),
-			disabled: ['foo bar'],
-			name: 'Foo Bar',
-			expected: 'disabled'
-		},
-		{
-			id: 'an entry whose casing differs from the (already-lowercased) disabled set entry',
-			state: 'installed' as const,
-			latestVersion: makeVersion(),
-			disabled: ['foo bar'],
-			name: 'FOO BAR',
+			disabled: [47],
 			expected: 'disabled'
 		},
 		{
 			id: 'an update-available mod that is not disabled',
 			state: 'update_available' as const,
 			latestVersion: makeVersion(),
-			disabled: [],
-			name: 'Foo Bar',
+			disabled: [] as number[],
 			expected: 'update_available'
 		},
 		{
 			id: 'an installed mod that is not disabled and has no update',
 			state: 'installed' as const,
 			latestVersion: makeVersion(),
-			disabled: [],
-			name: 'Foo Bar',
+			disabled: [] as number[],
 			expected: 'active'
 		},
 		{
 			id: 'an available entry with no latest_version',
 			state: 'available' as const,
 			latestVersion: null,
-			disabled: [],
-			name: 'Foo Bar',
+			disabled: [] as number[],
 			expected: 'incompatible'
 		},
 		{
 			id: 'an available entry with a latest_version',
 			state: 'available' as const,
 			latestVersion: makeVersion(),
-			disabled: [],
-			name: 'Foo Bar',
+			disabled: [] as number[],
 			expected: 'available'
 		},
 		{
-			id: 'an installed mod with only an unrelated name in the disabled set',
+			id: 'an installed mod with only an unrelated id in the disabled set',
 			state: 'installed' as const,
 			latestVersion: makeVersion(),
-			disabled: ['some other mod'],
-			name: 'Foo Bar',
+			disabled: [48],
 			expected: 'active'
 		},
 		{
 			id: 'an installed mod with an empty disabled set',
 			state: 'installed' as const,
 			latestVersion: makeVersion(),
-			disabled: [],
-			name: 'Foo Bar',
+			disabled: [] as number[],
 			expected: 'active'
 		}
-	])('is "$expected" for $id', ({ state, latestVersion, disabled, name, expected }) => {
-		const entry = makeEntry({ mod: makeMod({ name }), state, latest_version: latestVersion });
+	])('is "$expected" for $id', ({ state, latestVersion, disabled, expected }) => {
+		const entry = makeEntry({ mod: makeMod({ id: 47 }), state, latest_version: latestVersion });
 		expect(rowState(entry, new Set(disabled))).toBe(expected);
 	});
 });

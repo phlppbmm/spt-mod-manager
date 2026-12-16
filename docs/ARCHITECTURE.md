@@ -520,7 +520,7 @@ before. The operation is refused with `GameRunningError` while the game runs.
   A lost `HEAD` goes to the newest readable commit in `.git/logs/HEAD`, and what
   the lost commit brought is taken from the index. Where the state before is a
   substitute, files are renamed to `<name>.kept` instead of deleted or replaced.
-  Profiles and `BepInEx/config/` stay as they are when only `HEAD` is lost.
+  Profiles and settings in `BepInEx/config/` that are there stay as they are then.
   Emptied files in `.git/objects` are deleted first, because git would take them
   for the content and never write it again. A file whose
   recorded content is damaged stays as it is and is named. The player is told

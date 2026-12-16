@@ -265,6 +265,28 @@ def test_losing_the_commit_an_interrupted_operation_started_from_keeps_the_files
     assert (game / preset).read_text(encoding="utf-8") == "hours of tuning"
 
 
+@pytest.mark.parametrize("name", ["disable", "update"])
+def test_losing_the_automatic_snapshot_of_an_interrupted_operation_keeps_the_progress(
+    game: Path, operations: dict[str, Operation], tmp_path: Path, name: str
+) -> None:
+    """Play, interrupt an operation, then lose the snapshot it had made first.
+
+    Only older profiles and settings are recorded then. The ones in the folder
+    are the newest there are, so they stay in use, and the next operation works.
+    """
+    setting = "BepInEx/config/plugin.cfg"
+    played = {PROFILE: '{"level": 42}', setting: "tuned"}
+    write_files(game, played)
+    interrupt_halfway(_scenario(game, operations[name], tmp_path / "scratch"))
+    lose(game, noted(game)["before_commit"])
+
+    told, problems = settle(game, disable_neighbour)
+
+    assert not problems
+    assert is_plain(told)
+    assert {file: (game / file).read_text(encoding="utf-8") for file in played} == played
+
+
 def _lose_nothing(root: Path) -> None:
     """Leave every record as it is."""
     assert marker(root).exists()

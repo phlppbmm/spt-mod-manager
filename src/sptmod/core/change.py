@@ -314,16 +314,9 @@ def recover(repo: Repo) -> None:
         repo.drop_staged_changes()
         return
     change = f"The last change ({switch.operation})" if switch.operation else "The last change"
-    is_finished = marked is None or marked.before_commit not in ("", repo.head(), switch.before_commit)
     found = _Findings()
     try:
-        _roll_back(
-            repo,
-            switch,
-            found,
-            is_exact=marked is not None and switch.before_tree == marked.before_tree,
-            left_alone=(detect_layout(repo.path).profiles_dir, BEPINEX_CONFIG_DIR) if is_finished else (),
-        )
+        _roll_back(repo, switch, found, is_exact=marked is not None and switch.before_tree == marked.before_tree)
         if is_lost:
             _replace_lost_head(repo, switch.before_commit)
     except (OSError, _StoppedError) as error:
@@ -568,9 +561,7 @@ def _moved_dir(repo: Repo) -> Path:
     return repo.scratch_dir() / _MOVED_DIR_NAME
 
 
-def _roll_back(
-    repo: Repo, switch: _Switch, found: _Findings, *, is_exact: bool = True, left_alone: Sequence[Path] = ()
-) -> None:
+def _roll_back(repo: Repo, switch: _Switch, found: _Findings, *, is_exact: bool = True) -> None:
     """Undo ``switch`` and add to ``found`` what the player has to know.
 
     A file the switch wrote is only touched while it holds what the switch put
@@ -581,13 +572,18 @@ def _roll_back(
     a file whose recorded content is damaged stays as it is.
 
     Unless the state before ``is_exact``, it does not know everything the player
-    had done, so nothing is deleted or replaced but renamed as well. What is in
-    the folders ``left_alone`` stays as it is.
+    had done, so nothing is deleted or replaced but renamed as well. Profiles
+    and settings in ``BepInEx/config`` that are there stay as they are.
     """
     before = repo.tree(switch.before_tree)
     after = repo.tree(switch.after_tree) if switch.after_tree else {}
+    profiles = detect_layout(repo.path).profiles_dir
     touched = [
-        path for path in _differences(before, after) if not any(path.is_relative_to(folder) for folder in left_alone)
+        path
+        for path in _differences(before, after)
+        if is_exact
+        or not os.path.lexists(repo.path / path)
+        or not (path.is_relative_to(profiles) or path.is_relative_to(BEPINEX_CONFIG_DIR))
     ]
     moved = [
         file.relative_to(_moved_dir(repo))
@@ -595,7 +591,6 @@ def _roll_back(
         if file.is_symlink() or not file.is_dir()
     ]
     on_disk = repo.store_files([*touched, *moved], store=False)
-    profiles = detect_layout(repo.path).profiles_dir
     switched = {
         path
         for path in touched

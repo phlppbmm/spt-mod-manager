@@ -211,7 +211,7 @@ jobs:
       - name: Drive the packaged app
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y webkitgtk-webdriver xvfb
+          sudo apt-get install -y webkit2gtk-driver xvfb
           uv run --isolated --locked --only-group blackbox pytest apptest \
             --app-package="$(ls target/release/bundle/deb/*.deb)" --app-artifacts=apptest-evidence
       - uses: actions/upload-artifact@v7

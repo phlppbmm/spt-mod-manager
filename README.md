@@ -47,6 +47,7 @@ Download the package for your system from this repository's releases page:
 
 Requirements:
 
+- On Linux, glibc 2.38 or newer, as in Ubuntu 24.04 or Debian 13.
 - `git` on the `PATH`. On Windows, install [Git for Windows](https://git-scm.com/download/win) and
   keep the setup option *"Git from the command line and also from 3rd-party software"*. The `.deb`
   package declares `git` as a dependency.

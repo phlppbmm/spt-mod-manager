@@ -28,7 +28,6 @@ from sptmod.core.errors import (
     ConflictError,
     DependencyError,
 )
-from sptmod.core.forge.catalog import Catalog
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
 from sptmod.core.game_dir import (
     GameLayout,
@@ -133,7 +132,7 @@ class UpdatesReport:
     """What :func:`check_updates` found for the installed mods.
 
     ``skipped`` names the active mods that were not queried at all because
-    neither their Forge ID nor the catalog identifies them on Forge.
+    they carry no Forge ID.
     """
 
     spt_version: str
@@ -173,10 +172,10 @@ def check_updates(
     """Ask Forge which of the mods installed in ``path`` have newer versions.
 
     Queries ``/mods/updates`` with one ``identifier:version`` pair per active
-    mod, identified by its ``Mod-Forge-Id`` or, without one, by the Forge ID
-    the catalog matches its name to. Active mods neither identifies are
-    reported as ``skipped`` instead of being queried. ``names`` restricts the
-    query to those mods, matched case-insensitively.
+    mod, identified by its ``Mod-Forge-Id``. Active mods without one are
+    reported as ``skipped`` instead of being queried, also when a Forge mod has
+    the same name: that may be a fork of the player's own. ``names`` restricts
+    the query to those mods, matched case-insensitively.
 
     The report keeps the four answers of the endpoint apart, so a caller can
     show blocked updates and mods without a version for the installed SPT
@@ -186,7 +185,7 @@ def check_updates(
     Args:
         path: The tracked game directory.
         names: The mods to check; without it every active mod.
-        db_path: Catalog database path; defaults to :func:`default_db_path`.
+        db_path: Accepted for the RPC contract; the catalog is not consulted.
         client: Forge API client; a default one is built when omitted.
 
     Returns:
@@ -200,10 +199,11 @@ def check_updates(
         ForgeApiError: the Forge API answered with an error envelope.
         GitError: git failed.
     """
+    del db_path
     if client is not None:
-        return _query_updates(path, names, db_path, client)
+        return _query_updates(path, names, client)
     with ForgeClient() as owned:
-        return _query_updates(path, names, db_path, owned)
+        return _query_updates(path, names, owned)
 
 
 def update_mod(
@@ -239,7 +239,7 @@ def update_mod(
         force: Update despite conflicts, missing dependencies or an
             incompatible SPT version.
         progress: Optional callback for download and install progress.
-        db_path: Catalog database path; defaults to :func:`default_db_path`.
+        db_path: Accepted for the RPC contract; the catalog is not consulted.
         client: Forge API client; a default one is built when omitted.
 
     Returns:
@@ -267,16 +267,16 @@ def update_mod(
         ForgeApiError: the Forge API answered with an error envelope.
         GitError: git failed.
     """
+    del db_path
     if client is not None:
-        return _apply_update(path, name, force, progress, db_path, client)
+        return _apply_update(path, name, force, progress, client)
     with ForgeClient() as owned:
-        return _apply_update(path, name, force, progress, db_path, owned)
+        return _apply_update(path, name, force, progress, owned)
 
 
 def _query_updates(
     path: Path,
     names: Sequence[str] | None,
-    db_path: Path | None,
     client: ForgeClient,
 ) -> UpdatesReport:
     version = required_spt_version(path)
@@ -286,14 +286,11 @@ def _query_updates(
 
     identified: dict[str, ModInfo] = {}
     skipped: list[str] = []
-    with Catalog(db_path) as catalog:
-        for mod in active:
-            cached = None if mod.forge_id else catalog.find_mod(mod.name)
-            forge_id = mod.forge_id or (str(cached.id) if cached else "")
-            if not forge_id:
-                skipped.append(mod.name)
-                continue
-            identified[forge_id] = mod
+    for mod in active:
+        if mod.forge_id:
+            identified[mod.forge_id] = mod
+        else:
+            skipped.append(mod.name)
 
     if not identified:
         return UpdatesReport(spt_version=version, skipped=skipped)
@@ -363,7 +360,6 @@ def _apply_update(
     name: str,
     force: bool,
     progress: Progress | None,
-    db_path: Path | None,
     client: ForgeClient,
 ) -> UpdateResult:
     game_layout = detect_layout(path)
@@ -371,7 +367,7 @@ def _apply_update(
     mod = _active_mod(repo, name)
     check_installable(repo)
 
-    report = _query_updates(path, [mod.name], db_path, client)
+    report = _query_updates(path, [mod.name], client)
     candidate = next(
         (entry for entry in report.available if entry.name == mod.name), None
     )
@@ -542,6 +538,8 @@ def _check_update_conflicts(
 
 def _no_update_notice(mod: ModInfo, report: UpdatesReport) -> str:
     """Explain why an update of ``mod`` is a no-op."""
+    if mod.name in report.skipped:
+        return f"{mod.name} is not linked to a Forge mod, so there are no updates for it."
     blocked = next((entry for entry in report.blocked if entry.name == mod.name), None)
     if blocked is not None:
         blockers = ", ".join(blocked.blocking_mods)

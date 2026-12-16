@@ -1,6 +1,7 @@
 """Tests for Catalog.classify: joining the cache with installed mods."""
 
 import httpx
+import pytest
 import respx
 
 from fixture_types import ClientFactory
@@ -139,26 +140,58 @@ def test_classify_matches_installed_mod_by_forge_id_and_detects_update(
     assert alpha_entry.latest_version.version == "1.1.0"
 
 
-def test_classify_matches_installed_mod_by_name_case_insensitively(
-    catalog: Catalog, client_factory: ClientFactory, respx_router: respx.MockRouter
+@pytest.mark.parametrize(
+    "forge_id",
+    [pytest.param("", id="without-a-forge-id"), pytest.param("999", id="linked-to-another-forge-mod")],
+)
+def test_classify_never_offers_an_update_to_a_mod_matched_by_name_alone(
+    catalog: Catalog, client_factory: ClientFactory, respx_router: respx.MockRouter, forge_id: str
 ) -> None:
-    """classify() falls back to name matching when forge_id missing.
+    """A mod sharing only its name with a cached one is shown as installed, never as updatable.
 
-    Installed mod with forge_id="999" (no match) and name="beta mod" matches
-    cached Beta Mod (id=11) by name case-insensitively. Result:
-    state="installed", installed_version="2.0.0".
+    "alpha mod" 1.0.0 matches the cached Alpha Mod (id=10) case-insensitively,
+    which has the newer version 1.1.0. It may be the player's own fork, and
+    "Update all" reads this state, so ``update_available`` would overwrite it.
     """
     _seed_classify_mods(client_factory, respx_router, catalog)
-    installed = [
-        # forge_id deliberately does not match any cached mod id.
-        make_mod_info(forge_id="999", name="beta mod", version="2.0.0")
-    ]
 
-    entries = catalog.classify(installed)
+    entries = catalog.classify([make_mod_info(forge_id=forge_id, name="alpha mod", version="1.0.0")])
 
-    beta_entry = next(e for e in entries if e.mod.id == 11)
-    assert beta_entry.state == "installed"
-    assert beta_entry.installed_version == "2.0.0"
+    alpha_entry = next(e for e in entries if e.mod.id == 10)
+    assert (alpha_entry.state, alpha_entry.installed_version) == ("installed", "1.0.0")
+
+
+@pytest.mark.parametrize(
+    ("forge_id", "compatible_with", "installed_rows"),
+    [
+        pytest.param("13", None, {13: "installed"}, id="own-row-up-to-date"),
+        pytest.param("11", None, {11: "update_available"}, id="own-row-updatable"),
+        pytest.param("12", "3.8.5", {}, id="own-row-without-a-compatible-version"),
+    ],
+)
+def test_classify_never_matches_a_mod_with_a_row_of_its_own_by_name(
+    catalog: Catalog,
+    client_factory: ClientFactory,
+    respx_router: respx.MockRouter,
+    forge_id: str,
+    compatible_with: str | None,
+    installed_rows: dict[int, str],
+) -> None:
+    """A mod linked to one cached mod leaves another one of the same name available.
+
+    The installed "alpha mod" 1.0.0 carries the Forge id of Delta, Beta or
+    Gamma Mod, so it is that mod and not the cached Alpha Mod (id=10), which
+    the player can still install. That holds as well while the compatibility
+    filter hides the row it is linked to: Gamma Mod has no version for 3.8.5.
+    """
+    _seed_classify_mods(client_factory, respx_router, catalog)
+    installed = [make_mod_info(forge_id=forge_id, name="alpha mod", version="1.0.0")]
+
+    entries = catalog.classify(installed, compatible_with=compatible_with)
+
+    alpha_entry = next(e for e in entries if e.mod.id == 10)
+    assert (alpha_entry.state, alpha_entry.installed_version) == ("available", None)
+    assert {e.mod.id: e.state for e in entries if e.state != "available"} == installed_rows
 
 
 def test_classify_marks_never_installed_mods_as_available(

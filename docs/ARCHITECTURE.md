@@ -1001,9 +1001,11 @@ installed from a local source therefore carries empty `Mod-Forge-Id` and
 exactly that name and version. This is the property the feature stands on: a
 fork that inherited the upstream mod's Forge ID would be offered the upstream
 release by `update_mod` and overwritten with it. The consequence is visible in
-`check_updates`, which reports such a mod as `skipped`. The accepted cost is
-that an archive downloaded from the Forge by hand and installed with
-`sptmod install --file` is not linked for updates either; identifying it would
+`check_updates`, which reports such a mod as `skipped`, and in the catalog join:
+`Catalog.classify` links a mod by name only when no catalog row carries its Forge
+ID, and shows that row as `installed`, never as `update_available`. The accepted cost is
+that an adopted mod, or an archive downloaded from the Forge by hand and installed
+with `sptmod install --file`, is not linked for updates either; identifying it would
 mean guessing, and a wrong guess overwrites a player's own work.
 
 **Reinstalling.** A rebuild is one step for the player, and nothing on the path

@@ -404,11 +404,14 @@ class Catalog:
         """Join the cached catalog with the installed mods of the game repository.
 
         A cached mod counts as installed when its Forge ID equals the
-        ``Mod-Forge-Id`` of an installed mod; otherwise the mod names are
-        compared case-insensitively. An installed mod is
+        ``Mod-Forge-Id`` of an installed mod; otherwise its name is compared
+        case-insensitively with the installed mods whose Forge ID is missing
+        or belongs to no cached mod. A mod matched by its Forge ID is
         ``update_available`` when the newest cached version (restricted to
         compatible ones if ``compatible_with`` is set) is strictly newer than
-        the installed version. Everything else is ``available``.
+        the installed version. A mod matched by name alone may be a fork of
+        the player's own, so it is always ``installed``. Everything else is
+        ``available``.
 
         The installed mods are passed in rather than read here, so the catalog
         stays independent of the repository and service layers. Callers pass
@@ -424,17 +427,27 @@ class Catalog:
             One entry per cached mod, ordered by name.
         """
         by_forge_id = {mod.forge_id: mod for mod in installed if mod.forge_id}
-        by_name = {mod.name.casefold(): mod for mod in installed}
+        cached_ids = {str(mod.id) for mod in self._all_mods()}
+        by_name = {
+            mod.name.casefold(): mod
+            for mod in installed
+            if mod.forge_id not in cached_ids
+        }
 
         entries: list[CatalogEntry] = []
         for mod in self.search("", compatible_with=compatible_with):
             versions = self.get_versions(mod.id, compatible_with=compatible_with)
             latest = versions[0] if versions else None
-            match = by_forge_id.get(str(mod.id)) or by_name.get(mod.name.casefold())
+            linked = by_forge_id.get(str(mod.id))
+            match = linked or by_name.get(mod.name.casefold())
             if match is None:
                 entries.append(CatalogEntry(mod, "available", None, latest))
                 continue
-            newer = latest is not None and is_newer(latest.version, match.version)
+            newer = (
+                linked is not None
+                and latest is not None
+                and is_newer(latest.version, linked.version)
+            )
             entries.append(
                 CatalogEntry(
                     mod,

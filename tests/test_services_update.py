@@ -1,7 +1,7 @@
 """Tests for ``check_updates`` and ``update_mod`` of ``sptmod.core.services``.
 
 Covers the mapping of the four ``/mods/updates`` lists into ``UpdatesReport``,
-skipping active mods neither a ``Mod-Forge-Id`` nor the catalog identifies,
+skipping active mods without a ``Mod-Forge-Id``,
 the single-commit file replacement of ``update_mod`` (old files removed, new
 files added, ``BepInEx/config/`` untouched, ``Mod-Previous-Version`` trailer),
 and its no-op behaviour for blocked, incompatible or absent updates.

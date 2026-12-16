@@ -5,25 +5,29 @@ player built or adopted themselves -- there is no catalog row for it -- would be
 missing from every list the desktop app renders from that call. These tests pin
 the entries the service synthesises for such mods: what they carry, which mods
 get one, how they are identified, and that nothing offers a Forge update for
-them.
+them, nor for a fork that shares its name with a mod on the Forge.
 """
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 import respx
 
 from conftest import clean_repo_at, forge_trailers
-from fixture_types import InstallCommit, JsonDict
+from fixture_types import InstallCommit, JsonDict, MakeArchive
 from fixtures_forge import seed_catalog
-from forge_json import mod_json_with_versions
+from forge_json import current_version_json, mod_json_with_versions, success_envelope
+from game_sequences import capture
 from sptmod.core import services
 from sptmod.core.forge.catalog import CatalogEntry
 from sptmod.core.forge.client import ForgeClient
 
 _CACHED_MOD = "Cached Mod"
 _OWN_MOD = "My Own Mod"
+_FORGE_ARCHIVE_URL = "https://dl.example/cached-mod-1.1.0.zip"
 
 
 def _seeded(db_path: Path, mods: list[JsonDict] | None = None) -> None:
@@ -34,6 +38,30 @@ def _seeded(db_path: Path, mods: list[JsonDict] | None = None) -> None:
         if mods is not None
         else [mod_json_with_versions(mod_id=11, name=_CACHED_MOD, constraints=["~4.1.0"])],
     )
+
+
+def _offer_update(respx_router: respx.MockRouter, size: int = 1) -> respx.Route:
+    """Let the Forge offer 1.1.0 of the published mod to whoever asks, and return that route."""
+    update: JsonDict = {
+        "current_version": current_version_json(version_id=1100, mod_id=11, name=_CACHED_MOD, version="1.0.0"),
+        "recommended_version": {
+            "id": 1101,
+            "version": "1.1.0",
+            "link": _FORGE_ARCHIVE_URL,
+            "content_length": size,
+            "fika_compatibility": "unknown",
+            "spt_versions": ["4.1.0"],
+        },
+        "update_reason": "newer version available",
+    }
+    answer: JsonDict = {
+        "spt_version": "4.1.0",
+        "updates": [update],
+        "blocked_updates": [],
+        "up_to_date": [],
+        "incompatible_with_spt": [],
+    }
+    return respx_router.get("/mods/updates").mock(return_value=httpx.Response(200, json=success_envelope(answer)))
 
 
 def _entry(entries: list[CatalogEntry], name: str) -> CatalogEntry:
@@ -249,28 +277,111 @@ def test_an_own_mod_shows_up_without_any_catalog_cache(
     assert [entry.mod.name for entry in entries] == [_OWN_MOD]
 
 
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(_OWN_MOD, id="unknown-to-the-forge"), pytest.param(_CACHED_MOD, id="named-like-a-forge-mod")],
+)
 def test_updates_never_offer_a_forge_release_for_an_own_mod(
     fake_game_dir: Path,
     db_path: Path,
     install_commit: InstallCommit,
     client_factory: Callable[..., ForgeClient],
     respx_router: respx.MockRouter,
+    name: str,
 ) -> None:
     """The entry must not make the update check ask the Forge about the mod: it is
     reported as one the Forge does not identify, and the endpoint stays untouched.
     If the synthesised id leaked into the update path, this fails with a call for a
-    mod id the Forge never issued."""
+    mod id the Forge never issued; if the name were looked up in the catalog, it
+    fails with the Forge release of a mod that only shares its name."""
     repo = clean_repo_at(fake_game_dir)
     _seeded(db_path)
-    install_commit(repo, _OWN_MOD, "1.2.0", mod_type="server")
+    install_commit(repo, name, "1.0.0", mod_type="server")
     services.browse_catalog(fake_game_dir, db_path=db_path)
-    updates = respx_router.get("/mods/updates")
+    updates = _offer_update(respx_router)
 
     report = services.check_updates(fake_game_dir, db_path=db_path, client=client_factory())
 
-    assert report.skipped == [_OWN_MOD]
+    assert report.skipped == [name]
     assert not report.available
     assert not updates.called
+
+
+def test_updating_a_fork_named_like_a_forge_mod_leaves_its_files_alone(
+    fake_game_dir: Path,
+    db_path: Path,
+    install_commit: InstallCommit,
+    make_archive: MakeArchive,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+) -> None:
+    """The Forge offers a newer, downloadable version of a mod with the fork's name.
+
+    Updating the fork has to be a no-op that says why: were the name taken for
+    the Forge mod, the player's own work would be replaced by that download.
+    The Forge is never asked, so the notice must not say that it reported anything.
+    """
+    repo = clean_repo_at(fake_game_dir)
+    _seeded(db_path)
+    install_commit(
+        repo, _CACHED_MOD, "1.0.0", mod_type="server", files={"SPT/user/mods/Fork/mine.js": "my own work"}
+    )
+    package = json.dumps({"name": _CACHED_MOD, "version": "1.1.0", "author": "Acme"})
+    published = make_archive({"SPT/user/mods/Fork/package.json": package}, "zip").read_bytes()
+    updates = _offer_update(respx_router, len(published))
+    respx_router.get(_FORGE_ARCHIVE_URL).mock(return_value=httpx.Response(200, content=published))
+    before = capture(fake_game_dir)
+
+    result = services.update_mod(fake_game_dir, _CACHED_MOD, db_path=db_path, client=client_factory())
+
+    assert (result.previous_version, result.version, result.commit) == ("1.0.0", "", "")
+    assert _CACHED_MOD in result.notice
+    assert "not linked to a Forge mod" in result.notice
+    assert "report" not in result.notice
+    assert not capture(fake_game_dir).differences(before)
+    assert not updates.called
+
+
+def _browsed(path: Path, db_path: Path) -> list[CatalogEntry]:
+    """Return the entries of the desktop app's mod list."""
+    return services.browse_catalog(path, db_path=db_path)
+
+
+def _searched(path: Path, db_path: Path) -> list[CatalogEntry]:
+    """Return the entries a search for the published mod finds."""
+    return services.search_catalog(path, _CACHED_MOD, db_path=db_path)
+
+
+@pytest.mark.parametrize("listed", [pytest.param(_browsed, id="browse"), pytest.param(_searched, id="search")])
+@pytest.mark.parametrize(
+    ("forge_id", "state"),
+    [
+        pytest.param("", "installed", id="without-a-forge-id"),
+        pytest.param("999", "installed", id="linked-to-another-forge-mod"),
+        pytest.param("11", "update_available", id="linked-to-this-forge-mod"),
+    ],
+)
+def test_the_lists_offer_an_update_only_to_the_mod_linked_to_the_row(
+    fake_game_dir: Path,
+    db_path: Path,
+    install_commit: InstallCommit,
+    listed: Callable[[Path, Path], list[CatalogEntry]],
+    forge_id: str,
+    state: str,
+) -> None:
+    """A mod of the same name is installed at 1.0.0 while the catalog holds 1.1.0.
+
+    "Update all" of the desktop app takes every ``update_available`` row, so
+    only the mod carrying the Forge id of the row may get that state. Any other
+    one still shows up as installed, with its own version.
+    """
+    repo = clean_repo_at(fake_game_dir)
+    _seeded(db_path, [mod_json_with_versions(mod_id=11, name=_CACHED_MOD, constraints=["~4.1.0", "~4.1.0"])])
+    install_commit(repo, _CACHED_MOD, "1.0.0", mod_type="server", **forge_trailers(forge_id))
+
+    entries = listed(fake_game_dir, db_path)
+
+    assert [(entry.mod.id, entry.state, entry.installed_version) for entry in entries] == [(11, state, "1.0.0")]
 
 
 def test_search_reports_the_catalog_only(

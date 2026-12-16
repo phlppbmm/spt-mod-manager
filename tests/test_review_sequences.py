@@ -15,7 +15,6 @@ import respx
 from conftest import clean_repo_at
 from fault_injection import Scenario, interrupt_halfway
 from fixture_types import ClientFactory
-from forge_install_env import seed_target
 from game_sequences import (
     MODS,
     PLUGINS,
@@ -256,7 +255,8 @@ def test_an_adopted_mod_keeps_only_its_real_settings_through_an_update(game: Pat
     Nobody knows what an adopted mod shipped, so every settings-like file could
     be edited. Keeping the item database of the old release with the code of
     the new one breaks the mod; only what is named or placed as a setting, and
-    does not lie in the database, may stay.
+    does not lie in the database, may stay. Adopting links no Forge id, and
+    without one nothing is updated, so the id is added to what adopting recorded.
     """
     folder = f"{MODS}/ByHand"
     settings = dict.fromkeys(
@@ -270,18 +270,9 @@ def test_an_adopted_mod_keeps_only_its_real_settings_through_an_update(game: Pat
     }
     write_files(game, {f"{folder}/package.json": package_json("ByHand", "1.0.0"), **settings, **data})
     services.adopt_mod(game, Path(folder))
-    link = "https://dl.example/ByHand-list.zip"
-    seed_target(
-        lambda: shelf.client,
-        shelf.router,
-        shelf.db_path,
-        mod_id=shelf.register("ByHand"),
-        name="ByHand",
-        version="2.0.0",
-        version_id=1,
-        link=link,
-        content_length=1,
-    )
+    recorded = git(game, "log", "-1", "--format=%B")
+    linked = recorded.replace("Mod-Forge-Id:", f"Mod-Forge-Id: {shelf.register('ByHand')}")
+    git(game, "commit", "--amend", "--quiet", f"--message={linked}")
 
     shelf.upgrade(game, "ByHand", "2.0.0", dict.fromkeys([*settings, *data], "new"))
 

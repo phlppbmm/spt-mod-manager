@@ -9,7 +9,6 @@ from blackbox.archives import ModBuild, combined_mod, server_mod
 from blackbox.forge import FakeForge
 from blackbox.forge_catalog import PublishedMod
 from blackbox.json_values import as_list, as_object
-from blackbox.known_bugs import known_bug
 from blackbox.operations import Operations
 from blackbox.snapshot import Tree
 
@@ -180,7 +179,6 @@ def test_the_update_check_sorts_the_installed_mods(scene: Scene) -> None:
     sptmod.check(before, mods)
 
 
-@known_bug("3cx", "the update check offers the Forge mod of the same name, and the update installs it")
 def test_a_local_fork_is_never_updated_by_its_name(managed: Operations, forge: FakeForge, tmp_path: Path) -> None:
     """Install a fork from an archive while the Forge lists a mod of that name.
 

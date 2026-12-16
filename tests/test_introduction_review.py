@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from fault_injection import Fault, Scenario, interrupt_halfway, problems_after_every_step
 from fixture_types import InstallCommit
-from game_sequences import MODS, PLUGINS, git, mod_archive, write_files
+from game_sequences import MODS, PLUGINS, git, mod_archive, mod_states, package_json, write_files
 from introduced_game import (
     GOOD,
     LEFT_ALONE,
@@ -40,7 +40,7 @@ from modded_installations import (
     unmanageable,
     without,
 )
-from spt_installation import BOTH_LAYOUTS, SERIES_4_0, Series
+from spt_installation import BOTH_LAYOUTS, SERIES_4_0, Series, build_installation
 from sptmod.cli import app
 from sptmod.core import services
 from sptmod.core.errors import AmbiguousModError, ConflictError, DirtyTreeError, ModFileWriteError, SptmodError
@@ -254,6 +254,67 @@ def test_files_a_forced_install_replaced_come_back_with_the_mod_gone(
     assert not changed_by_setup(without(before, LEFT_ALONE), game)
     services.enable_mod(game, "LeftAlone")
     assert not changed_by_setup(before, game)
+
+
+def _disabled_over_a_hand_made_mod(root: Path, work: Path, series: Series) -> str:
+    """Force "Realism" 2.2.0 over a hand-made 2.1.0, disable it and return the folder of both."""
+    folder = f"{series.runtime}/user/mods/Realism"
+    build_installation(root, series)
+    write_files(
+        root,
+        {
+            f"{folder}/package.json": package_json("Realism", "2.1.0"),
+            f"{folder}/mod.js": "by hand",
+            f"{folder}/mine.json": "only by hand",
+        },
+    )
+    before = everything(root)
+    set_up(root, adopt=False)
+    install_by_force(root, work, "Realism", {f"{MODS}/Realism/mod.js": "of the archive"}, version="2.2.0")
+    services.disable_mod(root, "Realism")
+    assert not changed_by_setup(before, root)
+    return folder
+
+
+@pytest.mark.parametrize("series", BOTH_LAYOUTS)
+def test_enabling_a_mod_never_overwrites_the_one_adopted_in_its_place(tmp_path: Path, series: Series) -> None:
+    """The files the disabled mod once replaced belong to an active mod since their adoption.
+
+    Writing over them again would break that mod while the list still shows it
+    as active. The refusal names it, and nothing is changed or recorded.
+    """
+    root = tmp_path / "game"
+    adopt_one(root, _disabled_over_a_hand_made_mod(root, tmp_path, series))
+    before, history = everything(root), recorded_steps(root)
+    listed = mod_states(root)
+    assert listed == {"Realism": ("2.2.0", "disabled"), "Realism (server)": ("2.1.0", "installed")}
+
+    with pytest.raises(ConflictError, match=re.escape("Realism (server)")) as refusal:
+        services.enable_mod(root, "Realism")
+
+    assert is_plain(str(refusal.value))
+    assert not changes_between(before, everything(root))
+    assert mod_states(root) == listed
+    assert recorded_steps(root) == history
+
+
+@pytest.mark.parametrize("series", BOTH_LAYOUTS)
+def test_enabling_a_mod_replaces_again_what_nobody_adopted(tmp_path: Path, series: Series) -> None:
+    """The player agreed to replace these files when forcing the install, so no question is due.
+
+    The file only the hand-made mod has stays beside the ones of the archive.
+    """
+    root = tmp_path / "game"
+    folder = _disabled_over_a_hand_made_mod(root, tmp_path, series)
+
+    services.enable_mod(root, "Realism")
+
+    assert mod_states(root) == {"Realism": ("2.2.0", "enabled")}
+    assert {path.name: path.read_text(encoding="utf-8") for path in (root / folder).iterdir()} == {
+        "package.json": package_json("Realism", "2.2.0"),
+        "mod.js": "of the archive",
+        "mine.json": "only by hand",
+    }
 
 
 # --- V7, V9, V12: what the return says ----------------------------------------

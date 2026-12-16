@@ -125,6 +125,31 @@ def test_adopted_mods_can_be_disabled_enabled_and_removed(sptmod: Sptmod) -> Non
     )
 
 
+def test_enabling_a_mod_never_overwrites_the_one_adopted_in_its_place(sptmod: Sptmod, tmp_path: Path) -> None:
+    """Force a mod over a hand-made one, disable it, adopt the hand-made one, then enable.
+
+    The files that came back belong to an active mod since their adoption, so
+    enabling is refused, names that mod and changes nothing.
+    """
+    game = sptmod.game
+    by_hand = server_mod("Realism", "2.1.0", files={"mine.json": b"{}"})
+    game.place(by_hand)
+    before = game.tree()
+    sptmod.arrange_rpc("init_game_dir")
+    archive = server_mod("Realism", "2.2.0").write_archive(tmp_path)
+    sptmod.arrange_rpc("install_from_archive", archive=str(archive), force=True)
+    sptmod.arrange_rpc("disable_mod", name="Realism")
+    sptmod.arrange_rpc("adopt_mod", target=f"{game.layout.mods}/Realism")
+    mods = [("Realism", "2.2.0", "disabled"), ("Realism (server)", "2.1.0", "installed")]
+    sptmod.check(before, mods)
+
+    error = sptmod.rpc("enable_mod", name="Realism").error
+
+    assert error.code == "CONFLICT"
+    assert "Realism (server)" in error.message
+    sptmod.check(before, mods)
+
+
 def test_command_line_setup_adopts_a_modded_installation(sptmod: Sptmod) -> None:
     """Run ``init --yes`` on an installation with server, combined and client mods.
 

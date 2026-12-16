@@ -364,11 +364,13 @@ def _files_to_restore(repo: Repo, now: Ledger, mod: ModInfo) -> dict[Path, TreeE
         if path in now.tree and now.owner(path) == mod.name:
             continue
         if path in now.tree:
-            # The very file the mod was written over before may be so again.
+            # The very file the mod was written over before may be so again,
+            # unless it has become somebody else's since.
             owner = now.owner(path)
             beneath = before.beneath(path, {owner})
             own = next(layer for layer in before.layers[path] if layer.owner == mod.name)
-            if (beneath and now.tree[path] == beneath.entry) or (owner and now.tree[path].blob == entry.blob):
+            is_beneath = beneath is not None and beneath.owner == owner and now.tree[path] == beneath.entry
+            if is_beneath or (owner and now.tree[path].blob == entry.blob):
                 continue
             if owner and own.is_same_file(now.layers[path][-1]):
                 files[path] = now.tree[path]

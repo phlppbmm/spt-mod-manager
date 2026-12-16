@@ -18,6 +18,8 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { open } from '@tauri-apps/plugin-dialog';
+
 import type {
 	CatalogEntry,
 	LaunchStatus,
@@ -34,7 +36,15 @@ import CommandPalette from '$lib/components/CommandPalette.svelte';
 import TopBar from '$lib/components/TopBar.svelte';
 import Page from '../../src/routes/+page.svelte';
 import { apiError } from '../support/errors';
-import { catalogEntry, catalogMod, catalogVersion, launchStatus, modInfo } from '../support/factories';
+import {
+	catalogEntry,
+	catalogMod,
+	catalogVersion,
+	launchStatus,
+	modInfo,
+	updateResult,
+	warning
+} from '../support/factories';
 import { setPageUrl } from '../support/pagestate';
 import { rpc } from '../support/rpc';
 
@@ -350,9 +360,9 @@ beforeEach(() => {
 		commit: 'c0ffee',
 		spt_version: '4.1.0',
 		warnings: [],
-		not_adopted: [],
 		pre_existing_mods: [],
-		adopted: []
+		adopted: [],
+		not_adopted: []
 	}));
 	const noop = (): void => undefined;
 	render(TopBar, {
@@ -923,5 +933,411 @@ describe('asking for the game status', () => {
 		// An idle game is asked for every ten seconds.
 		expect(requests(oldDir) - before).toBeGreaterThan(0);
 		expect(requests(oldDir) - before).toBeLessThanOrEqual(3);
+	});
+});
+
+describe('what finished updates warn about', () => {
+	const SHARED = 'Two mods ship common.dll.';
+	const WARNINGS = [SHARED, 'Settings of gamma were kept.', 'Settings of delta were kept.'];
+
+	interface Source {
+		id: string;
+		start: (user: User) => Promise<void>;
+	}
+
+	const SOURCES: Source[] = [
+		{ id: '"Update all"', start: (user) => user.click(updateAllButton()) },
+		{
+			id: 'a bulk update',
+			start: async (user) => {
+				await user.click(screen.getByRole('checkbox', { name: 'Select Gamma' }));
+				await user.click(screen.getByRole('checkbox', { name: 'Select Delta' }));
+				await user.click(await screen.findByRole('button', { name: 'Update selected (2)' }));
+			}
+		},
+		{
+			id: 'two overlapping row updates',
+			start: async (user) => {
+				for (const name of ['Gamma', 'Delta']) {
+					await user.click(within(rowOf(name)).getByRole('button', { name: 'Update' }));
+				}
+			}
+		}
+	];
+
+	/** Every warning on the page, in order, read from the list that can be dismissed. */
+	function shownWarnings(): (string | null)[] {
+		const list = screen.queryByRole('button', { name: 'Got it' })?.parentElement;
+		return [...(list?.querySelectorAll('p') ?? [])].map((line) => line.textContent);
+	}
+
+	/** Lets the updates of `source` finish, each with a shared and an own warning. */
+	async function finishUpdates(user: User, source: Source): Promise<void> {
+		await source.start(user);
+		gate.open();
+		await waitFor(() => {
+			expect(shownWarnings()).toEqual(WARNINGS);
+		});
+		await settle();
+	}
+
+	beforeEach(() => {
+		hold('update_mod', 'succeeds', (payload) => {
+			const { name } = payload as { name: string };
+			return updateResult({
+				name,
+				warnings: [warning(SHARED), warning(`Settings of ${name} were kept.`)]
+			});
+		});
+		hold('disable_mod', 'succeeds', () => ({ name: 'beta', state: 'disabled' }));
+		hold('adopt_mod', 'succeeds', () => ({ mod: modInfo({ name: 'trader' }), files: [] }));
+		rpc.returns('status', {
+			...statusReport,
+			manual_mods: [{ path: 'user/mods/Trader', files: ['user/mods/Trader/package.json'] }]
+		});
+	});
+
+	it.each(SOURCES)('is shown once each after $id', async (source) => {
+		const user = userEvent.setup();
+		await mountIdlePage();
+		await source.start(user);
+		await settle();
+		expect(shownWarnings()).toEqual([]);
+
+		gate.open();
+		await settle();
+
+		expect(shownWarnings()).toEqual(WARNINGS);
+	});
+
+	it.each([
+		...SOURCES,
+		{
+			id: 'disabling one mod',
+			start: (user: User) =>
+				user.click(within(rowOf('Gamma')).getByRole('button', { name: 'Disable' }))
+		},
+		{
+			id: 'an adoption',
+			start: (user: User) =>
+				user.click(screen.getByRole('button', { name: 'Adopt user/mods/Trader' }))
+		}
+	])('is gone as soon as $id starts', async ({ start }) => {
+		const user = userEvent.setup();
+		await mountIdlePage();
+		await finishUpdates(user, SOURCES[0]);
+		const before = rpc.names().length;
+
+		gate = createGate();
+		await start(user);
+		await settle();
+
+		expect(rpc.names().slice(before)).toContainEqual(
+			expect.stringMatching(/^(update|disable|adopt)_mod$/)
+		);
+		expect(shownWarnings()).toEqual([]);
+	});
+
+	it.each(SOURCES)('stays out of another folder when $id ends there', async (source) => {
+		const user = userEvent.setup();
+		await mountIdlePage();
+		await source.start(user);
+		await switchFolder(user);
+
+		gate.open();
+		await settle();
+
+		expect(rpc.payloads('update_mod')).toHaveLength(2);
+		expect(shownWarnings()).toEqual([]);
+	});
+
+	it.each(SOURCES)('is not taken along to another folder after $id', async (source) => {
+		const user = userEvent.setup();
+		await mountIdlePage();
+		await finishUpdates(user, source);
+
+		await switchFolder(user);
+
+		expect(shownWarnings()).toEqual([]);
+	});
+});
+
+describe('adopting a mod that is not managed yet', () => {
+	const TRADER = 'user/mods/Trader';
+	const PLUGIN = 'BepInEx/plugins/Plugin.dll';
+
+	let unmanaged = new Map<string, string[]>();
+
+	function adoptButton(target: string): HTMLElement {
+		return screen.getByRole('button', { name: `Adopt ${target}` });
+	}
+
+	function holdAdoption(outcome: Outcome): void {
+		hold('adopt_mod', outcome, (payload) => {
+			const { path, target } = payload as { path: string; target: string };
+			unmanaged.set(
+				path,
+				(unmanaged.get(path) ?? []).filter((mod) => mod !== target)
+			);
+			return { mod: modInfo({ name: target }), files: [] };
+		});
+	}
+
+	// Both folders hold a mod of the same path, so a mix-up of the folders shows.
+	beforeEach(() => {
+		unmanaged = new Map([
+			[oldDir, [TRADER, PLUGIN]],
+			[newDir, [TRADER]]
+		]);
+		rpc.handle('status', (payload) => ({
+			...statusReport,
+			manual_mods: (unmanaged.get(pathOf(payload)) ?? []).map((path) => ({ path, files: [path] }))
+		}));
+	});
+
+	it.each(RUN_OUTCOMES)('is refused beside $id until that $outcome', async ({ run, outcome }) => {
+		const user = userEvent.setup();
+		holdOperations(outcome);
+		holdAdoption('succeeds');
+		await mountIdlePage();
+		await startHeld(user, run);
+
+		expect(adoptButton(TRADER)).toBeDisabled();
+		await user.click(adoptButton(TRADER));
+		await settle();
+		expect(rpc.payloads('adopt_mod')).toEqual([]);
+
+		gate.open();
+		await waitFor(() => {
+			expect(adoptButton(TRADER)).toBeEnabled();
+		});
+		await user.click(adoptButton(TRADER));
+		await waitFor(() => {
+			expect(screen.queryByRole('button', { name: `Adopt ${TRADER}` })).toBeNull();
+		});
+		expect(rpc.payloads('adopt_mod')).toEqual([{ path: oldDir, target: TRADER }]);
+	});
+
+	it.each(OUTCOMES)('keeps every other change away until it %s', async (outcome) => {
+		const user = userEvent.setup();
+		holdOperations('succeeds');
+		holdAdoption(outcome);
+		await mountIdlePage();
+		await user.click(screen.getByRole('checkbox', { name: 'Select Beta' }));
+		await user.click(within(rowOf('Beta')).getAllByRole('button', { name: 'Disable' })[0]);
+		const dialog = await screen.findByRole('dialog', { name: 'Disable Beta?' });
+		const changes = (): HTMLElement[] => [
+			updateAllButton(),
+			screen.getByRole('button', { name: 'Disable (1)' }),
+			within(rowOf('Gamma')).getByRole('button', { name: 'Update' }),
+			within(dialog).getByRole('button', { name: 'Disable' }),
+			adoptButton(PLUGIN)
+		];
+
+		await user.click(adoptButton(TRADER));
+		await waitFor(() => {
+			expect(rpc.payloads('adopt_mod')).toHaveLength(1);
+		});
+		for (const change of changes()) {
+			expect(change).toBeDisabled();
+			await user.click(change);
+		}
+		await runCommand(user, 'Update all');
+		expect(operations()).toEqual([]);
+		expect(rpc.payloads('adopt_mod')).toEqual([{ path: oldDir, target: TRADER }]);
+
+		gate.open();
+		await waitFor(() => {
+			for (const change of changes()) {
+				expect(change).toBeEnabled();
+			}
+		});
+		await user.click(updateAllButton());
+		await waitFor(() => {
+			expect(operations()).toEqual(operationsOf(RUNS[0]));
+		});
+	});
+
+	it.each(OUTCOMES)('changes nothing in a new folder when it %s there', async (outcome) => {
+		const user = userEvent.setup();
+		holdOperations('succeeds');
+		holdAdoption(outcome);
+		await mountIdlePage();
+		await user.click(adoptButton(TRADER));
+		await switchFolder(user);
+		expect(adoptButton(TRADER)).toBeDisabled();
+
+		gate.open();
+		await waitFor(() => {
+			expect(adoptButton(TRADER)).toBeEnabled();
+		});
+		await settle();
+
+		expect(rpc.payloads('adopt_mod')).toEqual([{ path: oldDir, target: TRADER }]);
+		expect(adoptButton(TRADER)).toBeInTheDocument();
+		expect(screen.queryByText('The disk is full.')).toBeNull();
+		expect(updateAllButton()).toHaveTextContent('Update all (1)');
+	});
+
+	it.each(RUNS)('waits during setup while $id changes another folder', async (run) => {
+		const user = userEvent.setup();
+		holdOperations('succeeds');
+		holdAdoption('succeeds');
+		rpc.handle('init_game_dir', (payload) => ({
+			game_dir: pathOf(payload),
+			commit: 'c0ffee',
+			spt_version: '4.1.0',
+			warnings: [],
+			pre_existing_mods: [TRADER],
+			adopted: [],
+			not_adopted: []
+		}));
+		await mountIdlePage();
+		await startHeld(user, run);
+		await user.click(screen.getByTitle(oldDir));
+		await user.click(screen.getByRole('button', { name: 'Change folder' }));
+		await enterFolder(user, newDir);
+
+		const confirm = screen.getByRole('button', { name: 'Adopt 1 of 1 and finish' });
+		expect(confirm).toBeDisabled();
+		await user.click(confirm);
+		await settle();
+		expect(rpc.payloads('adopt_mod')).toEqual([]);
+
+		gate.open();
+		await waitFor(() => {
+			expect(confirm).toBeEnabled();
+		});
+		await user.click(confirm);
+
+		expect(await screen.findByLabelText('Select Epsilon')).toBeInTheDocument();
+		expect(rpc.payloads('adopt_mod')).toEqual([{ path: newDir, target: TRADER }]);
+		expect(operations()).toEqual(operationsOf(run));
+	});
+});
+
+describe('a folder that turns out to be no game folder after the player moved on', () => {
+	beforeEach(() => {
+		rpc.handle('status', async (payload) => {
+			if (pathOf(payload) === oldDir) {
+				await gate.opened;
+				throw apiError('This is not an SPT folder.', 'NOT_A_GAME_DIR');
+			}
+			return statusReport;
+		});
+	});
+
+	async function expectNewFolderKept(): Promise<void> {
+		gate.open();
+		await settle();
+		expect(localStorage.getItem('sptmod.game_dir')).toBe(newDir);
+		expect(screen.getByLabelText('Select Epsilon')).toBeInTheDocument();
+	}
+
+	it('does not take the folder away that was chosen on the same page', async () => {
+		const user = userEvent.setup();
+		const refuse = gate;
+		let refusing = false;
+		rpc.handle('status', async (payload) => {
+			if (refusing && pathOf(payload) === oldDir) {
+				await refuse.opened;
+				throw apiError('This is not an SPT folder.', 'NOT_A_GAME_DIR');
+			}
+			return statusReport;
+		});
+		const leave = await mountIdlePage();
+		leave();
+		refusing = true;
+		render(Page);
+		await screen.findByLabelText('Select Gamma');
+
+		await switchFolder(user);
+
+		await expectNewFolderKept();
+	});
+
+	it('does not take the folder away that was chosen on a later visit', async () => {
+		const { unmount: leave } = render(Page);
+		await waitFor(() => {
+			expect(rpc.payloads('status')).toHaveLength(1);
+		});
+		leave();
+		localStorage.setItem('sptmod.game_dir', newDir);
+		render(Page);
+		await screen.findByLabelText('Select Epsilon');
+
+		await expectNewFolderKept();
+	});
+});
+
+describe('leaving the setup screen before it is done', () => {
+	const TRADER = 'user/mods/Trader';
+
+	const initialized = (found: string[]): unknown => ({
+		game_dir: newDir,
+		commit: 'c0ffee',
+		spt_version: '4.1.0',
+		warnings: [],
+		pre_existing_mods: found,
+		adopted: [],
+		not_adopted: []
+	});
+
+	async function confirmAdoption(user: User): Promise<void> {
+		await enterFolder(user, newDir);
+		await user.click(screen.getByRole('button', { name: 'Adopt 1 of 1 and finish' }));
+	}
+
+	it.each([
+		{
+			id: 'while the folder is checked',
+			stub: () => hold('init_game_dir', 'succeeds', () => initialized([])),
+			start: (user: User) => enterFolder(user, newDir),
+			calls: ['init_game_dir']
+		},
+		{
+			id: 'while a folder that is set up already is checked',
+			stub: () =>
+				rpc.handle('init_game_dir', async () => {
+					await gate.opened;
+					throw apiError('This folder is already set up.', 'ALREADY_INITIALIZED');
+				}),
+			start: (user: User) => enterFolder(user, newDir),
+			calls: ['init_game_dir']
+		},
+		{
+			id: 'while mods are adopted',
+			stub: () => {
+				rpc.returns('init_game_dir', initialized([TRADER]));
+				hold('adopt_mod', 'succeeds', () => ({ mod: modInfo({ name: 'trader' }), files: [] }));
+			},
+			start: confirmAdoption,
+			calls: ['init_game_dir', 'adopt_mod']
+		},
+		{
+			id: 'while the folder dialog is open',
+			stub: () => {
+				rpc.returns('init_game_dir', initialized([]));
+				vi.mocked(open).mockImplementationOnce(() => gate.opened.then(() => newDir));
+			},
+			start: (user: User) => user.click(screen.getByRole('button', { name: 'Browse…' })),
+			calls: []
+		}
+	])('saves no folder $id', async ({ stub, start, calls }) => {
+		const user = userEvent.setup();
+		stub();
+		localStorage.removeItem('sptmod.game_dir');
+		const { unmount: leave } = render(Page);
+		await screen.findByLabelText('SPT installation folder');
+		await start(user);
+		await settle();
+
+		leave();
+		localStorage.setItem('sptmod.game_dir', oldDir);
+		gate.open();
+		await settle();
+
+		expect(localStorage.getItem('sptmod.game_dir')).toBe(oldDir);
+		expect(rpc.names().filter((name) => /^(init|adopt)_/.test(name))).toEqual(calls);
 	});
 });

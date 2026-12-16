@@ -45,14 +45,31 @@
 	let needsVersion = $state(false);
 	let changing = $state(changesMods(getOperations()));
 
-	onMount(() => subscribeOperations((operations) => (changing = changesMods(operations))));
+	let mounted = true;
+
+	onMount(() => {
+		const stopOperations = subscribeOperations((operations) => {
+			changing = changesMods(operations);
+		});
+		return () => {
+			mounted = false;
+			stopOperations();
+		};
+	});
+
+	/** A screen that was left must not bring its folder back over one chosen since. */
+	function handOn(folder: string): void {
+		if (mounted) {
+			onready(folder);
+		}
+	}
 
 	async function pickFolder(): Promise<void> {
 		picking = true;
 		clearError();
 		try {
 			const picked = await open({ directory: true, multiple: false });
-			if (picked === null) {
+			if (picked === null || !mounted) {
 				return;
 			}
 			path = picked;
@@ -76,14 +93,14 @@
 			warnings = result.warnings;
 			found = candidates.length + refused.length + warnings.length > 0;
 			if (!found) {
-				onready(gameDir);
+				handOn(gameDir);
 				return;
 			}
 			adopted = [...result.pre_existing_mods];
 		} catch (cause) {
 			if (cause instanceof ApiError && cause.code === 'ALREADY_INITIALIZED') {
 				// Setup already ran for this directory — proceed straight in.
-				onready(path.trim());
+				handOn(path.trim());
 				return;
 			} else if (cause instanceof ApiError && cause.code === SPT_VERSION_UNKNOWN) {
 				needsVersion = true;
@@ -113,7 +130,7 @@
 		finish();
 		reportChange(gameDir);
 		if (failures.length === 0) {
-			onready(gameDir);
+			handOn(gameDir);
 		}
 	}
 

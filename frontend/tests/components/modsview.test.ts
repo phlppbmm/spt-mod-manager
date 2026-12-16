@@ -11,7 +11,7 @@
 
 import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { CatalogEntry, ModInfo } from '$lib/api/client';
 import { clearFilter } from '$lib/filterstate';
@@ -394,6 +394,121 @@ describe('changing the folder while a bulk run is going', () => {
 			expect(screen.getByRole('checkbox', { name: 'Select Gamma' })).toBeEnabled();
 		});
 		invalidate(newDir);
+	});
+});
+
+describe('answers of the old folder that arrive in the new one', () => {
+	const NEW_DIR = '/games/other';
+	const TRADER = 'user/mods/Trader';
+	const PLUGIN = 'BepInEx/plugins/Plugin.dll';
+	const outdated = catalogEntry({
+		mod: catalogMod({ id: 3, name: 'Gamma' }),
+		state: 'update_available',
+		installed_version: '1.0.0',
+		latest_version: catalogVersion({ version: '2.0.0' })
+	});
+	const props = {
+		path: GAME_DIR,
+		refreshKey: 0,
+		locked: false,
+		sptVersion: '4.1.0',
+		onbusy: () => undefined,
+		onupdatable: () => undefined
+	};
+
+	let answered: Promise<void> = Promise.resolve();
+	let answer: () => void = () => undefined;
+
+	beforeEach(() => {
+		answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		stubView({ catalog: [outdated], mods: [modInfo({ name: 'gamma', forge_id: '3' })] });
+	});
+
+	afterEach(() => {
+		invalidate(NEW_DIR);
+	});
+
+	function unmanagedOf(...paths: string[]): ReturnType<typeof statusReport> {
+		return statusReport({ manual_mods: paths.map((path) => ({ path, files: [path] })) });
+	}
+
+	function adoptButtons(): string[] {
+		return screen
+			.queryAllByRole('button', { name: /^Adopt / })
+			.map((button) => button.getAttribute('aria-label') ?? '');
+	}
+
+	it.each([
+		{ id: 'a bulk update', select: true, button: 'Update selected (1)' },
+		{ id: 'a row update', select: false, button: 'Update' }
+	])('bring no warning of $id', async ({ select, button }) => {
+		const user = userEvent.setup();
+		rpc.handle('update_mod', async () => {
+			await answered;
+			return updateResult({ warnings: [warning('Your settings of Gamma were kept.')] });
+		});
+		const { rerender } = render(ModsView, { props });
+		const box = await screen.findByRole('checkbox', { name: 'Select Gamma' });
+		if (select) {
+			await user.click(box);
+		}
+		await user.click(await screen.findByRole('button', { name: button }));
+		await rerender({ ...props, path: NEW_DIR });
+
+		answer();
+		await vi.waitFor(() => {
+			expect(screen.getByRole('checkbox', { name: 'Select Gamma' })).toBeEnabled();
+			expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled();
+		});
+
+		expect(rpc.payloads('update_mod')).toMatchObject([{ path: GAME_DIR, name: 'gamma' }]);
+		expect(screen.queryByText('Your settings of Gamma were kept.')).toBeNull();
+	});
+
+	it.each([
+		{ id: 'worked', fails: false },
+		{ id: 'failed', fails: true }
+	])('leave the unmanaged mods alone when an adoption $id', async ({ fails }) => {
+		const user = userEvent.setup();
+		rpc.returns('status', unmanagedOf(TRADER));
+		rpc.handle('adopt_mod', async () => {
+			await answered;
+			if (fails) {
+				throw apiError('The disk is full.', 'DISK_FULL');
+			}
+			return { mod: modInfo({ name: 'trader' }), files: [] };
+		});
+		const { rerender } = render(ModsView, { props });
+		await user.click(await screen.findByRole('button', { name: `Adopt ${TRADER}` }));
+		await rerender({ ...props, path: NEW_DIR });
+
+		answer();
+		await vi.waitFor(() => {
+			expect(screen.getByRole('button', { name: `Adopt ${TRADER}` })).toBeEnabled();
+		});
+
+		expect(rpc.payloads('adopt_mod')).toEqual([{ path: GAME_DIR, target: TRADER }]);
+		expect(screen.queryByText('The disk is full.')).toBeNull();
+	});
+
+	it('do not replace the list of unmanaged mods', async () => {
+		rpc.handle('status', async (payload) => {
+			if ((payload as { path: string }).path === NEW_DIR) {
+				return unmanagedOf(PLUGIN);
+			}
+			await answered;
+			return unmanagedOf(TRADER);
+		});
+		const { rerender } = render(ModsView, { props });
+		await rerender({ ...props, path: NEW_DIR });
+		await screen.findByRole('button', { name: `Adopt ${PLUGIN}` });
+
+		answer();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		expect(adoptButtons()).toEqual([`Adopt ${PLUGIN}`]);
 	});
 });
 

@@ -50,6 +50,14 @@
 	import { addressError, FIKA_ROLES, hostLabel } from '$lib/fika';
 	import { forgetGameDir, loadGameDir } from '$lib/gamedir';
 	import { loadStopServerOnExit, saveStopServerOnExit } from '$lib/launch';
+	import {
+		beginRun,
+		CHANGING_NOTE,
+		changesMods,
+		getOperations,
+		reportChange,
+		subscribeOperations
+	} from '$lib/operations';
 	import { exportFileName, installTargets, missingFromError } from '$lib/modsets';
 	import { setSearchEnabled, setSubNav } from '$lib/shellstate';
 	import {
@@ -82,7 +90,7 @@
 		type UpdateDeps,
 		type UpdateState
 	} from '$lib/updatestate';
-	import { cached, invalidate } from '$lib/viewcache';
+	import { cached } from '$lib/viewcache';
 
 	const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
 		{ value: 'system', label: 'Use system setting' },
@@ -105,6 +113,7 @@
 	];
 
 	let path: string | null = $state(null);
+	let changing = $state(changesMods(getOperations()));
 	let stopServerOnExit = $state(true);
 	let themePreference: ThemePreference = $state('system');
 
@@ -185,6 +194,9 @@
 	let restoreError = $state('');
 
 	const currentVersion = $derived(installedVersion());
+	const working = $derived(
+		localBusy || fikaBusy || hostBusy || importing || sptBusy || restoreBusy
+	);
 	const undoPlan = $derived(undoLookup.kind === 'ready' ? undoLookup.plan : null);
 	const undoCheck = $derived(pendingKind === 'undo' ? undoView(undoLookup) : null);
 	const confirmation = $derived(
@@ -203,6 +215,9 @@
 	onMount(() => {
 		setSubNav([], null);
 		setSearchEnabled(false);
+		const stopOperations = subscribeOperations((operations) => {
+			changing = changesMods(operations);
+		});
 		path = loadGameDir();
 		void readVersion();
 		void loadReleases();
@@ -218,6 +233,7 @@
 		});
 		observer.observe(document.documentElement, { attributeFilter: ['data-theme'] });
 		return () => {
+			stopOperations();
 			observer.disconnect();
 			setSubNav([], null);
 		};
@@ -316,12 +332,17 @@
 		if (path === null || source === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		pendingRemoval = null;
 		localBusy = true;
 		localError = '';
 		localNote = '';
 		try {
-			localSources = await removeLocalSource(path, source.folder);
+			localSources = await removeLocalSource(gameDir, source.folder);
 			localNote =
 				source.installed.length === 0
 					? `${source.folder} is off the list.`
@@ -330,6 +351,8 @@
 			localError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			localBusy = false;
+			finish();
+			reportChange(gameDir);
 		}
 	}
 
@@ -341,26 +364,34 @@
 		if (path === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		localBusy = true;
 		localError = '';
 		localNote = '';
 		const operationId = crypto.randomUUID();
-		const unsubscribe = await subscribe(operationId, (event) => {
-			localProgress = event;
-		});
+		let unsubscribe: (() => void) | undefined;
 		try {
-			const result = await installLocalSource(path, folder, mod, operationId);
+			unsubscribe = await subscribe(operationId, (event) => {
+				localProgress = event;
+			});
+			const result = await installLocalSource(gameDir, folder, mod, operationId);
 			localNote = [
 				`${result.mod.name} ${result.mod.version} is installed.`,
 				...warningMessages([result])
 			].join(' ');
-			localSources = await listLocalSources(path);
+			localSources = await listLocalSources(gameDir);
 		} catch (cause) {
 			localError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
-			unsubscribe();
+			unsubscribe?.();
 			localProgress = null;
 			localBusy = false;
+			finish();
+			reportChange(gameDir);
 		}
 	}
 
@@ -525,17 +556,23 @@
 		if (path === null || target === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		fikaPlan = null;
 		fikaBusy = true;
 		fikaError = '';
 		fikaNote = '';
 		const operationId = crypto.randomUUID();
-		const unsubscribe = await subscribe(operationId, (event) => {
-			fikaProgress = event;
-		});
+		let unsubscribe: (() => void) | undefined;
 		try {
-			const server = await installMod(path, target.server_mod_id, null, false, operationId);
-			const plugin = await installMod(path, target.client_mod_id, null, false, operationId);
+			unsubscribe = await subscribe(operationId, (event) => {
+				fikaProgress = event;
+			});
+			const server = await installMod(gameDir, target.server_mod_id, null, false, operationId);
+			const plugin = await installMod(gameDir, target.client_mod_id, null, false, operationId);
 			fikaNote = [
 				'Fika is installed: the server mod and the client plugin.',
 				...warningMessages([...server.installed, ...plugin.installed])
@@ -543,9 +580,11 @@
 		} catch (cause) {
 			fikaError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
-			unsubscribe();
+			unsubscribe?.();
 			fikaProgress = null;
 			fikaBusy = false;
+			finish();
+			reportChange(gameDir);
 		}
 	}
 
@@ -609,11 +648,17 @@
 		if (path === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			hostError = 'Mods are being changed right now. Try again after that.';
+			return;
+		}
+		const gameDir = path;
 		hostBusy = true;
 		hostError = '';
 		hostNote = '';
 		try {
-			const applied = await applyModSet(path, name, ignoreMissing);
+			const applied = await applyModSet(gameDir, name, ignoreMissing);
 			hostMissing = [];
 			hostNote = `"${applied.name}": ${applied.enabled.length} on, ${applied.disabled.length} off, ${applied.missing.length} missing.`;
 		} catch (cause) {
@@ -625,6 +670,8 @@
 			}
 		} finally {
 			hostBusy = false;
+			finish();
+			reportChange(gameDir);
 		}
 	}
 
@@ -633,18 +680,25 @@
 		if (path === null || set === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		hostBusy = true;
 		hostError = '';
 		const failed: string[] = [];
 		const warnings: string[] = [];
 		for (const { name, target } of installTargets(set, hostMissing)) {
 			try {
-				warnings.push(...warningMessages((await installMod(path, target)).installed));
+				warnings.push(...warningMessages((await installMod(gameDir, target)).installed));
 			} catch (cause) {
 				failed.push(`${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
 			}
 		}
 		hostBusy = false;
+		finish();
+		reportChange(gameDir);
 		if (failed.length > 0) {
 			hostError = `Some mods could not be installed. ${failed.join(' · ')}`;
 			return;
@@ -801,19 +855,26 @@
 		if (path === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		restoreBusy = true;
 		try {
-			const result = await restoreSetup(path);
-			invalidate(path);
+			const result = await restoreSetup(gameDir);
+			reportChange(gameDir);
 			restoreNote =
 				result.notice === '' ? 'The game folder is as it was at setup.' : result.notice;
 			void loadReleases();
 			void loadUndoPlan();
+			void loadLocalSources();
 			await loadSetupPlan();
 		} catch (cause) {
 			restoreError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			restoreBusy = false;
+			finish();
 		}
 	}
 
@@ -868,6 +929,10 @@
 		if (gameDir === null || kind === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
 		sptBusy = true;
 		sptError = '';
 		sptNote = '';
@@ -878,7 +943,7 @@
 					: await applyRelease(gameDir, release.version, allowed);
 			// The mods view serves the catalog, the installed mods and the SPT
 			// version from this cache; dropping it makes it check them again.
-			invalidate(gameDir);
+			reportChange(gameDir);
 			const changed = version === '' ? 'The SPT version changed' : `SPT is now ${version}`;
 			sptNote = `${changed}. Mods built for the other version show up under Updates.`;
 			await loadReleases();
@@ -887,6 +952,7 @@
 		} finally {
 			sptBusy = false;
 			sptProgress = null;
+			finish();
 			void loadUndoPlan();
 		}
 	}
@@ -980,12 +1046,17 @@
 		if (path === null || !hasList()) {
 			return;
 		}
+		const finish = apply ? beginRun() : undefined;
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		importing = true;
 		importError = '';
 		importNote = '';
 		try {
 			diff = await importList(
-				path,
+				gameDir,
 				listContent.trim() === ''
 					? { listFile: listFile.trim() }
 					: { content: listContent },
@@ -998,6 +1069,10 @@
 			importError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			importing = false;
+			if (finish !== undefined) {
+				finish();
+				reportChange(gameDir);
+			}
 		}
 	}
 
@@ -1043,6 +1118,10 @@
 <div class="page">
 	<PageHeader title="Settings" />
 
+	{#if changing && !working}
+		<p class="note">{CHANGING_NOTE}</p>
+	{/if}
+
 	<div class="layout">
 		<nav class="subnav" aria-label="Settings sections">
 			{#each SECTIONS as section (section.id)}
@@ -1079,7 +1158,7 @@
 					<div class="row">
 						<button
 							type="button"
-							disabled={restoreBusy || sptBusy || setupPlan?.available === false}
+							disabled={restoreBusy || sptBusy || changing || setupPlan?.available === false}
 							onclick={() => void askRestore()}
 						>
 							Go back to the state at setup
@@ -1180,7 +1259,7 @@
 												<button
 													type="button"
 													class="btn-sm"
-													disabled={!check.ok || sptBusy}
+													disabled={!check.ok || sptBusy || changing}
 													title={check.reason}
 													onclick={() =>
 														ask(
@@ -1210,7 +1289,7 @@
 					<div class="row">
 						<button
 							type="button"
-							disabled={sptBusy || undoPlan?.available === false}
+							disabled={sptBusy || changing || undoPlan?.available === false}
 							onclick={() => ask(null, 'undo')}
 						>
 							Undo the last SPT change
@@ -1325,7 +1404,7 @@
 				<div class="row">
 					<button
 						type="button"
-						disabled={path === null || fikaBusy}
+						disabled={path === null || fikaBusy || changing}
 						onclick={() => void openFikaPlan()}
 					>
 						Install Fika (server mod + client plugin)
@@ -1359,7 +1438,7 @@
 					<button
 						type="button"
 						class="btn-primary"
-						disabled={path === null || hostBusy || !hasHostSource()}
+						disabled={path === null || hostBusy || changing || !hasHostSource()}
 						onclick={() => void importHostSet(null)}
 					>
 						Use the host's mods
@@ -1485,7 +1564,7 @@
 									<button
 										type="button"
 										class="btn-sm"
-										disabled={localBusy}
+										disabled={localBusy || changing}
 										onclick={() => (pendingRemoval = source)}
 									>
 										Remove
@@ -1502,7 +1581,7 @@
 												<button
 													type="button"
 													class="btn-sm"
-													disabled={localBusy}
+													disabled={localBusy || changing}
 													onclick={() =>
 														void installLocalBuild(source.folder, offered.name)}
 												>
@@ -1609,7 +1688,7 @@
 					<button
 						type="button"
 						class="btn-primary"
-						disabled={path === null || importing || diff === null}
+						disabled={path === null || importing || changing || diff === null}
 						onclick={() => void runImport(true)}
 					>
 						Install missing mods
@@ -1746,7 +1825,9 @@
 			<button
 				type="button"
 				class="btn-primary"
-				disabled={undoCheck?.blocked || confirmBlocked(modVerdict, allowIncompatible)}
+				disabled={changing ||
+					undoCheck?.blocked ||
+					confirmBlocked(modVerdict, allowIncompatible)}
 				onclick={() => void runPending()}
 			>
 				Continue
@@ -1774,7 +1855,12 @@
 			setupPlan.profiles_removed.map(profileName)
 		)}
 		{#snippet actions()}
-			<button type="button" class="btn-primary" onclick={() => void runRestore()}>
+			<button
+				type="button"
+				class="btn-primary"
+				disabled={changing}
+				onclick={() => void runRestore()}
+			>
 				Go back
 			</button>
 		{/snippet}
@@ -1834,7 +1920,12 @@
 		<p class="note">Resolved for SPT {fikaPlan.plan.spt_version}.</p>
 
 		{#snippet actions()}
-			<button type="button" class="btn-primary" onclick={() => void installFika()}>
+			<button
+				type="button"
+				class="btn-primary"
+				disabled={changing}
+				onclick={() => void installFika()}
+			>
 				Install
 			</button>
 		{/snippet}
@@ -1858,7 +1949,7 @@
 			<button
 				type="button"
 				class="btn-primary"
-				disabled={localBusy}
+				disabled={localBusy || changing}
 				onclick={() => void forgetLocalSource()}
 			>
 				Remove
@@ -1872,6 +1963,7 @@
 		title="Mods are missing"
 		missing={hostMissing}
 		busy={hostBusy}
+		{changing}
 		onInstall={() => void installHostMissing()}
 		onIgnore={() => void applyHostSet(hostSet?.name ?? '', true)}
 		onclose={() => (hostMissing = [])}

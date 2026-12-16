@@ -21,6 +21,7 @@
 		type ManualMod,
 		type ModInfo,
 		type ModType,
+		type StatusReport,
 		type UpdateModResponse
 	} from '$lib/api/client';
 	import {
@@ -49,6 +50,7 @@
 	import { findSet } from '$lib/modsets';
 	import {
 		beginRun,
+		CHANGING_NOTE,
 		changesMods,
 		getOperations,
 		reportChange,
@@ -71,10 +73,13 @@
 		refreshKey: number;
 		locked: boolean;
 		sptVersion: string | null;
+		/** The page around the view shows the progress of an "Update all". */
+		updating?: boolean;
 		/** What the last operations that worked still have to say. */
 		warnings?: string[];
 		onbusy: (busy: boolean) => void;
 		onupdatable: (targets: UpdateTarget[]) => void;
+		onstatus?: (report: StatusReport) => void;
 	}
 
 	let {
@@ -82,9 +87,11 @@
 		refreshKey,
 		locked,
 		sptVersion,
+		updating = false,
 		warnings = $bindable([]),
 		onbusy,
-		onupdatable
+		onupdatable,
+		onstatus
 	}: Props = $props();
 
 	const restored = getFilter();
@@ -111,6 +118,9 @@
 	let setError = $state('');
 	let replaceName = $state('');
 	let operations = $state.raw(getOperations());
+	let adopting: string | null = $state(null);
+	// Row operations from before this view was there; nothing here shows their progress.
+	let earlierRows = $state.raw(getOperations().rows);
 	let reportedBusy = false;
 	let requestId = 0;
 	let releaseRequestId = 0;
@@ -123,6 +133,10 @@
 	);
 	let busyIds = $derived(
 		new Set(operations.rows.filter((row) => row.gameDir === path).map((row) => row.modId))
+	);
+	let changedElsewhere = $derived(
+		earlierRows.length > 0 ||
+			(operations.running && !updating && bulkProgress === null && adopting === null)
 	);
 	let disabled = $derived(disabledIds(entries, mods));
 	let installed = $derived(linkInstalled(entries, mods));
@@ -165,6 +179,7 @@
 				warnings = [];
 			}
 			operations = next;
+			earlierRows = earlierRows.filter((row) => next.rows.includes(row));
 			if (changesMods(next) !== reportedBusy) {
 				reportedBusy = !reportedBusy;
 				onbusy(reportedBusy);
@@ -272,6 +287,7 @@
 			const report = await view.refresh();
 			if (request === unmanagedRequestId) {
 				unmanaged = report.manual_mods;
+				onstatus?.(report);
 			}
 		} catch (cause) {
 			if (request === unmanagedRequestId) {
@@ -473,6 +489,10 @@
 		</div>
 	</div>
 
+	{#if changedElsewhere}
+		<p class="note">{CHANGING_NOTE}</p>
+	{/if}
+
 	{#if setError !== ''}
 		<p class="error-text">{setError}</p>
 	{/if}
@@ -503,6 +523,7 @@
 			{path}
 			mods={unmanaged}
 			locked={locked || changesMods(operations)}
+			bind:adopting
 			onadopted={onAdopted}
 		/>
 	{/if}

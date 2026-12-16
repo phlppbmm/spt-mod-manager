@@ -17,7 +17,15 @@
 	import { ApiError } from '$lib/api/transport';
 	import { loadGameDir } from '$lib/gamedir';
 	import { findByName } from '$lib/modsets';
-	import { cached, invalidate } from '$lib/viewcache';
+	import {
+		beginRun,
+		CHANGING_NOTE,
+		changesMods,
+		getOperations,
+		reportChange,
+		subscribeOperations
+	} from '$lib/operations';
+	import { cached } from '$lib/viewcache';
 	import { setSearchEnabled, setSubNav } from '$lib/shellstate';
 
 	const UNDOABLE_STATES: ModInfo['state'][] = ['installed', 'updated', 'enabled'];
@@ -54,10 +62,14 @@
 		forceable: boolean;
 	} | null = $state(null);
 	let busy = $state(false);
+	let changing = $state(changesMods(getOperations()));
 
 	onMount(() => {
 		setSubNav([], null);
 		setSearchEnabled(false);
+		const stopOperations = subscribeOperations((operations) => {
+			changing = changesMods(operations);
+		});
 		const stored = loadGameDir();
 		path = stored;
 		if (stored === null) {
@@ -66,6 +78,7 @@
 			void load(stored);
 		}
 		return () => {
+			stopOperations();
 			setSubNav([], null);
 		};
 	});
@@ -154,17 +167,22 @@
 		if (path === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		busy = true;
 		error = '';
 		failure = null;
 		try {
 			if (kind === 'remove') {
-				await removeMod(path, name, force);
+				await removeMod(gameDir, name, force);
 			} else {
-				await disableMod(path, name);
+				await disableMod(gameDir, name);
 			}
-			invalidate(path);
-			await load(path);
+			reportChange(gameDir);
+			await load(gameDir);
 		} catch (cause) {
 			if (cause instanceof ApiError) {
 				failure = {
@@ -179,6 +197,7 @@
 			}
 		} finally {
 			busy = false;
+			finish();
 		}
 	}
 </script>
@@ -189,6 +208,10 @@
 	{#if path === null}
 		<p class="page-empty">No game directory yet. <a href="/">Run the setup</a> first.</p>
 	{:else}
+		{#if changing && !busy}
+			<p class="note">{CHANGING_NOTE}</p>
+		{/if}
+
 		{#if error !== ''}
 			<p class="error-text">{error}</p>
 		{/if}
@@ -220,7 +243,7 @@
 								<button
 									class="btn-sm"
 									type="button"
-									disabled={busy}
+									disabled={busy || changing}
 									onclick={() =>
 										(confirmation = { kind: 'disable', name: modName(commit) })}
 								>
@@ -229,7 +252,7 @@
 								<button
 									class="btn-sm"
 									type="button"
-									disabled={busy}
+									disabled={busy || changing}
 									onclick={() =>
 										(confirmation = { kind: 'remove', name: modName(commit) })}
 								>
@@ -278,6 +301,7 @@
 			<button
 				class="btn-primary"
 				type="button"
+				disabled={changing}
 				onclick={() => {
 					const pending = confirmation;
 					confirmation = null;
@@ -328,6 +352,7 @@
 				<button
 					class="btn-primary"
 					type="button"
+					disabled={changing}
 					onclick={() => {
 						const name = failure?.name;
 						failure = null;

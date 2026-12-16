@@ -42,6 +42,14 @@
 	} from '$lib/cleanup';
 	import { loadGameDir } from '$lib/gamedir';
 	import { onIntents, takeIntents } from '$lib/intents';
+	import {
+		beginRun,
+		CHANGING_NOTE,
+		changesMods,
+		getOperations,
+		reportChange,
+		subscribeOperations
+	} from '$lib/operations';
 	import { cached, invalidate } from '$lib/viewcache';
 	import { onSubNavSelect, setSearchEnabled, setSubNav } from '$lib/shellstate';
 	import { warningMessages } from '$lib/warnings';
@@ -68,6 +76,7 @@
 	let missingProfile = $state('');
 	let missingMods: string[] = $state([]);
 	let installing = $state(false);
+	let changing = $state(changesMods(getOperations()));
 	let plan: CleanupPlan | null = $state(null);
 	let planProfile = $state('');
 	let planning = $state('');
@@ -97,6 +106,9 @@
 	onMount(() => {
 		setSubNav([], null);
 		setSearchEnabled(false);
+		const stopOperations = subscribeOperations((operations) => {
+			changing = changesMods(operations);
+		});
 		const unsubscribe = onSubNavSelect(showProfile);
 		const stored = loadGameDir();
 		path = stored;
@@ -109,6 +121,7 @@
 		runIntents();
 		const unsubscribeIntents = onIntents(runIntents);
 		return () => {
+			stopOperations();
 			unsubscribe();
 			unsubscribeIntents();
 			setSubNav([], null);
@@ -168,18 +181,25 @@
 		if (path === null) {
 			return;
 		}
+		// A launch can turn mods on and off for the set of the profile.
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		statusRequest += 1;
 		launching = profileId;
 		launchNote = '';
 		launchProgress = null;
 		missingMods = [];
 		const operationId = crypto.randomUUID();
-		const unsubscribe = await subscribe(operationId, (event) => {
-			launchProgress = event;
-		});
+		let unsubscribe: (() => void) | undefined;
 		try {
+			unsubscribe = await subscribe(operationId, (event) => {
+				launchProgress = event;
+			});
 			const started = await launchProfile(
-				path,
+				gameDir,
 				profileId,
 				loadStopServerOnExit(),
 				operationId,
@@ -195,10 +215,11 @@
 				launchNote = cause instanceof Error ? cause.message : String(cause);
 			}
 		} finally {
-			unsubscribe();
+			unsubscribe?.();
 			launchProgress = null;
-			invalidate(path);
-			await refreshGameStatus(path);
+			finish();
+			reportChange(gameDir);
+			await refreshGameStatus(gameDir);
 			launching = '';
 		}
 	}
@@ -215,6 +236,11 @@
 		if (path === null) {
 			return;
 		}
+		const finish = beginRun();
+		if (finish === null) {
+			return;
+		}
+		const gameDir = path;
 		installing = true;
 		launchNote = '';
 		const failed: string[] = [];
@@ -222,20 +248,21 @@
 		const bound = findSet(modSets, boundSetName(modSets, missingProfile) ?? '');
 		for (const { name, target } of installTargets(bound, missingMods)) {
 			try {
-				warnings.push(...warningMessages((await installMod(path, target)).installed));
+				warnings.push(...warningMessages((await installMod(gameDir, target)).installed));
 			} catch (cause) {
 				failed.push(`${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
 			}
 		}
 		installing = false;
+		finish();
+		reportChange(gameDir);
 		missingMods = [];
 		const outcome =
 			failed.length === 0
 				? 'The missing mods were installed. The profile can be started now.'
 				: `Some mods could not be installed. ${failed.join(' · ')}`;
 		launchNote = [outcome, ...warnings].join(' ');
-		invalidate(path);
-		await check(path);
+		await check(gameDir);
 	}
 
 	async function stop(): Promise<void> {
@@ -407,6 +434,10 @@
 			<p class="note">{launchNote}</p>
 		{/if}
 
+		{#if changing && launching === '' && !installing}
+			<p class="note">{CHANGING_NOTE}</p>
+		{/if}
+
 		{#if isServerLeft(gameStatus) && launching === ''}
 			<p class="note">
 				The SPT server is still running.
@@ -448,7 +479,10 @@
 							<button
 								type="button"
 								class={action.mode === 'stop' ? '' : 'btn-primary'}
-								disabled={action.disabled || stopping || lockNote !== ''}
+								disabled={action.disabled ||
+									stopping ||
+									lockNote !== '' ||
+									(changing && action.mode === 'launch')}
 								onclick={() =>
 									action.mode === 'stop'
 										? (stopTarget = profile.profile_id)
@@ -512,7 +546,9 @@
 								<button
 									type="button"
 									class={action.mode === 'stop' ? '' : 'btn-primary'}
-									disabled={action.disabled || stopping}
+									disabled={action.disabled ||
+										stopping ||
+										(changing && action.mode === 'launch')}
 									onclick={() =>
 										action.mode === 'stop'
 											? (stopTarget = group.profile.profile_id)
@@ -604,6 +640,7 @@
 		title="Mods are missing"
 		missing={missingMods}
 		busy={installing}
+		{changing}
 		onInstall={() => void installMissing()}
 		onIgnore={() => void play(missingProfile, 'ignore_missing')}
 		onclose={() => (missingMods = [])}

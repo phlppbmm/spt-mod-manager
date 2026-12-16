@@ -61,6 +61,7 @@
 	let rowsBusy = $state(false);
 	let warnings: string[] = $state([]);
 	let gameStatus: LaunchStatus | null = $state(null);
+	let mounted = true;
 
 	onMount(() => {
 		const stopOperations = subscribeOperations((operations) => {
@@ -74,6 +75,7 @@
 			}
 		});
 		return () => {
+			mounted = false;
 			stopOperations();
 			stopChanges();
 			unsubscribe();
@@ -155,9 +157,17 @@
 			phase = 'ready';
 			void view
 				.refresh()
-				.then(noteSptVersion)
+				.then((report) => {
+					if (isShown(stored)) {
+						noteSptVersion(report);
+					}
+				})
 				.catch((cause: unknown) => {
-					if (cause instanceof ApiError && cause.code === 'NOT_A_GAME_DIR') {
+					if (
+						isShown(stored) &&
+						cause instanceof ApiError &&
+						cause.code === 'NOT_A_GAME_DIR'
+					) {
 						forgetGameDir();
 						phase = 'setup';
 					}
@@ -167,11 +177,18 @@
 		}
 		phase = 'checking';
 		try {
-			noteSptVersion(await view.refresh());
+			const report = await view.refresh();
+			if (!mounted) {
+				return;
+			}
+			noteSptVersion(report);
 			path = stored;
 			phase = 'ready';
 			autoSync(stored);
 		} catch (cause) {
+			if (!mounted) {
+				return;
+			}
 			if (cause instanceof ApiError && cause.code === 'NOT_A_GAME_DIR') {
 				forgetGameDir();
 				path = stored;
@@ -204,7 +221,7 @@
 	}
 
 	function isShown(gameDir: string): boolean {
-		return phase === 'ready' && path === gameDir;
+		return mounted && phase === 'ready' && path === gameDir;
 	}
 
 	function syncSummary(result: SyncCatalogResponse): string {
@@ -380,8 +397,10 @@
 			{refreshKey}
 			{sptVersion}
 			locked={updatingAll || isGameUp(gameStatus)}
+			updating={updatingAll}
 			bind:warnings
 			onbusy={(busy) => (rowsBusy = busy)}
+			onstatus={noteSptVersion}
 			onupdatable={(targets) => {
 				candidates = targets;
 				updatesChecked = true;

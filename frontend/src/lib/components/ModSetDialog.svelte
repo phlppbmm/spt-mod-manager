@@ -1,16 +1,18 @@
 <script lang="ts">
 	import Dialog from './Dialog.svelte';
+	import { CHANGING_NOTE } from '$lib/operations';
 
 	interface Props {
 		title: string;
 		missing: string[];
 		busy: boolean;
+		changing: boolean;
 		onInstall: () => void;
 		onIgnore: () => void;
 		onclose: () => void;
 	}
 
-	let { title, missing, busy, onInstall, onIgnore, onclose }: Props = $props();
+	let { title, missing, busy, changing, onInstall, onIgnore, onclose }: Props = $props();
 </script>
 
 <Dialog {title} {onclose}>
@@ -24,10 +26,13 @@
 		Playing without them leaves the rest of the set turned on. Missing mods can change how a
 		profile behaves.
 	</p>
+	{#if changing && !busy}
+		<p class="note">{CHANGING_NOTE}</p>
+	{/if}
 
 	{#snippet actions()}
-		<button type="button" disabled={busy} onclick={onIgnore}>Play without them</button>
-		<button type="button" class="btn-primary" disabled={busy} onclick={onInstall}>
+		<button type="button" disabled={busy || changing} onclick={onIgnore}>Play without them</button>
+		<button type="button" class="btn-primary" disabled={busy || changing} onclick={onInstall}>
 			{busy ? 'Installing…' : 'Install the missing mods'}
 		</button>
 	{/snippet}

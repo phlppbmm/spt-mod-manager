@@ -2136,7 +2136,10 @@ there lists what is implemented and what is not. What exists:
 - `operations.ts` — which operations run, kept outside the pages so that a page
   mounted later sees them too. "Update all", a bulk run and row operations
   exclude each other, except that two different rows may be changed at once; a
-  catalog sync only excludes a second sync. It also tells the mounted page to
+  catalog sync only excludes a second sync. Adopting, every mod operation of the
+  Settings, Profiles and History pages, SPT changes, going back to setup and
+  launching count as runs as well, and a page whose buttons wait for an operation
+  of another one says so. It also tells the mounted page to
   reload once an operation has changed something.
 - `fuzzy.ts` — the subsequence match behind the palette: a score that rewards
   a prefix, a word start and consecutive letters and penalises gaps, plus

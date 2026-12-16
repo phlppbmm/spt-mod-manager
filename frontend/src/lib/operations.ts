@@ -20,6 +20,10 @@ export interface Operations {
 	rows: readonly RowOperation[];
 }
 
+/** Why buttons are off during an operation the page shows no progress for. */
+export const CHANGING_NOTE =
+	'Mods are being changed right now. Please wait until that is done.';
+
 const operations = store<Operations>({ syncing: false, running: false, rows: [] });
 
 export const getOperations = operations.get;

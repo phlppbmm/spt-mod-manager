@@ -6,12 +6,13 @@
 		path: string;
 		mods: ManualMod[];
 		locked: boolean;
+		/** The mod that is being adopted from here. */
+		adopting: string | null;
 		onadopted: (gameDir: string, target: string) => void;
 	}
 
-	let { path, mods, locked, onadopted }: Props = $props();
+	let { path, mods, locked, adopting = $bindable(), onadopted }: Props = $props();
 
-	let adopting: string | null = $state(null);
 	let failure: { target: string; message: string } | null = $state(null);
 
 	async function adopt(target: string): Promise<void> {

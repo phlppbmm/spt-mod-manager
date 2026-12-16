@@ -905,6 +905,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plan_restore_setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plan Restore Setup */
+        post: operations["plan_restore_setup_api_plan_restore_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/restore_setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Setup */
+        post: operations["restore_setup_api_restore_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/get_fika_settings": {
         parameters: {
             query?: never;
@@ -2035,6 +2069,11 @@ export interface components {
              * @default []
              */
             adopted: components["schemas"]["ModInfo"][];
+            /**
+             * Not Adopted
+             * @default []
+             */
+            not_adopted: components["schemas"]["NotAdoptedMod"][];
         };
         /**
          * InstallFromArchiveRequest
@@ -2667,6 +2706,19 @@ export interface components {
          */
         ModType: "server" | "client" | "hybrid";
         /**
+         * NotAdoptedMod
+         * @description A mod that was there at setup and cannot be managed, and why.
+         */
+        NotAdoptedMod: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
          * OfferedMod
          * @description One mod a project folder offers, in its newest build.
          */
@@ -2766,6 +2818,17 @@ export interface components {
             path: string;
             /** Mod Name */
             mod_name: string;
+        };
+        /**
+         * PlanRestoreSetupRequest
+         * @description Parameters of ``plan_restore_setup``.
+         */
+        PlanRestoreSetupRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
         };
         /**
          * PlanSptUndoRequest
@@ -2950,6 +3013,76 @@ export interface components {
          * @enum {string}
          */
         ResidueCategory: "item" | "encyclopedia" | "wishlist" | "trader" | "trader-purchase" | "quest" | "repeatable-quest" | "task-counter" | "hideout-production" | "hideout-area" | "unlocked-recipe" | "insured-item" | "achievement" | "insurance" | "dialogue" | "userbuild" | "string";
+        /**
+         * RestoreSetupPlan
+         * @description What going back to the state at setup would change.
+         *
+         *     ``available`` is false when the folder has no recorded state to go back
+         *     to, and ``reason`` says why.
+         */
+        RestoreSetupPlan: {
+            /** Available */
+            available: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Date */
+            date?: string | null;
+            /**
+             * Mods Removed
+             * @default []
+             */
+            mods_removed: string[];
+            /**
+             * Mods Restored
+             * @default []
+             */
+            mods_restored: string[];
+            /**
+             * Profiles
+             * @default []
+             */
+            profiles: string[];
+            /**
+             * Profiles Removed
+             * @default []
+             */
+            profiles_removed: string[];
+        };
+        /**
+         * RestoreSetupRequest
+         * @description Parameters of ``restore_setup``.
+         */
+        RestoreSetupRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+        };
+        /**
+         * RestoreSetupResult
+         * @description Outcome of ``restore_setup``.
+         */
+        RestoreSetupResult: {
+            /**
+             * Notice
+             * @default
+             */
+            notice: string;
+            /**
+             * Version
+             * @default
+             */
+            version: string;
+            /**
+             * Backups
+             * @default []
+             */
+            backups: string[];
+        };
         /**
          * RevertSptUpdateRequest
          * @description Parameters of ``revert_spt_update``.
@@ -5269,6 +5402,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SptApplyResult"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_restore_setup_api_plan_restore_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanRestoreSetupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreSetupPlan"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    restore_setup_api_restore_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreSetupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreSetupResult"];
                 };
             };
             /** @description Default Response */

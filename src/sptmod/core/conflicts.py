@@ -13,6 +13,7 @@ from sptmod.core.modmeta import (
     version_matches,
 )
 from sptmod.core.ownership import read_ledger
+from sptmod.core.records import ensure_reachable
 from sptmod.core.repo import Repo
 
 
@@ -35,6 +36,7 @@ def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Confl
     Raises:
         GitError: git failed.
     """
+    ensure_reachable(repo.path, target_files)
     present = [target for target in target_files if (repo.path / target).exists()]
     if not present:
         return []

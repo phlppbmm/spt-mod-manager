@@ -9,42 +9,28 @@ import os.path
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from sptmod.core.change import Step, apply_change
+from sptmod.core.change import Step, apply_change, store_steps
 from sptmod.core.errors import (
     ConflictError,
-    ModNotFoundError,
-    NotAGameDirError,
 )
 from sptmod.core.game_dir import (
-    PLUGINS_DIR,
     detect_layout,
-    is_spt_own_path,
 )
 from sptmod.core.models import (
     ACTIVE_STATES,
     ModInfo,
     ModState,
-    ModType,
 )
 from sptmod.core.modmeta import (
-    PACKAGE_JSON_NAME,
-    InvalidMetadataError,
-    ModMeta,
     build_trailers,
-    meta_from_dll,
-    read_package_json,
 )
 from sptmod.core.ownership import handover_trailers, last_active_ledger, read_ledger
 from sptmod.core.records import TreeEntry
 from sptmod.core.repo import Repo
+from sptmod.core.services.adoption import adoption_step, adoption_target, describe_adoption
 from sptmod.core.services.common import (
-    UNSET_DATE,
     current_mods,
-    mod_prefix_of,
     resolve_mod,
-)
-from sptmod.core.services.install_archive import (
-    reject_multiline_metadata,
 )
 from sptmod.core.services.profiles import (
     CleanupResult,
@@ -167,6 +153,7 @@ def remove_mod(
             prepared or PreparedCleanup(CleanupResult(mod=mod.name)),
             [removal.step],
             discard=removal.runtime_data,
+            emptied=removal.folders,
         )
 
     return RemoveResult(
@@ -217,6 +204,7 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
             f"disabling {mod.name}",
             [removal.step],
             discard=removal.runtime_data,
+            emptied=removal.folders,
         )[-1]
 
     return ToggleResult(
@@ -294,11 +282,16 @@ def adopt_mod(
 ) -> AdoptResult:
     """Take the untracked mod ``target`` into the repository at ``path``.
 
-    ``target`` is a mod folder or a single DLL below the server mod directory
-    or ``BepInEx/plugins``, given absolute or relative to the game directory.
-    Metadata comes from ``package.json`` for a mod folder and from the file
-    name for a bare DLL, which needs ``version_override`` to carry a version;
-    both overrides win over what was found.
+    Files that were recorded without belonging to a mod, because another one was
+    put over them, are taken along.
+
+    ``target`` is a mod folder or a single file below the server mod directory,
+    ``BepInEx/plugins`` or ``BepInEx/patchers``, given absolute or relative to
+    the game directory. Name and version come from its ``package.json``. What
+    that does not say is taken from the folder or file name and the version
+    resource of the main DLL, and a version nobody knows is ``0.0.0``; both
+    overrides win over what was found. A name another mod has already gets an
+    addition that tells them apart.
 
     Commits the files below ``target`` as a regular install commit
     ``mod: <name> <version>`` with the full trailer set, ``Mod-State:
@@ -313,86 +306,40 @@ def adopt_mod(
             lies outside it or below none of the mod paths.
         ModNotFoundError: ``target`` does not exist.
         ConflictError: ``target`` is part of SPT itself, an active mod already
-            provides it, even when it also holds untracked files, or it is
-            tracked without belonging to a mod.
-        InvalidMetadataError: neither ``package.json`` nor the overrides supply
-            a name and a version.
+            provides it, even when it also holds untracked files, it holds
+            nothing new, or it cannot be managed: a developer copy, a link, or
+            a mod with files that cannot be read or recorded.
         GitError: git failed or metadata contains invalid trailer values.
     """
     with game_lock(path, f"adopting {target.name}"):
-        return adopt_mod_at(path, target, name_override, version_override)
-
-
-def adopt_mod_at(
-    path: Path,
-    target: Path,
-    name_override: str | None = None,
-    version_override: str | None = None,
-) -> AdoptResult:
-    """Adopt ``target`` without taking the lock of the game directory."""
-    layout = detect_layout(path)
-    repo = Repo(path)
-    relative = _relative_target(path, target)
-    if is_spt_own_path(relative):
-        raise ConflictError(
-            f"cannot adopt {relative.as_posix()}: it is part of SPT itself, not a mod"
+        layout = detect_layout(path)
+        repo = Repo(path)
+        relative = adoption_target(path, layout, target)
+        known = current_mods(repo)
+        active = {mod.name for mod in known if mod.state in ACTIVE_STATES}
+        ledger = read_ledger(repo, layout)
+        owner = next(
+            (
+                ledger.owner(file)
+                for file in ledger.layers
+                if file.is_relative_to(relative) and ledger.owner(file) in active
+            ),
+            "",
         )
-    if mod_prefix_of(relative, layout) is None:
-        raise NotAGameDirError(
-            f"cannot adopt {relative.as_posix()}: it is below neither "
-            f"{layout.mods_dir.as_posix()} nor {PLUGINS_DIR.as_posix()}"
-        )
-    if not (path / relative).exists():
-        raise ModNotFoundError(f"{relative.as_posix()} does not exist in {path}")
-
-    active = {mod.name for mod in current_mods(repo) if mod.state in ACTIVE_STATES}
-    ledger = read_ledger(repo, layout)
-    owner = next(
-        (
-            ledger.owner(file)
-            for file in ledger.layers
-            if file.is_relative_to(relative) and ledger.owner(file) in active
-        ),
-        "",
-    )
-    if owner:
-        raise ConflictError(
-            f"cannot adopt {relative.as_posix()}: it is already provided by {owner}"
-        )
-
-    files = repo.untracked_under(relative)
-    if not files:
-        raise ConflictError(
-            f"cannot adopt {relative.as_posix()}: it holds no untracked files"
-        )
-
-    meta = _adopt_meta(path, relative, name_override, version_override)
-    draft = ModInfo(
-        name=meta.name,
-        version=meta.version,
-        mod_type=(
-            ModType.SERVER
-            if relative.is_relative_to(layout.mods_dir)
-            else ModType.CLIENT
-        ),
-        author=meta.author,
-        spt_range=meta.spt_range,
-        state=ModState.INSTALLED,
-        commit="",
-        date=UNSET_DATE,
-        forge_id="",
-        forge_version_id="",
-        guid=meta.guid,
-        source=relative.as_posix(),
-    )
-    commit_hash = repo.commit(
-        f"mod: {meta.name} {meta.version}",
-        trailers=build_trailers(draft),
-        paths=files,
-    )
-    committed = repo.log()[0]
+        if owner:
+            raise ConflictError(f"cannot adopt {relative.as_posix()}: it is already provided by {owner}")
+        draft = describe_adoption(path, layout, relative, known, (name_override, version_override))
+        recorded = [file for file in ledger.tree if file.is_relative_to(relative) and not ledger.owner(file)]
+        files = repo.store_files([*recorded, *repo.untracked_under(relative)])
+        if not files:
+            raise ConflictError(f"cannot adopt {relative.as_posix()}: it holds no files sptmod does not know already")
+        step = adoption_step(draft, files)
+        step = replace(step, trailers={**step.trailers, **handover_trailers(ledger, draft.name, files)})
+        commit_hash = store_steps(repo, repo.head(), [step])[0]
+        repo.move_head(commit_hash)
+        repo.tidy()
     return AdoptResult(
-        mod=replace(draft, commit=commit_hash, date=committed.date), files=files
+        mod=replace(draft, commit=commit_hash, date=repo.commit_info(commit_hash).date), files=list(files)
     )
 
 
@@ -434,47 +381,3 @@ def _files_to_restore(repo: Repo, mod: ModInfo) -> dict[Path, TreeEntry]:
             f"hand, move it out of the game folder first"
         )
     return files
-
-
-def _relative_target(path: Path, target: Path) -> Path:
-    """Return ``target`` relative to the game directory ``path``.
-
-    Raises:
-        NotAGameDirError: ``target`` lies outside ``path``.
-    """
-    absolute = target if target.is_absolute() else path / target
-    try:
-        return absolute.resolve().relative_to(path.resolve())
-    except ValueError as error:
-        raise NotAGameDirError(
-            f"{target} lies outside the game directory {path}"
-        ) from error
-
-
-def _adopt_meta(
-    path: Path, relative: Path, name_override: str | None, version_override: str | None
-) -> ModMeta:
-    """Read the metadata of the adoption target ``relative``.
-
-    Uses ``package.json`` where the target has one and the file name otherwise,
-    which is why a bare DLL needs a version override.
-
-    Raises:
-        InvalidMetadataError: name or version stay empty.
-    """
-    if (path / relative / PACKAGE_JSON_NAME).is_file():
-        meta = read_package_json(path / relative)
-    else:
-        meta = meta_from_dll(relative, name_override, version_override)
-    resolved = replace(
-        meta,
-        name=name_override or meta.name,
-        version=version_override or meta.version,
-    )
-    if not resolved.name or not resolved.version:
-        raise InvalidMetadataError(
-            f"cannot adopt {relative.as_posix()}: it has no {PACKAGE_JSON_NAME}, "
-            f"pass --name and --version"
-        )
-    reject_multiline_metadata(resolved)
-    return resolved

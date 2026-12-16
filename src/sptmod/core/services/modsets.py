@@ -593,10 +593,8 @@ def _installed_match(entry: ModSetEntry, mods: Sequence[ModInfo]) -> ModInfo | N
             if mod.forge_id == entry.forge_id:
                 return mod
     wanted = entry.name.casefold()
-    for mod in mods:
-        if mod.name.casefold() == wanted:
-            return mod
-    return None
+    namesakes = [mod for mod in mods if mod.name.casefold() == wanted]
+    return next((mod for mod in namesakes if mod.name == entry.name), next(iter(namesakes), None))
 
 
 def _percent(done: int, total: int) -> int:

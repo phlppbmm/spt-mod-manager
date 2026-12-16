@@ -6,11 +6,12 @@ from typing import Annotated
 import typer
 
 from sptmod import __version__
+from sptmod.cli.base import DATE_FORMAT as _DATE_FORMAT
 from sptmod.cli.base import SHORT_HASH_LENGTH as _SHORT_HASH_LENGTH
-from sptmod.cli.base import app, console
+from sptmod.cli.base import app, confirmed, console
 from sptmod.cli.base import handled as _handled
 from sptmod.core import services
-from sptmod.core.errors import SptVersionUnknownError
+from sptmod.core.errors import GitError, SptVersionUnknownError
 
 
 @app.command()
@@ -37,7 +38,7 @@ def init(
         ),
     ] = None,
 ) -> None:
-    """Track an SPT installation as a git repository."""
+    """Set up an SPT installation and record the state it is in."""
     game_dir = path or Path.cwd()
     with _handled():
         try:
@@ -56,8 +57,15 @@ def init(
             markup=False,
         )
         console.print(str(result.game_dir), markup=False)
+        console.print(
+            "The folder as it is right now is recorded. 'sptmod restore-setup' goes "
+            "back to this state; nothing earlier can be restored.",
+            markup=False,
+        )
         for mod in result.adopted:
             console.print(f"adopted {mod.name} {mod.version}".rstrip(), markup=False)
+        for refused in result.not_adopted:
+            console.print(f"not adopted: {refused.path.as_posix()} ({refused.reason})", markup=False)
         if yes:
             return
         for mod_path in result.pre_existing_mods:
@@ -88,4 +96,42 @@ def _adopt_pre_existing(game_dir: Path, mod_path: Path) -> None:
         + f" ({len(result.files)} files)"
         + f" as {result.mod.commit[:_SHORT_HASH_LENGTH]}",
         markup=False,
+    )
+
+
+@app.command("restore-setup")
+def restore_setup(
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Go back without asking.")
+    ] = False,
+) -> None:
+    """Go back to the state the game directory had when it was set up."""
+    with _handled():
+        plan = services.plan_restore_setup(Path.cwd())
+        if not plan.available:
+            raise GitError(plan.reason)
+        if not yes and not _confirm_restore(plan):
+            raise typer.Abort()
+        result = services.restore_setup(Path.cwd())
+        for backup in result.backups:
+            console.print(f"copied profile to {backup.as_posix()}", markup=False)
+        if result.notice:
+            console.print(f"notice: {result.notice}", markup=False)
+        console.print(f"the game folder is as it was at setup, with SPT {result.version}", markup=False)
+
+
+def _confirm_restore(plan: services.RestoreSetupPlan) -> bool:
+    """Name everything that changes and ask whether to go ahead."""
+    for title, names in (
+        ("mods that go", plan.mods_removed),
+        ("mods that come back", plan.mods_restored),
+        ("profiles that change, after a copy is made", [profile.stem for profile in plan.profiles]),
+        ("profiles that go, after a copy is made", [profile.stem for profile in plan.profiles_removed]),
+    ):
+        if names:
+            console.print(f"{title}: {', '.join(names)}", markup=False)
+    made = f" from {plan.date.strftime(_DATE_FORMAT)}" if plan.date else ""
+    return confirmed(
+        f"Go back to the state at setup{made}? Mods, settings, profiles and the "
+        f"SPT version become what they were then"
     )

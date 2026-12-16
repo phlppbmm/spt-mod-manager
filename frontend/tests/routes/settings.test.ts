@@ -44,6 +44,7 @@ import {
 	offeredMod,
 	sptReleaseList
 } from '../support/factories';
+import { restorePlan } from '../support/restore';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -125,6 +126,7 @@ function stubMount(stubs: MountStubs = {}): void {
 	);
 	rpc.returns('list_spt_releases', stubs.releases ?? sptReleaseList());
 	rpc.returns('plan_spt_undo', undoPlan());
+	rpc.returns('plan_restore_setup', restorePlan());
 }
 
 /**
@@ -177,7 +179,7 @@ afterEach(() => {
 });
 
 describe('mounting the page', () => {
-	it('asks the backend for the mod sets, the local mod folders, the Fika settings, the SPT releases, and the undo plan only', async () => {
+	it('asks the backend for the mod sets, the local mod folders, the Fika settings, the SPT releases, the undo plan and the plan of the return to setup only', async () => {
 		stubMount();
 		render(Page);
 
@@ -188,9 +190,11 @@ describe('mounting the page', () => {
 				'list_local_sources',
 				'list_mod_sets',
 				'list_spt_releases',
+				'plan_restore_setup',
 				'plan_spt_undo'
 			]);
 		});
+		expect(rpc.payloads('plan_restore_setup')).toEqual([{ path: GAME_DIR }]);
 		expect(rpc.payloads('plan_spt_undo')).toEqual([{ path: GAME_DIR }]);
 	});
 

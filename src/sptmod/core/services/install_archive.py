@@ -63,7 +63,7 @@ from sptmod.core.services.common import (
     report_step,
     resolve_mod,
 )
-from sptmod.core.services.removal import Removal, plan_removal
+from sptmod.core.services.removal import Removal, plan_removal, secure_unmanaged
 from sptmod.core.services.state import (
     check_installable,
     ensure_installable,
@@ -251,6 +251,10 @@ def install_archive(
                 source=archive.name if options.source is None else options.source,
             )
             files = record_files(repo, layout_sources(layout))
+            secured = secure_unmanaged(
+                repo, game_layout, meta.name, files, () if removal is None else removal.runtime_data
+            )
+            before = [*([removal.step] if removal else []), *([secured] if secured else [])]
             install = Step(
                 message=f"mod: {meta.name} {meta.version}",
                 trailers={
@@ -259,7 +263,7 @@ def install_archive(
                         read_ledger(repo, game_layout),
                         meta.name,
                         files,
-                        leaving=None if removal is None else removal.step.changes,
+                        leaving={file: entry for step in before for file, entry in step.changes.items()},
                     ),
                 },
                 changes=files,
@@ -267,8 +271,9 @@ def install_archive(
             commit_hash = apply_change(
                 repo,
                 f"installing {meta.name}",
-                [install] if removal is None else [removal.step, install],
+                [*before, install],
                 discard=[] if removal is None else removal.runtime_data,
+                emptied=[] if removal is None else removal.folders,
             )[-1]
             committed = repo.commit_info(commit_hash)
     report_step(

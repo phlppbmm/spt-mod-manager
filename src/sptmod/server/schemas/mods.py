@@ -196,6 +196,13 @@ class SyncResult(CoreModel):
     full: bool
 
 
+class NotAdoptedMod(CoreModel):
+    """A mod that was there at setup and cannot be managed, and why."""
+
+    path: Path
+    reason: str
+
+
 class InitResult(CoreModel):
     """Outcome of ``init_game_dir``."""
 
@@ -205,6 +212,7 @@ class InitResult(CoreModel):
     warnings: list[str] = []
     pre_existing_mods: list[Path] = []
     adopted: list[ModInfo] = []
+    not_adopted: list[NotAdoptedMod] = []
 
 
 class InstallResult(CoreModel):

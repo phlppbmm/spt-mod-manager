@@ -16,7 +16,7 @@ from sptmod.core.errors import (
     ModFileWriteError,
     NotAGameDirError,
 )
-from sptmod.core.models import CommitInfo, FileChange, ModFile, RepoStatus
+from sptmod.core.models import TRAILER_SPT_VERSION, CommitInfo, FileChange, ModFile, RepoStatus
 from sptmod.core.records import (
     LOG_FORMAT,
     MODE_FILE,
@@ -29,14 +29,20 @@ from sptmod.core.records import (
     TreeEntry,
     commit_message,
     ensure_recordable,
+    is_readable,
     is_recordable,
     matches_filter,
     parse_log,
     reject_multiline_trailers,
 )
+from sptmod.core.whitelist import RUNTIME_DIR_NAMES, WHITELIST, WHITELIST_START
 
 if TYPE_CHECKING:
     from sptmod.core.game_dir import GameLayout
+
+
+# The state of the game directory when sptmod was set up on it.
+_INTRODUCTION_REF: Final = "refs/sptmod/introduction"
 
 
 def gitignore_whitelist(runtime_dir_name: str) -> str:
@@ -45,49 +51,7 @@ def gitignore_whitelist(runtime_dir_name: str) -> str:
     ``runtime_dir_name`` is ``SPT_Runtime`` or ``SPT``, depending on the
     detected layout of the installation.
     """
-    # Deviates from the verbatim patterns of HANDOFF §5: "!dir/" only
-    # re-includes the directory entry itself, while the leading "*" keeps
-    # matching every file basename at any depth. The "!dir/**" and
-    # "!dir/*.json" lines re-include the contents that have to stay trackable.
-    # "BepInEx/patchers/" goes beyond §5 as well: mods such as WTT-CommonLib
-    # ship patcher DLLs that must be tracked like plugins. The SPT program set
-    # is tracked too, so an SPT update is one commit and so is its undo:
-    # "!<runtime>/*" covers the executables, DLLs and JSON files
-    # directly in the runtime directory, "!<runtime>/SPT_Data/**" the static
-    # data of the release, "!BepInEx/core/**" the BepInEx runtime, and the four
-    # anchored root patterns the Doorstop loader and the licences an SPT
-    # release ships next to it; the leading "/" keeps them in the game root.
-    # Re-including a directory entry alone tracks nothing, so "user/" and any
-    # future subdirectory stay invisible until a line re-includes their files.
-    return f"""\
-*
-!.gitignore
-!/winhttp.dll
-!/doorstop_config.ini
-!/.doorstop_version
-!/LICENSE-*.txt
-!{runtime_dir_name}/
-!{runtime_dir_name}/*
-!{runtime_dir_name}/SPT_Data/**
-{runtime_dir_name}/SPT_Data/**/cache/
-{runtime_dir_name}/SPT_Data/**/logs/
-{runtime_dir_name}/user/*
-!{runtime_dir_name}/user/mods/
-!{runtime_dir_name}/user/mods/**
-!{runtime_dir_name}/user/profiles/
-!{runtime_dir_name}/user/profiles/*.json
-{runtime_dir_name}/user/profiles/backups/
-!BepInEx/
-BepInEx/*
-!BepInEx/core/
-!BepInEx/core/**
-!BepInEx/plugins/
-!BepInEx/plugins/**
-!BepInEx/config/
-!BepInEx/config/**
-!BepInEx/patchers/
-!BepInEx/patchers/**
-"""
+    return WHITELIST.format(runtime_dir_name=runtime_dir_name)
 
 
 GIT_MISSING_MESSAGE: Final = (
@@ -169,19 +133,6 @@ _NO_SUCH_COMMIT: Final = 1
 _FILE_CHANGE_BY_STATUS: Final[dict[str, FileChange]] = {"A": "added", "D": "deleted"}
 
 
-def is_readable(file: Path) -> bool:
-    """Return whether the content of ``file`` can be read; a missing file can."""
-    if file.is_symlink():
-        return True
-    try:
-        with file.open("rb"):
-            return True
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-        return True
-    except OSError:
-        return False
-
-
 class ObjectStore:
     """The recorded contents, file lists and settings of one game directory."""
 
@@ -199,11 +150,14 @@ class ObjectStore:
         Raises:
             GitError: the repository cannot be read.
         """
+        return self._commit_at("HEAD")
+
+    def _commit_at(self, name: str) -> str:
         if not (self.path / ".git").exists():
             return ""
-        result = self._run("rev-parse", "--verify", "--quiet", "HEAD")
+        result = self._run("rev-parse", "--verify", "--quiet", name)
         if result.returncode not in (0, _NO_SUCH_COMMIT):
-            raise GitError(f"git rev-parse HEAD failed: {_failure_detail(result)}")
+            raise GitError(f"git rev-parse {name} failed: {_failure_detail(result)}")
         return result.stdout.strip()
 
     def tree(self, commit: str) -> Tree:
@@ -254,7 +208,7 @@ class ObjectStore:
         """Return the entries the files at ``paths`` would be recorded as.
 
         ``paths`` are relative to the game directory; one that is missing from
-        the disk, or is a folder, is left out of the result. With ``store`` the
+        the disk, is a folder or lies behind a link is left out of the result. With ``store`` the
         contents are stored in the repository as well.
 
         Raises:
@@ -264,6 +218,7 @@ class ObjectStore:
         """
         modes: dict[Path, str] = {}
         links: Tree = {}
+        behind: dict[Path, bool] = {}
         keeps_modes = self.config_get("core.filemode") != "false"
         recorded = {} if keeps_modes or not self.head() else self.tree("HEAD")
         for path in paths:
@@ -271,15 +226,13 @@ class ObjectStore:
                 found = (self.path / path).lstat().st_mode
             except (FileNotFoundError, NotADirectoryError):
                 continue
-            if stat.S_ISDIR(found):
+            except PermissionError as error:
+                raise _unreadable(path) from error
+            if stat.S_ISDIR(found) or self._behind_link(path, behind):
                 continue
             ensure_recordable(path)
             if not is_readable(self.path / path):
-                raise ModFileWriteError(
-                    f"{path.as_posix()} cannot be read, so sptmod could not bring "
-                    f"it back if something went wrong. Make the file readable and "
-                    f"try again."
-                )
+                raise _unreadable(path)
             if stat.S_ISLNK(found):
                 target = os.fsencode(os.readlink(self.path / path))
                 links[path] = TreeEntry(MODE_SYMLINK, self.store_content(target))
@@ -294,6 +247,18 @@ class ObjectStore:
             path: TreeEntry(mode, blob)
             for (path, mode), blob in zip(modes.items(), blobs, strict=True)
         }
+
+    def _behind_link(self, path: Path, known: dict[Path, bool]) -> bool:
+        """Return whether a folder ``path`` lies in is a link to somewhere else.
+
+        ``known`` remembers the answer per folder.
+        """
+        folder = path.parent
+        if folder == Path("."):
+            return False
+        if folder not in known:
+            known[folder] = (self.path / folder).is_symlink() or self._behind_link(folder, known)
+        return known[folder]
 
     def write_tree(self, base: str, changes: TreeChanges) -> str:
         """Store the files of ``base`` with ``changes`` applied, returning the tree.
@@ -316,7 +281,8 @@ class ObjectStore:
                 f"0 {missing}\t{path.as_posix()}\0"
                 if entry is None
                 else f"{entry.mode} {entry.blob}\t{path.as_posix()}\0"
-                for path, entry in changes.items()
+                # A file has to go before a folder can take its place.
+                for path, entry in sorted(changes.items(), key=lambda change: change[1] is not None)
             ),
             index=index,
         )
@@ -400,6 +366,43 @@ class ObjectStore:
             GitError: git failed.
         """
         self._git("config", "--local", key, value)
+
+    def is_ours(self) -> bool:
+        """Return whether sptmod created this repository."""
+        if not (self.path / ".git" / "HEAD").is_file():
+            return False
+        if self._run("config", "--local", "--get", "user.email").stdout.strip() == COMMITTER_EMAIL:
+            return True
+        return bool(self._run("log", f"--format=%(trailers:key={TRAILER_SPT_VERSION})").stdout.strip())
+
+    def is_unused(self) -> bool:
+        """Return whether the repository was created and nothing else happened to it.
+
+        Raises:
+            GitError: git failed.
+        """
+        git_dir = self.path / ".git"
+        if not git_dir.is_dir():
+            return False
+        if not (git_dir / "HEAD").is_file():
+            return not any(file.is_file() for file in (git_dir / "objects").rglob("*"))
+        return not any(self._git(*question) for question in (("for-each-ref",), ("ls-files", "--stage"), ("remote",)))
+
+    def introduction(self) -> str:
+        """Return the commit of the state at setup, empty when there is none.
+
+        Raises:
+            GitError: the repository cannot be read.
+        """
+        return self._commit_at(_INTRODUCTION_REF)
+
+    def keep_introduction(self, commit: str) -> None:
+        """Remember ``commit`` as the state the game directory had at setup.
+
+        Raises:
+            GitError: git failed.
+        """
+        self._git("update-ref", _INTRODUCTION_REF, commit)
 
     def _fresh_index(self, base: str) -> Path:
         """Return a separate index holding the files of ``base``."""
@@ -505,12 +508,11 @@ class Repo(ObjectStore):
             raise GitError(f"{path} is already a git repository")
 
         repo = cls(path)
-        repo._git("init", "--quiet")
         repo.configure(layout)
         return repo
 
     def configure(self, layout: "GameLayout") -> None:
-        """Write the whitelist ``.gitignore`` and set the identity.
+        """Create or complete the repository, its whitelist and its identity.
 
         The local committer identity keeps operations independent of the global
         git config. Safe to call on a repository that is already configured,
@@ -519,6 +521,8 @@ class Repo(ObjectStore):
         Raises:
             GitError: git failed.
         """
+        # Without a template nothing but git's own files gets into it.
+        self._git("init", "--quiet", "--template=")
         self.write_whitelist(layout)
         self.write_attributes()
         self._git("config", "user.name", COMMITTER_NAME)
@@ -530,13 +534,22 @@ class Repo(ObjectStore):
         A repository initialized by an older version carries an older
         whitelist; rewriting it is how the paths that whitelist did not cover
         yet become visible. The rewritten file is a normal working-tree change
-        the next commit takes along.
+        the next commit takes along. A file the player wrote stays as it is;
+        what sptmod sees never depends on it.
         """
         gitignore = self.path / ".gitignore"
-        wanted = gitignore_whitelist(layout.runtime_dir_name)
-        if gitignore.exists() and gitignore.read_bytes() == wanted.encode("utf-8"):
+        wanted = gitignore_whitelist(layout.runtime_dir_name).encode("utf-8")
+        if os.path.lexists(gitignore) and (not self.has_own_whitelist() or gitignore.read_bytes() == wanted):
             return
-        gitignore.write_text(wanted, encoding="utf-8")
+        gitignore.write_bytes(wanted)
+
+    def has_own_whitelist(self) -> bool:
+        """Return whether the ``.gitignore`` in place is one sptmod wrote."""
+        try:
+            content = (self.path / ".gitignore").read_bytes()
+        except OSError:
+            return False
+        return content.replace(b"\r\n", b"\n").startswith(WHITELIST_START)
 
     def write_attributes(self) -> None:
         """Write the rule that keeps file contents unconverted, if it is missing."""
@@ -644,7 +657,7 @@ class Repo(ObjectStore):
             git_dir / "index.lock",
             git_dir / "HEAD.lock",
             git_dir / "config.lock",
-            *(git_dir / "refs" / "heads").rglob("*.lock"),
+            *(git_dir / "refs").rglob("*.lock"),
         ):
             with suppress(OSError):
                 lock.unlink(missing_ok=True)
@@ -775,9 +788,11 @@ class Repo(ObjectStore):
             "--no-renames",
             "-z",
         )
+        others = self.everything_untracked_under(Path("."))
         return RepoStatus(
             modified=[Path(entry[3:]) for entry in output.split("\0") if entry],
-            untracked=self.untracked_under(Path(".")),
+            untracked=[path for path in others if is_recordable(path)],
+            unrecordable=[path for path in others if not is_recordable(path)],
         )
 
     def is_clean(self) -> bool:
@@ -798,19 +813,32 @@ class Repo(ObjectStore):
     def untracked_under(self, prefix: Path) -> list[Path]:
         """Return the untracked files below ``prefix`` the whitelist allows.
 
-        Only the whitelist decides: an ignore file a mod ships hides nothing.
+        Only the whitelist decides: an ignore file of the player or of a mod
+        neither hides nor shows anything.
         A folder that is a git repository itself is reported file by file, and
         a file whose name cannot be recorded is left out.
 
         Raises:
             GitError: git failed.
         """
-        whitelist = self.path.absolute() / ".gitignore"
+        return [path for path in self.everything_untracked_under(prefix) if is_recordable(path)]
+
+    def everything_untracked_under(self, prefix: Path) -> list[Path]:
+        """Return what :meth:`untracked_under` does, with what cannot be recorded.
+
+        Raises:
+            GitError: git failed.
+        """
+        if self.has_own_whitelist():
+            rules = [f"--exclude-from={self.path.absolute() / '.gitignore'}"]
+        else:
+            runtime = next((name for name in RUNTIME_DIR_NAMES if (self.path / name).is_dir()), RUNTIME_DIR_NAMES[-1])
+            rules = [f"--exclude={rule}" for rule in gitignore_whitelist(runtime).splitlines()]
         output = self._git(
             "ls-files",
             "--others",
             "-z",
-            *([f"--exclude-from={whitelist}"] if whitelist.is_file() else []),
+            *rules,
             "--",
             prefix.as_posix(),
         )
@@ -820,7 +848,7 @@ class Repo(ObjectStore):
                 found.extend(self._files_in(Path(entry)))
             elif entry:
                 found.append(Path(entry))
-        return [path for path in found if is_recordable(path)]
+        return found
 
     def _files_in(self, folder: Path) -> list[Path]:
         """Return every file below ``folder``, relative to the game directory."""
@@ -837,6 +865,13 @@ class Repo(ObjectStore):
         """Make the index match ``commit``, keeping what it knows about the files."""
         self._git("read-tree", "--reset", commit)
         self._run("update-index", "-q", "--refresh")
+
+
+def _unreadable(path: Path) -> ModFileWriteError:
+    return ModFileWriteError(
+        f"{path.as_posix()} cannot be read, so sptmod could not bring it back if "
+        f"something went wrong. Make the file readable and try again."
+    )
 
 
 def _encoded(text: str) -> bytes:

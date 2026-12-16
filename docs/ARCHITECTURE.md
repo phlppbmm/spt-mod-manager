@@ -46,6 +46,7 @@ src/sptmod/
     sptserver.py        SPT launcher API of this machine or a Fika host (address, ping, profiles, login)
     repo.py             THE git layer; the ONLY module allowed to use subprocess
     records.py          what the history records: file entries, commits, trailer text
+    whitelist.py        the text of the whitelist `.gitignore`
     ownership.py        who owns which file, replayed from the history
     change.py           switching the game directory to a new state, rollback, recovery
     archive.py          extraction (.7z/.zip/.rar), traversal guard, anchor search
@@ -70,6 +71,9 @@ src/sptmod/
       profiles.py       profile listing, residue detection, cleanup
       lifecycle.py      remove, disable, enable, adopt
       removal.py        what goes and what comes back when a mod leaves
+      introduction.py   the state at setup: recording it, reading it, what was left alone
+      adoption.py       what a mod already in the folder is adopted as, or why not
+      restore.py        plan and carry out the return to the state at setup
       install_archive.py  install from a local archive, archive metadata
       install_forge.py  Forge install planning and execution
       update.py         update discovery and application
@@ -109,12 +113,12 @@ src/sptmod/
                         side effect; that import order fixes `sptmod --help`
     base.py             the typer `app`, shared error handling, progress printing
     mods.py             install, update, list, files, remove, disable, enable, adopt
-    repo.py             init, status, snapshot, history, export, import
+    repo.py             status, snapshot, export, import
     sources.py          sync, search, browse
     spt.py              the `sptmod spt` group: list, update, downgrade
     local.py            the `sptmod local` group: add, list, remove, install
-    gamedir.py          game directory selection commands
-    reports.py          check and version
+    gamedir.py          version, init, restore-setup
+    reports.py          check and history
     rpc.py              hidden `sptmod rpc <name>` entry point
   server/
     __init__.py         RPC and OpenAPI dispatch package
@@ -159,6 +163,8 @@ tests/                  Python test suite
   forge_json.py         Forge API mock payload builders
   fault_injection.py    kills or hinders an operation at every step it takes
   game_sequences.py     whole-folder comparison, a multi-release Forge, legacy histories
+  introduction.py       calls setup and the return to it through `sptmod rpc`
+  modded_installations.py  installations with one specimen of every kind of mod
   github_json.py        SPT release source mock payload builders
   launch_helpers.py     launch respx routes, progress capture, poll-until helper
   pe_builder.py         PE file assembly helpers
@@ -196,7 +202,9 @@ frontend/               SvelteKit, Svelte 5 runes, adapter-static, no SSR
   src/lib/modsets.ts         mod set rows, options, plan summary, missing-mod install targets
   src/lib/fika.ts            role options, canonical host address, host label, address error
   src/lib/thumbnails.ts      thumbnail loading: session cache, coalesced batches, in-memory LRU
-  src/lib/components/        SetupScreen, ModsView, ModRow, Dialog, ModSetEditor, ModSetDialog
+  src/lib/warnings.ts        what installs and updates that worked still have to say
+  src/lib/components/        SetupScreen, ModsView, UnmanagedMods, ModRow, Dialog, ModSetEditor,
+                             ModSetDialog
   src/routes/+layout.svelte  app shell: top bar, nav tabs, window controls
   src/routes/                / (setup or mods), /history, /profile, /settings
   tests/                     component and route tests (own vitest config, happy-dom)
@@ -250,10 +258,8 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   `sptmod.sptversion`. An explicitly passed version (CLI `--spt-version`, API
   param) short-circuits the chain and is stored. CLI/UI prompt exactly once
   when nothing resolves — BEFORE `git init` runs.
-- `init` is transactional: it removes a `.git` it created itself on any later
-  failure; a zero-commit repo (half init) is resumed; a repo with commits
-  raises `AlreadyInitializedError` (`ALREADY_INITIALIZED`, 409) which the
-  setup UI treats as "setup done, go to the main view".
+- Setting a folder up, adopting mods and going back are described in "Setup and
+  the way back".
 - SPT's own client files (`BepInEx/plugins/spt/`,
   `BepInEx/patchers/spt-prepatch.dll`) are never adoption candidates; they
   belong to the baseline commit (constant `SPT_OWN_CLIENT_PATHS`).
@@ -285,7 +291,10 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   `BepInEx/core/`, and the four loader files in the game root. The root loader
   files match case-sensitively, byte for byte like the whitelist patterns git
   applies; the SPT client paths keep their case-insensitive match.
-- Migration of an existing repository: `Repo.write_whitelist` rewrites
+- A `.gitignore` the player wrote is never rewritten and blocks nothing. The
+  whitelist sptmod writes starts with `*` and `!.gitignore`, which tells the two
+  apart.
+- Migration of an existing repository: `Repo.write_whitelist` rewrites its own
   `.gitignore` whenever it differs from `gitignore_whitelist(...)`, and both
   `status()` and `ensure_installable` call it before they look at the tree
   (`ensure_installable` before its `is_clean()` fast path, which would
@@ -315,8 +324,8 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   an operation.
 - Files are recorded and written back byte for byte. `.git/info/attributes`
   overrules every `.gitattributes` a mod ships; it is written when it is
-  missing. Untracked files are listed by the whitelist alone, so a `.gitignore`
-  inside a mod hides nothing. Files below a `.git` folder in an archive are not
+  missing. Untracked files are listed by the whitelist sptmod would write, so a
+  `.gitignore` of the player or of a mod neither hides nor shows anything. Files below a `.git` folder in an archive are not
   installed, because git cannot record them.
 - Commits are built from stored objects (`hash-object`, `update-index` on a
   separate index, `write-tree`, `commit-tree`) and `HEAD` moves last. The
@@ -362,7 +371,7 @@ What the operations do with it:
 
 | Operation | Files |
 |---|---|
-| `remove_mod`, `disable_mod` | Deletes every file the mod owns, whichever of its versions brought it, and its runtime data. What lay beneath comes back when no mod or an active mod put it there. |
+| `remove_mod`, `disable_mod` | Deletes every file the mod owns, whichever of its versions brought it, its runtime data, and the folders inside its own folder that end up empty. What lay beneath comes back when no mod or an active mod put it there. |
 | `enable_mod` | Writes the files the mod owned right before it was disabled, edited settings included. |
 | `update_mod` | Writes the new files and deletes owned files the new version does not ship; what lay beneath comes back as above. `BepInEx/config/` stays. |
 | `install_from_archive` | Writes the archive's files. Another mod's file needs `force`, identical or not, and so does an active mod of the same name in other files. A removed or disabled mod's own unedited leftovers do not. |
@@ -371,7 +380,15 @@ A mod beneath another one with the same bytes hands the file over: removing,
 disabling or updating it leaves the file to the mod on top, and enabling it joins
 the layers. With different bytes, removing, disabling and enabling raise
 `ConflictError` naming the other mod. Runtime data is deleted only in folders in
-which no other active mod owns files.
+which no other active mod owns files, and never includes files that were there at
+setup and were not adopted.
+
+**Files nobody manages.** When an install or update goes into a mod folder that
+holds files nobody manages, all of them are recorded first as `snapshot: files
+<mod> is put over`; in a folder an active mod uses, only the ones that are
+replaced. That is a step of the same switch, and removing the mod leaves or brings
+back all of them. A file among them that cannot be read refuses the install,
+because it could not be brought back. Replacing files still needs `force`.
 
 **Settings in `BepInEx/config`.** Files an archive ships below `BepInEx/config` are
 not installed, because the player's settings live there. A warning of the install
@@ -419,7 +436,9 @@ installed, updated or enabled after they appeared.
    `.git/sptmod/operation.json` names the operation and both states.
 4. Files are deleted, emptied folders are removed (never the mod roots), and the
    staged files are moved into place one by one. A runtime file that cannot be
-   read is moved into `.git/sptmod/` instead of being deleted.
+   read is moved into `.git/sptmod/` instead of being deleted. A file that replaces
+   another one gets the permission bits of that one; only the execute bit follows
+   what was recorded.
 5. The index and then `HEAD` move to the last commit, and the marker goes.
 
 A failure in steps 3 to 5 puts the previous files back at once. A refused write
@@ -433,14 +452,18 @@ already at the new commit, it only cleans up. Otherwise it restores the state
 before. The operation is refused with `GameRunningError` while the game runs.
 
 - A file that is in both states and holds a third content was changed since and
-  stays. A file the switch had deleted comes back in any case.
+  stays. A file the switch had deleted comes back in any case, except a player
+  profile that exists again with other content: that is the player's progress.
 - A foreign file or folder that stands in the way is renamed to `<name>.kept`,
   never deleted.
 - A marker that cannot be opened stops the operation with a message to try again
   and changes nothing. A damaged marker, or one naming states the repository does
   not have, counts as none.
 - Lock files of a killed git process are deleted, and an index that differs from
-  `HEAD` is reset. A repository sptmod did not create is left alone.
+  `HEAD` is reset.
+- In a folder whose `.git` sptmod did not create, every operation that takes the
+  lock refuses with a `GitError` and writes nothing, and `status` leaves the
+  `.gitignore` alone.
 
 Accepted limits:
 
@@ -448,6 +471,99 @@ Accepted limits:
   left no trace in the history. Removing the mod beneath still deletes it.
 - A single trader folder missing from SPT's own database is not noticed, so the
   profile cleanup takes that trader for mod content if a mod ships its ID.
+
+## Setup and the way back
+
+Setup records a game folder exactly as it is and changes no existing file. That
+state is the earliest one the player can return to.
+
+### Setting a folder up
+
+`init_game_dir` refuses with `GameRunningError` while the server or the game runs.
+It then works in this order:
+
+1. Look for an existing `.git`. A folder sptmod set up raises
+   `AlreadyInitializedError` (`ALREADY_INITIALIZED`, 409), which the setup screen
+   treats as done. A setup that was killed is completed. Any other `.git` is a
+   `ConflictError`, and nothing in it is touched. A repository in a parent folder
+   does not matter.
+2. Record the state at setup: one commit without a parent that holds every file
+   below the managed paths, also of mods nobody adopts. `refs/sptmod/introduction`
+   keeps it. It is not part of the History.
+3. Prepare the initial commit `chore: clean SPT <version>` with the trailer
+   `Spt-Version`, which holds everything except the mods, and one commit per
+   adopted mod. `HEAD` moves once, at the end.
+
+A setup that fails removes the `.git` and the `.gitignore` it created. Only
+`.sptmod-lock` may stay.
+
+What cannot be recorded:
+
+- A profile, a setting or a file of SPT that cannot be read refuses the setup and
+  is named.
+- A file or folder of a mod that cannot be read is noted by name in the trailer
+  `Unreadable-Files`. The return never deletes anything at or below it.
+- A file outside the mods whose name git cannot record is named in `warnings`.
+- A managed folder that is a link, or that holds a `.git` of its own directly
+  (the runtime folder, its `user` or `user/mods`, `BepInEx` and its subfolders),
+  refuses the setup and is named.
+
+`InitResult` carries `pre_existing_mods` (the mods that can be managed), `adopted`
+and `not_adopted` (path and reason). `not_adopted` names every mod that cannot be
+managed, whatever `adopt` says; one odd mod never ends the setup.
+
+### Adoption
+
+`adopt_mod` takes a mod folder or a loose file below the server mods,
+`BepInEx/plugins` or `BepInEx/patchers`. SPT's own client files are no mods. Name
+and version come from `package.json`. What is missing there comes from the folder or
+file name and the version resource of the main DLL, and the version is `0.0.0` when
+nothing names one. Passed values win. A name that an installed or disabled mod
+already has gets ` (client)` or ` (server)` appended, then a number. `Mod-Source`
+is the path in the game folder.
+
+Not manageable, each with its reason: a developer copy (a folder with a `.git` in
+it), a link, a name git cannot record, and a mod with files that cannot be read.
+Files that were recorded without an owner, because another mod was put over them,
+can still be adopted later.
+
+A mod that was there at setup and was not adopted does not block any operation. A mod
+copied in by hand later does, until it is adopted or moved away. `status` lists both
+under `manual_mods`.
+
+### Going back to the state at setup
+
+`restore_setup` makes every managed file what it was at setup: mods, settings,
+profiles and SPT itself. `plan_restore_setup` reads only and answers whether that is
+possible, the date of the setup, the mods that go (hand-copied ones by path), the
+mods that come back or were changed since, the profiles that change or come back
+(`profiles`) and the profiles that were not there at setup and go
+(`profiles_removed`). A folder an older version set up has no recorded state; the
+plan then gives that as the reason.
+
+The return never refuses because of files sptmod does not manage. It does refuse,
+and the plan says so, while a recorded file that has changed cannot be read, because
+that file could not be secured. Under the lock it
+copies the profiles that change or go into the game's backups folder and then makes
+one switch with these commits:
+
+1. `snapshot: everything before going back to the state at setup`, with all changes
+   there are now, hand-copied mods and hand-deleted files included.
+2. One removal per mod that goes or is put back, which ends all its claims on files.
+3. One adoption commit per mod that was adopted from files of the setup, with those
+   files. Afterwards every mod can be disabled, enabled and removed as right after
+   setup.
+4. `setup: back to the state at setup`, with everything else.
+
+Mods that were never adopted return as unmanaged files. The SPT version is resolved
+again and stored. The result names everything left in place: developer copies, names
+that cannot be recorded and unreadable files. A mod that could not be read at setup
+and was adopted later comes back as it was when it was adopted, and the result says
+that its state at setup is unknown. When nothing changed since the setup, nothing is
+committed and a notice says so.
+
+Accepted limits: the return does not recreate empty folders, and a file it has to
+recreate gets the system's default permission bits.
 
 ## Dirty-tree UX (deviates from a literal reading of HANDOFF §4b)
 
@@ -463,8 +579,9 @@ deleted tracked files no mod commit accounts for, e.g. `BepInEx/plugins/spt/`
 after an SPT update) becomes `snapshot: game files updated`, after which the
 SPT version is resolved again and stored in `sptmod.sptversion`. What is left
 in `other_modified` — a tampered tracked file no active mod owns, such as a
-loose plugin DLL — and untracked manual mod copies still block, with a
-plain-language message suggesting adopt. `ensure_installable` in services/state.py.
+loose plugin DLL — and mods copied in by hand since the setup still block, with a
+plain-language message suggesting adopt. Mods that were there at setup and were not
+adopted do not block. `ensure_installable` in services/state.py.
 The explicit `snapshot` service (`sptmod snapshot`, RPC `snapshot`, the
 Profiles-tab button) secures the same two classes first, through the shared
 `secure_updated_files`, and only then commits the profiles and configs, so
@@ -1703,7 +1820,11 @@ not read from a live install — the first live run should confirm it.
 - Setup flow is ONE step (path — no login). Folder picking: native OS dialog
   via Tauri plugin → name+fingerprint → `locate_directory` search; fallback
   `list_directories` browser; text input always works. `ALREADY_INITIALIZED`
-  proceeds straight in.
+  proceeds straight in. The screen says that setup records the folder as it is now
+  and that nothing earlier can be restored. It calls `init_game_dir` without
+  adoption, shows `warnings` and every `not_adopted` mod with its reason, and then
+  calls `adopt_mod` once per ticked mod. A mod that could not be adopted is named
+  with the reason, and the player can always continue.
 - Mods view: filter bar of AND-combined toggle chips (New = first_seen_at
   within 14 days; Featured; Installed includes disabled; Favorited; Update
   available; Disabled; Compatible with SPT version client-side over unfiltered
@@ -1716,6 +1837,8 @@ not read from a live install — the first live run should confirm it.
   force-retry dialogs rendering conflicts/residues/partial installs. Rows linked
   to installed mods BY FORGE ID first (trailer name ≠ catalog display name!),
   name fallback; all actions use the installed trailer name.
+- Mods view lists the `manual_mods` of `status` under "Not managed yet"
+  (`UnmanagedMods.svelte`), each with an "Adopt" button.
 - Detail dialog (click the mod name): stats, category/flag tags, license and
   source links, dates, description, version table with per-version Fika
   compatibility (compatible/incompatible shown as tags).
@@ -1729,6 +1852,11 @@ not read from a live install — the first live run should confirm it.
   version section lists the releases of the installed line with the required
   Escape from Tarkov build and applies or undoes one (see "Updating SPT"); the
   app shell carries the dismissible startup notice when a newer release exists.
+  The Game directory section offers "Go back to the state at setup". Its dialog
+  looks the plan up again and names the mods and profiles that go, change and come
+  back. The text promises the return only when the plan says it is available;
+  otherwise the button is disabled next to the reason. Looking the plan up does not
+  block the rest of the page.
 
 ## Packaging and updates
 
@@ -2141,6 +2269,15 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   operation ends in the old or the new state), `tests/test_interrupted_folders.py`
   (leftover locks, parallel operations) and `tests/test_review_sequences.py` with
   `tests/test_review_second_look.py` (shared files, leftovers, recovery).
+- Setup tests: `tests/test_introduction_setup.py` (setup and adoption on a modded
+  installation), `tests/test_introduction_return.py` (the return),
+  `tests/test_introduction_edges.py` (closed folders, links, foreign histories),
+  `tests/test_introduction_faults.py` (both disturbed at every step) and
+  `tests/test_introduction_review.py` (combinations, also random ones with fixed
+  seeds). They share `tests/introduction.py` (the calls through `sptmod rpc`) and
+  `tests/modded_installations.py` (the installations). Frontend:
+  `setupscreen-adoption`, `mods-unmanaged` and `settings-restore` under
+  `frontend/tests/`.
 - Mod set tests: `tests/test_modsets_store.py` (the store file itself),
   `tests/test_modsets_plan.py` (the matching table), `tests/test_modsets_apply.py`
   (order, notices, propagated errors, progress), `tests/test_modsets_transfer.py`
@@ -2207,8 +2344,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
 ## Known limitations / open points
 
 - Stage 2 (Rust core) not started; the pytest suite is its spec.
-- Client-DLL metadata (version/GUID) is not extracted from assemblies (by
-  design); `--file` installs without metadata are versionless unless
+- Installing does not extract client-DLL metadata (version/GUID) from assemblies
+  (by design); only adoption reads the version resource. `--file` installs without metadata are versionless unless
   `--version` is given (CLI prints a hint).
 - `.rar` creation is untestable (extraction works via bsdtar).
 - SPT keeps a download only for the newest patch a line reached before its
@@ -2216,9 +2353,9 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   so downgrading by download is effectively dead — the history undo is the real
   downgrade path, and the UI greys out what cannot be fetched.
 - The release list is assembled from two GitHub repositories (`SP-Tushonka/build`
-  for 4.1.3 and newer, the archived `sp-tarkov/build` for 4.1.2 and older), and
-  it has no cache: every listing spends two requests of the
-  60-requests-per-hour anonymous budget.
+  for 4.1.3 and newer, the archived `sp-tarkov/build` for 4.1.2 and older). The
+  last listing is stored and has no expiry; fetching a new one spends two requests
+  of the 60-requests-per-hour anonymous budget.
 - sp-mod.com deviates from the old forge source in category/license/
   dependency-embed shapes — the client parses the LIVE shapes (with
   tolerant fallbacks); resolve uses `/mods/dependencies`, which matches.

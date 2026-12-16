@@ -246,3 +246,39 @@ class RevertSptUpdateRequest(CoreModel):
     """Parameters of ``revert_spt_update``."""
 
     path: Path
+
+
+class PlanRestoreSetupRequest(CoreModel):
+    """Parameters of ``plan_restore_setup``."""
+
+    path: Path
+
+
+class RestoreSetupPlan(CoreModel):
+    """What going back to the state at setup would change.
+
+    ``available`` is false when the folder has no recorded state to go back
+    to, and ``reason`` says why.
+    """
+
+    available: bool
+    reason: str = ""
+    date: datetime | None = None
+    mods_removed: list[str] = []
+    mods_restored: list[str] = []
+    profiles: list[Path] = []
+    profiles_removed: list[Path] = []
+
+
+class RestoreSetupRequest(CoreModel):
+    """Parameters of ``restore_setup``."""
+
+    path: Path
+
+
+class RestoreSetupResult(CoreModel):
+    """Outcome of ``restore_setup``."""
+
+    notice: str = ""
+    version: str = ""
+    backups: list[Path] = []

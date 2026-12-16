@@ -39,10 +39,11 @@ from sptmod.core.services.common import (
     GAME_FILES_SNAPSHOT,
     PROGRAM_FILES_SNAPSHOT,
     current_mods,
-    mod_prefix_of,
+    mod_entry_of,
     owning_mod_dir,
     resolve_mod,
 )
+from sptmod.core.services.introduction import files_left_alone
 from sptmod.core.services.removal import mod_folders, remove_leftovers
 from sptmod.core.workspace import game_lock
 
@@ -52,11 +53,11 @@ _MOD_SETTINGS_MESSAGE: Final = f"{SNAPSHOT_PREFIX}mod settings changed"
 
 @dataclass(frozen=True)
 class ManualMod:
-    """Untracked files below a mod path, grouped by their mod folder.
+    """Files below a mod path no mod accounts for, grouped by their mod folder.
 
     ``path`` is the mod folder, or the file itself for a loose plugin,
-    relative to the game directory; ``files`` are the untracked files it
-    contains.
+    relative to the game directory; ``files`` are the files in it, untracked
+    ones and ones that were recorded because a mod was put over them.
     """
 
     path: Path
@@ -152,7 +153,7 @@ def history(path: Path, name: str | None = None) -> list[CommitInfo]:
     if name is None:
         return repo.log()
     mod = resolve_mod(current_mods(repo), name)
-    return repo.log(trailer_filter={TRAILER_MOD: mod.name})
+    return [commit for commit in repo.log() if commit.trailers.get(TRAILER_MOD) == mod.name]
 
 
 def status(path: Path) -> StatusReport:
@@ -181,7 +182,8 @@ def status(path: Path) -> StatusReport:
     """
     layout = detect_layout(path)
     repo = Repo(path)
-    repo.write_whitelist(layout)
+    if repo.is_ours():
+        repo.write_whitelist(layout)
     raw = repo.status()
     ledger = read_ledger(repo, layout) if repo.head() else Ledger("", {})
     # Mods write runtime data -- editor defaults, generated overrides -- into
@@ -206,15 +208,16 @@ def status(path: Path) -> StatusReport:
             modified_mod_settings.append(entry)
         elif ledger.owner(entry):
             other_modified.append(entry)
+        elif mod_entry_of(entry, layout) is not None:
+            modified_mod_settings.append(entry)
         else:
             game_files_changed.append(entry)
 
     for entry in raw.untracked:
         if owning_mod_dir(entry, layout) in active:
             continue
-        prefix = mod_prefix_of(entry, layout)
-        if prefix is not None:
-            top = prefix / entry.relative_to(prefix).parts[0]
+        top = mod_entry_of(entry, layout)
+        if top is not None:
             manual_files.setdefault(top, []).append(entry)
             continue
         if is_game_program_path(entry, layout):
@@ -223,6 +226,9 @@ def status(path: Path) -> StatusReport:
         _group_snapshot_path(
             entry, layout, modified_profiles, modified_configs, other_untracked
         )
+
+    for top, entry in _recorded_without_mod(ledger, layout, active):
+        manual_files.setdefault(top, []).append(entry)
 
     return StatusReport(
         spt_version=resolve_spt_version(layout, repo) or "",
@@ -236,6 +242,18 @@ def status(path: Path) -> StatusReport:
         other_modified=other_modified,
         other_untracked=other_untracked,
     )
+
+
+def _recorded_without_mod(ledger: Ledger, layout: GameLayout, active: set[Path]) -> list[tuple[Path, Path]]:
+    """Return mod folder and path of every recorded mod file no mod accounts for."""
+    return [
+        (top, file)
+        for file, layers in ledger.layers.items()
+        if not layers[-1].owner
+        and file in ledger.tree
+        and owning_mod_dir(file, layout) not in active
+        and (top := mod_entry_of(file, layout)) is not None
+    ]
 
 
 def snapshot(path: Path, message: str | None = None) -> SnapshotResult:
@@ -341,18 +359,20 @@ def ensure_installable(repo: Repo) -> None:
     whitelist is refreshed first, so a repository from an older version records
     the program files it never tracked, in a commit of their own. Files of a
     disabled or removed mod an older version left behind are deleted.
-    Only untracked files the manager cannot account for (manually copied mods)
-    and changed mod files no active mod owns stop the operation, in plain
-    language. The caller holds the lock of the game directory.
+    Only untracked files the manager cannot account for (mods copied in by hand
+    since the setup) and changed mod files no active mod owns stop the
+    operation, in plain language; a mod that was there at setup and was never
+    adopted does not. The caller holds the lock of the game directory.
     """
     ensure_game_not_running()
     layout = detect_layout(repo.path)
-    repo.write_whitelist(layout)
+    if repo.is_ours():
+        repo.write_whitelist(layout)
     remove_leftovers(repo, layout)
     if repo.is_clean():
         return
     report = status(repo.path)
-    _reject_unmanaged(report)
+    _reject_unmanaged(repo, layout, report)
     secure_updated_files(repo, report)
     if report.modified_profiles or report.modified_configs:
         take_snapshot(repo.path, "automatic snapshot before changing mods")
@@ -365,8 +385,16 @@ def _store_detected_version(repo: Repo) -> None:
         store_spt_version(repo, version)
 
 
-def _reject_unmanaged(report: StatusReport) -> None:
-    blockers = [str(mod.path) for mod in report.manual_mods]
+def _reject_unmanaged(repo: Repo, layout: GameLayout, report: StatusReport) -> None:
+    blockers: list[str] = []
+    if report.manual_mods:
+        known = {mod_entry_of(file, layout) for file in files_left_alone(repo, layout)}
+        recorded = repo.tree(repo.head())
+        blockers = [
+            str(mod.path)
+            for mod in report.manual_mods
+            if mod.path not in known and any(file not in recorded for file in mod.files)
+        ]
     blockers += [str(p) for p in report.other_modified + report.other_untracked]
     if not blockers:
         return

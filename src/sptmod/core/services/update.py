@@ -69,6 +69,7 @@ from sptmod.core.services.install_archive import (
 from sptmod.core.services.install_forge import (
     download_entry,
 )
+from sptmod.core.services.removal import secure_unmanaged
 from sptmod.core.services.state import (
     check_installable,
     ensure_installable,
@@ -460,13 +461,20 @@ def _apply_update(
                 guid=meta.guid,
                 source=candidate.link,
             )
+            secured = secure_unmanaged(repo, game_layout, mod.name, shipped)
             steps = [
                 Step(
                     message=f"mod: {mod.name} {mod.version} → {candidate.new_version}",
                     trailers={
                         **build_trailers(draft),
                         TRAILER_MOD_PREVIOUS_VERSION: mod.version,
-                        **handover_trailers(ledger, mod.name, files.changes, dropped=files.dropped),
+                        **handover_trailers(
+                            ledger,
+                            mod.name,
+                            files.changes,
+                            leaving=secured.changes if secured else None,
+                            dropped=files.dropped,
+                        ),
                     },
                     changes=files.changes,
                 )
@@ -479,7 +487,8 @@ def _apply_update(
                         changes=files.carried,
                     )
                 )
-            commit_hash = apply_change(repo, f"updating {mod.name}", steps)[0]
+            before = [secured] if secured else []
+            commit_hash = apply_change(repo, f"updating {mod.name}", [*before, *steps])[len(before)]
 
     report_step(
         reporter,

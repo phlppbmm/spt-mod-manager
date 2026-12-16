@@ -5,6 +5,7 @@
 	import ModTable from './ModTable.svelte';
 	import QuickTabs from './QuickTabs.svelte';
 	import SelectionBar from './SelectionBar.svelte';
+	import UnmanagedMods from './UnmanagedMods.svelte';
 	import {
 		browseCatalog,
 		disableMod,
@@ -14,8 +15,10 @@
 		listModSets,
 		listSptReleases,
 		saveModSet,
+		status,
 		updateMod,
 		type CatalogEntry,
+		type ManualMod,
 		type ModInfo,
 		type ModType
 	} from '$lib/api/client';
@@ -75,6 +78,8 @@
 	let favorites: number[] = $state([]);
 	let entries: CatalogEntry[] = $state([]);
 	let mods: ModInfo[] = $state([]);
+	let unmanaged: ManualMod[] = $state([]);
+	let unmanagedError = $state('');
 	let loading = $state(false);
 	let error = $state('');
 	let bulkError = $state('');
@@ -91,6 +96,7 @@
 	let reload = $state(0);
 	let requestId = 0;
 	let releaseRequestId = 0;
+	let unmanagedRequestId = 0;
 	let seenMutations: string | null = null;
 	let now = $state(Date.now());
 
@@ -247,10 +253,43 @@
 		void load(path, refreshKey, reload, judgedVersion);
 	});
 
+	// Runs after the effect above, which drops the cached status once it is stale.
+	$effect(() => {
+		void loadUnmanaged(path, refreshKey, reload);
+	});
+
 	$effect(() => {
 		const gameDir = path;
 		untrack(() => void loadInstallable(gameDir));
 	});
+
+	async function loadUnmanaged(
+		gameDir: string,
+		_refreshKey: number,
+		_reload: number
+	): Promise<void> {
+		const request = ++unmanagedRequestId;
+		const view = cached(gameDir, 'status', [], () => status(gameDir));
+		if (view.value !== undefined) {
+			unmanaged = view.value.manual_mods;
+		}
+		unmanagedError = '';
+		try {
+			const report = await view.refresh();
+			if (request === unmanagedRequestId) {
+				unmanaged = report.manual_mods;
+			}
+		} catch (cause) {
+			if (request === unmanagedRequestId) {
+				unmanagedError = cause instanceof Error ? cause.message : String(cause);
+			}
+		}
+	}
+
+	function onAdopted(target: string): void {
+		unmanaged = unmanaged.filter((mod) => mod.path !== target);
+		reload += 1;
+	}
 
 	/**
 	 * The versions the compatibility pill can offer. A release source that
@@ -454,6 +493,20 @@
 			{/each}
 			<button type="button" class="btn-sm" onclick={() => (warnings = [])}>Got it</button>
 		</div>
+	{/if}
+
+	{#if unmanagedError !== ''}
+		<p class="error-text">Mods that are not managed yet cannot be listed. {unmanagedError}</p>
+	{/if}
+
+	{#if unmanaged.length > 0}
+		<UnmanagedMods
+			{path}
+			mods={unmanaged}
+			locked={locked || bulkBusy}
+			onbusy={(busy) => onbusy(busy || busyIds.size > 0)}
+			onadopted={onAdopted}
+		/>
 	{/if}
 
 	{#if selected.size > 0}

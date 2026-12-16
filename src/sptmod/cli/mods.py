@@ -333,7 +333,7 @@ def adopt(
     target: Annotated[
         Path,
         typer.Argument(
-            metavar="PATH", help="Untracked mod folder or DLL in the game directory."
+            metavar="PATH", help="Mod folder or DLL that is already in the game directory."
         ),
     ],
     name: Annotated[
@@ -343,7 +343,7 @@ def adopt(
         str | None, typer.Option("--version", help="Override the mod version.")
     ] = None,
 ) -> None:
-    """Take a manually installed mod into the repository."""
+    """Let sptmod manage a mod that was installed by hand."""
     with _handled():
         result = services.adopt_mod(
             Path.cwd(), target, name_override=name, version_override=mod_version

@@ -23,9 +23,11 @@
 		listModSets,
 		listSptReleases,
 		planFikaInstall,
+		planRestoreSetup,
 		planSptUndo,
 		removeLocalSource,
 		renameModSet,
+		restoreSetup,
 		revertSptUpdate,
 		setFikaSettings,
 		type ExportFormat,
@@ -37,6 +39,7 @@
 		type LocalSourceInfo,
 		type ModSet,
 		type OfferedMod,
+		type RestoreSetupPlan,
 		type SptReleaseInfo,
 		type SptReleaseList
 	} from '$lib/api/client';
@@ -175,6 +178,12 @@
 	let modCheck: ModCheck | null = $state(null);
 	let allowIncompatible = $state(false);
 
+	let setupPlan: RestoreSetupPlan | null = $state(null);
+	let confirmingRestore = $state(false);
+	let restoreBusy = $state(false);
+	let restoreNote = $state('');
+	let restoreError = $state('');
+
 	const currentVersion = $derived(installedVersion());
 	const undoPlan = $derived(undoLookup.kind === 'ready' ? undoLookup.plan : null);
 	const undoCheck = $derived(pendingKind === 'undo' ? undoView(undoLookup) : null);
@@ -198,6 +207,7 @@
 		void readVersion();
 		void loadReleases();
 		void loadUndoPlan();
+		void loadSetupPlan();
 		void loadSets();
 		void loadLocalSources();
 		void loadFika();
@@ -763,6 +773,54 @@
 		}
 	}
 
+	/** Look up what going back to the setup would change; false when that failed. */
+	async function loadSetupPlan(): Promise<boolean> {
+		if (path === null) {
+			return false;
+		}
+		try {
+			setupPlan = await planRestoreSetup(path);
+			return true;
+		} catch (cause) {
+			restoreError = cause instanceof Error ? cause.message : String(cause);
+			return false;
+		}
+	}
+
+	/** The dialog only ever shows a plan that was looked up for it. */
+	async function askRestore(): Promise<void> {
+		restoreBusy = true;
+		restoreNote = '';
+		restoreError = '';
+		confirmingRestore = (await loadSetupPlan()) && setupPlan?.available === true;
+		restoreBusy = false;
+	}
+
+	async function runRestore(): Promise<void> {
+		confirmingRestore = false;
+		if (path === null) {
+			return;
+		}
+		restoreBusy = true;
+		try {
+			const result = await restoreSetup(path);
+			invalidate(path);
+			restoreNote =
+				result.notice === '' ? 'The game folder is as it was at setup.' : result.notice;
+			void loadReleases();
+			void loadUndoPlan();
+			await loadSetupPlan();
+		} catch (cause) {
+			restoreError = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			restoreBusy = false;
+		}
+	}
+
+	function profileName(file: string): string {
+		return (file.split(/[\\/]/).at(-1) ?? file).replace(/\.json$/, '');
+	}
+
 	function ask(release: SptReleaseInfo | null, kind: ChangeKind): void {
 		pendingRelease = release;
 		pendingKind = kind;
@@ -1012,6 +1070,32 @@
 					<div class="row">
 						<button type="button" onclick={changePath}>Change path</button>
 					</div>
+					{#if setupPlan?.available}
+						<p class="note">
+							sptmod recorded this folder when it was set up. You can go back to exactly
+							that state; nothing earlier can be restored.
+						</p>
+					{/if}
+					<div class="row">
+						<button
+							type="button"
+							disabled={restoreBusy || sptBusy || setupPlan?.available === false}
+							onclick={() => void askRestore()}
+						>
+							Go back to the state at setup
+						</button>
+						{#if restoreBusy}
+							<span class="note">Working…</span>
+						{:else if setupPlan?.available === false}
+							<span class="note">{setupPlan.reason}</span>
+						{/if}
+					</div>
+					{#if restoreNote !== ''}
+						<p class="note">{restoreNote}</p>
+					{/if}
+					{#if restoreError !== ''}
+						<p class="error-text">{restoreError}</p>
+					{/if}
 				{/if}
 			</section>
 
@@ -1670,6 +1754,43 @@
 		{/snippet}
 	</Dialog>
 {/if}
+
+{#if confirmingRestore && setupPlan !== null}
+	<Dialog title="Go back to the state at setup?" onclose={() => (confirmingRestore = false)}>
+		<p>
+			Mods, settings, profiles and SPT itself become what they were
+			{setupPlan.date == null
+				? 'when you set up this folder'
+				: `on ${formatReleaseDate(setupPlan.date)}`}. Changes made since then are taken back.
+		</p>
+		{@render changes('These mods go:', setupPlan.mods_removed)}
+		{@render changes('These mods come back as they were:', setupPlan.mods_restored)}
+		{@render changes(
+			'These profiles change. A copy of each is put into the backups folder of the game first:',
+			setupPlan.profiles.map(profileName)
+		)}
+		{@render changes(
+			'These profiles were not there at setup and go. A copy of each is kept in the same folder:',
+			setupPlan.profiles_removed.map(profileName)
+		)}
+		{#snippet actions()}
+			<button type="button" class="btn-primary" onclick={() => void runRestore()}>
+				Go back
+			</button>
+		{/snippet}
+	</Dialog>
+{/if}
+
+{#snippet changes(title: string, names: string[])}
+	{#if names.length > 0}
+		<p>{title}</p>
+		<ul class="mod-verdict">
+			{#each names as name (name)}
+				<li>{name}</li>
+			{/each}
+		</ul>
+	{/if}
+{/snippet}
 
 {#if prompt !== null}
 	<Dialog

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import Final
 
@@ -147,11 +148,15 @@ def _state_of(commit: CommitInfo) -> ModState | None:
 def resolve_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
     """Return the one mod of ``mods`` named ``name``, matched case-insensitively.
 
+    The exact spelling wins over any other.
+
     Raises:
         ModNotFoundError: no mod carries that name.
         AmbiguousModError: several mods differ only in casing.
     """
-    matches = [mod for mod in mods if mod.name.casefold() == name.casefold()]
+    matches = [mod for mod in mods if mod.name == name] or [
+        mod for mod in mods if mod.name.casefold() == name.casefold()
+    ]
     candidates = {mod.name for mod in matches}
     if not matches:
         raise ModNotFoundError(f"no installed mod named {name!r}")
@@ -162,12 +167,12 @@ def resolve_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
 
 def mod_prefixes(layout: GameLayout) -> tuple[Path, ...]:
     """Return the game-dir-relative paths mod content lives under."""
-    return (layout.mods_dir, PLUGINS_DIR)
+    return (layout.mods_dir, PLUGINS_DIR, CLIENT_PATCHERS_TARGET)
 
 
-def owned_prefixes(layout: GameLayout) -> tuple[Path, ...]:
-    """Return every game-dir-relative path a mod may own a directory under."""
-    return (*mod_prefixes(layout), CLIENT_PATCHERS_TARGET)
+# How many names it takes to tell which mod a file belongs to: the deepest mod
+# path, ``<runtime>/user/mods``, and the entry in it.
+_MOD_ENTRY_DEPTH: Final = 4
 
 
 def owning_mod_dir(entry: Path, layout: GameLayout) -> Path | None:
@@ -176,22 +181,37 @@ def owning_mod_dir(entry: Path, layout: GameLayout) -> Path | None:
     A file directly below a mod path -- a loose DLL in ``BepInEx/plugins/`` --
     belongs to no directory and yields ``None``.
     """
-    for prefix in owned_prefixes(layout):
-        if not entry.is_relative_to(prefix):
-            continue
-        top = prefix / entry.relative_to(prefix).parts[0]
-        return top if top != entry else None
-    return None
+    depth, top, _ = _place_of(entry, layout)
+    return top if len(entry.parts) > depth else None
 
 
-def mod_prefix_of(entry: Path, layout: GameLayout) -> Path | None:
-    """Return the mod path ``entry`` lies under, or ``None`` if SPT owns it."""
-    if is_spt_own_path(entry):
-        return None
-    return next(
-        (prefix for prefix in mod_prefixes(layout) if entry.is_relative_to(prefix)),
-        None,
-    )
+def mod_entry_of(file: Path, layout: GameLayout) -> Path | None:
+    """Return the mod folder or loose mod file ``file`` belongs to, if any.
+
+    SPT's own client files belong to none.
+    """
+    _, top, is_spt_own = _place_of(file, layout)
+    return None if is_spt_own else top
+
+
+def _place_of(file: Path, layout: GameLayout) -> tuple[int, Path | None, bool]:
+    """Return the entry right below a mod path ``file`` is or lies in.
+
+    With it come its depth and whether it is SPT's own. Asked for every file of
+    an installation, so the answer is remembered by the names that decide it.
+    """
+    return _place_of_names(file.parts[:_MOD_ENTRY_DEPTH], layout)
+
+
+@lru_cache(maxsize=16384)
+def _place_of_names(names: tuple[str, ...], layout: GameLayout) -> tuple[int, Path | None, bool]:
+    start = Path(*names)
+    for prefix in mod_prefixes(layout):
+        if start != prefix and start.is_relative_to(prefix):
+            depth = len(prefix.parts) + 1
+            entry = Path(*names[:depth])
+            return depth, entry, is_spt_own_path(entry)
+    return 0, None, False
 
 
 def layout_sources(layout: ArchiveLayout) -> dict[Path, Path]:

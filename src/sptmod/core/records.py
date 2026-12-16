@@ -1,12 +1,13 @@
 """What the history records, and the text form git hands it over in."""
 
-from collections.abc import Mapping
+import os
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.errors import GitError
+from sptmod.core.errors import GitError, ModFileWriteError
 from sptmod.core.models import CommitInfo
 
 MODE_FILE: Final = "100644"
@@ -53,9 +54,39 @@ def is_recordable(path: Path) -> bool:
         name.encode("utf-8")
     except UnicodeEncodeError:
         return False
-    return not any(character in name for character in "\r\n") and not any(
-        part.casefold() == ".git" for part in path.parts
-    )
+    if "\r" in name or "\n" in name:
+        return False
+    return ".git" not in name.casefold() or not any(part.casefold() == ".git" for part in path.parts)
+
+
+def is_readable(file: Path) -> bool:
+    """Return whether the content of ``file`` can be read, or the target of a link."""
+    if file.is_symlink():
+        return True
+    try:
+        with file.open("rb"):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_reachable(root: Path, files: Iterable[Path]) -> None:
+    """Make sure the folders ``files`` of ``root`` belong in can be opened.
+
+    Raises:
+        ModFileWriteError: one cannot; the message names it.
+    """
+    for file in files:
+        try:
+            (root / file).lstat()
+        except PermissionError as error:
+            closed = next(folder for folder in reversed(file.parents) if not os.access(root / folder, os.X_OK))
+            raise ModFileWriteError(
+                f"The folder {closed.as_posix()} cannot be opened, so nothing was changed. "
+                f"Make it accessible and try again."
+            ) from error
+        except OSError:
+            continue
 
 
 def shown_name(path: Path) -> str:

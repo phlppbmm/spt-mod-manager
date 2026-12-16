@@ -19,7 +19,7 @@ import { setSubNav } from '$lib/shellstate';
 import { invalidate } from '$lib/viewcache';
 
 import ModsView from '$lib/components/ModsView.svelte';
-import { catalogEntry, catalogMod, modInfo } from '../support/factories';
+import { catalogEntry, catalogMod, modInfo, statusReport } from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -57,6 +57,7 @@ const ownMod = modInfo({
 
 function stubView(catalog: CatalogEntry[], mods: ModInfo[]): void {
 	rpc.returns('browse_catalog', catalog);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', mods);
 	rpc.returns('list_favorites', { mod_ids: [] });
 }

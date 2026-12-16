@@ -11,6 +11,8 @@ now raises ``SptVersionUnknownError`` before writing anything, so the caller
 can ask for a version and retry via the ``spt_version`` argument.
 """
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,6 @@ import pytest
 from sptmod.core import services
 from sptmod.core.errors import GitError, SptVersionUnknownError
 from sptmod.core.game_dir import detect_layout
-from sptmod.core.modmeta import InvalidMetadataError
 from sptmod.core.repo import Repo
 
 # Paths the whitelist must keep out of every commit: the logs, caches and
@@ -246,39 +247,67 @@ def test_init_with_pre_existing_mods_does_not_commit_them(
     assert Path("SPT/user/mods/OldServerMod/package.json") not in committed
 
 
-def test_init_adopt_true_rolls_back_the_created_repo_on_an_adoption_failure(
-    fake_game_dir: Path,
-) -> None:
-    """A pre-existing mod with no usable metadata makes the initial commit's
-    adopt step fail; init_game_dir must undo the .git it created rather than
-    leaving a half-initialized repository behind. If the rollback in
-    init_game_dir's `except Exception:` block were removed, this fails: the
-    .git directory would still exist after the raised error."""
+def _git_that_cannot_record(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a git on ``PATH`` that does everything except making a commit."""
+    folder.mkdir()
+    stub = folder / "git"
+    stub.write_text(
+        '#!/bin/sh\nfor word in "$@"; do\n'
+        '    case "$word" in commit|commit-tree) echo "fatal: refused by the test" >&2; exit 128;; esac\n'
+        f'done\nexec {shutil.which("git")} "$@"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_init_adopt_true_adopts_a_mod_without_usable_metadata(fake_game_dir: Path) -> None:
+    """An empty package.json does not abort the setup: the mod goes by its folder name.
+
+    The folder name and version 0.0.0 stand in for what the metadata lacks, so
+    one odd mod costs the player neither the setup nor that mod.
+    """
     mod_dir = fake_game_dir / "SPT" / "user" / "mods" / "BadMod"
     mod_dir.mkdir(parents=True)
     (mod_dir / "package.json").write_text("{}", encoding="utf-8")
 
-    with pytest.raises(InvalidMetadataError):
+    result = services.init_game_dir(fake_game_dir, adopt=True)
+
+    assert [(mod.name, mod.version) for mod in result.adopted] == [("BadMod", "0.0.0")]
+    assert [mod.name for mod in services.list_mods(fake_game_dir)] == ["BadMod"]
+
+
+def test_init_rolls_back_the_created_repo_when_setup_fails(
+    fake_game_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A setup that cannot record anything leaves neither .git nor .gitignore behind.
+
+    git refuses every commit here, which is after the repository was created.
+    Without the rollback the folder would stay half set up.
+    """
+    _git_that_cannot_record(tmp_path / "bin", monkeypatch)
+
+    with pytest.raises(GitError):
         services.init_game_dir(fake_game_dir, adopt=True)
 
     assert not (fake_game_dir / ".git").exists()
+    assert not (fake_game_dir / ".gitignore").exists()
 
 
-def test_init_adopt_true_keeps_a_pre_existing_git_dir_it_did_not_create(
-    fake_game_dir: Path,
+def test_init_keeps_a_pre_existing_git_dir_it_did_not_create(
+    fake_game_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A repository without any commit, left behind by an earlier interrupted
-    init, is completed rather than refused (per _open_for_init); when that
-    completion still fails, the rollback must not remove a .git it did not
-    create itself. If `if created:` were replaced with an unconditional
-    rmtree, this fails: the pre-existing .git would be deleted too."""
+    """A repository an interrupted init left behind survives another failed attempt.
+
+    It has no commit yet, so init completes it instead of refusing. When that
+    fails as well, the rollback removes only what this call created, and the
+    next attempt still succeeds.
+    """
     Repo.init(detect_layout(fake_game_dir))
-    assert (fake_game_dir / ".git").exists()
-    mod_dir = fake_game_dir / "SPT" / "user" / "mods" / "BadMod"
-    mod_dir.mkdir(parents=True)
-    (mod_dir / "package.json").write_text("{}", encoding="utf-8")
-
-    with pytest.raises(InvalidMetadataError):
-        services.init_game_dir(fake_game_dir, adopt=True)
+    with monkeypatch.context() as broken:
+        _git_that_cannot_record(tmp_path / "bin", broken)
+        with pytest.raises(GitError):
+            services.init_game_dir(fake_game_dir, adopt=True)
 
     assert (fake_game_dir / ".git").exists()
+    assert services.init_game_dir(fake_game_dir).spt_version == "4.1.0"

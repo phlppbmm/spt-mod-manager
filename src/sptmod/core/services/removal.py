@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sptmod.core.change import Step, apply_change
-from sptmod.core.errors import ConflictError
+from sptmod.core.errors import ConflictError, ModFileWriteError
 from sptmod.core.game_dir import GameLayout
 from sptmod.core.models import (
     ACTIVE_STATES,
@@ -14,10 +14,11 @@ from sptmod.core.models import (
     ModInfo,
     ModState,
 )
-from sptmod.core.ownership import Ledger, read_ledger, taken_out_at
-from sptmod.core.records import MODE_LINKED_FOLDER, TreeEntry
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, read_ledger, taken_out_at
+from sptmod.core.records import MODE_LINKED_FOLDER, TreeEntry, is_readable
 from sptmod.core.repo import Repo
-from sptmod.core.services.common import current_mods, owning_mod_dir
+from sptmod.core.services.common import current_mods, mod_entry_of, owning_mod_dir
+from sptmod.core.services.introduction import closed_below, files_left_alone, is_within
 
 
 @dataclass(frozen=True)
@@ -27,11 +28,14 @@ class Removal:
     ``step`` deletes the files the mod owns, bringing back what they were
     written over; ``runtime_data`` holds the files the mod wrote itself while
     the game ran, which were never recorded and go with it, unless another
-    active mod uses the same folder and may have written them.
+    active mod uses the same folder and may have written them. Files that were
+    there at setup and belong to no mod stay. ``folders`` are the mod's alone
+    and go as far as they end up empty.
     """
 
     step: Step
     runtime_data: list[Path]
+    folders: list[Path]
 
 
 def mod_folders(ledger: Ledger, layout: GameLayout, mods: Collection[str]) -> set[Path]:
@@ -61,10 +65,50 @@ def plan_removal(repo: Repo, layout: GameLayout, mod: ModInfo, state: ModState) 
         raise provided_elsewhere(f"cannot {verb} {mod.name}", covered)
     active = {other.name for other in current_mods(repo) if other.state in ACTIVE_STATES}
     folders = mod_folders(ledger, layout, {mod.name}) - mod_folders(ledger, layout, active - {mod.name})
+    kept = files_left_alone(repo, layout)
+    others = {mod_entry_of(file, layout) for file in kept}
     return Removal(
         step=_removal_step(ledger, ledger.owned(mod.name), mod, state, active),
-        runtime_data=[file for folder in sorted(folders) for file in repo.untracked_under(folder)],
+        runtime_data=[
+            file for folder in sorted(folders) for file in repo.untracked_under(folder) if not is_within(file, kept)
+        ],
+        folders=sorted(folders - others),
     )
+
+
+def secure_unmanaged(
+    repo: Repo, layout: GameLayout, mod: str, arriving: Collection[Path], leaving: Collection[Path] = ()
+) -> Step | None:
+    """Return the step recording the files nobody manages that ``mod`` is put over or next to.
+
+    That is every such file in the mod folders it goes into, so all of it is
+    there again when the mod goes; in a folder an active mod uses, only the
+    ones it replaces. Files ``leaving`` in the same change do not count.
+    ``None`` when there are none.
+
+    Raises:
+        ModFileWriteError: a file or folder to record cannot be read.
+        GitError: git failed.
+    """
+    present = [file for file in repo.untracked_under(Path(".")) if file not in leaving]
+    covered = set(present).intersection(arriving)
+    active = {other.name for other in current_mods(repo) if other.state in ACTIVE_STATES}
+    used = mod_folders(read_ledger(repo, layout), layout, active)
+    folders = {folder for file in arriving if (folder := owning_mod_dir(file, layout)) is not None} - used
+    files = [file for file in present if file in covered or owning_mod_dir(file, layout) in folders]
+    unreadable = [
+        *closed_below(repo.path, sorted(folders)),
+        *(file for file in files if not is_readable(repo.path / file)),
+    ]
+    if unreadable:
+        raise ModFileWriteError(
+            f"{mod} cannot be put there: {unreadable[0].as_posix()} cannot be read, so "
+            f"sptmod could not bring it back later. Make it readable or move it out "
+            f"of the folder, then try again."
+        )
+    if not files:
+        return None
+    return Step(message=f"{SNAPSHOT_PREFIX}files {mod} is put over", changes=repo.store_files(files))
 
 
 def provided_elsewhere(problem: str, owners: dict[Path, str]) -> ConflictError:

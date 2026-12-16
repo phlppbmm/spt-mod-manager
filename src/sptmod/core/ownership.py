@@ -72,12 +72,14 @@ class Ledger:
         layers: The layers per path, the owner last. A path can have layers
             without being in ``tree``: its file was deleted by hand.
         delivered: Every content a mod itself brought to a path.
+        missing: The paths whose file was deleted the last time it changed.
     """
 
     commit: str
     tree: Tree
     layers: dict[Path, list[Layer]] = field(default_factory=dict[Path, list[Layer]])
     delivered: set[tuple[str, Path, str]] = field(default_factory=set[tuple[str, Path, str]])
+    missing: set[Path] = field(default_factory=set[Path])
 
     def owner(self, path: Path) -> str:
         """Return the mod owning ``path``, or ``""`` when none does."""
@@ -171,6 +173,8 @@ def read_ledger(repo: Repo, layout: GameLayout, commit: str = "HEAD") -> Ledger:
     )
     for change in repo.changes_in(commit, prefixes):
         _replay(ledger, shipped, change)
+        ledger.missing.difference_update(change.files)
+        ledger.missing.update(path for path, entry in change.files.items() if entry is None)
     return ledger
 
 
@@ -237,13 +241,19 @@ def _replay(
                 _put_on_top(layers, Layer("", entry))
         elif path in given_up:
             left_behind = Layer(mod, entry, shipped.get((mod, path), "")) if entry else None
-            _take_out(layers, left_behind, is_untouched=path not in change.files)
+            is_untouched = path not in change.files
+            _take_out(
+                layers, left_behind, is_untouched=is_untouched, is_missing=is_untouched and path in ledger.missing
+            )
         elif entry is None:
             layers.clear()
         else:
             if ships:
                 shipped[mod, path] = "" if adopted else entry.blob
                 ledger.delivered.add((mod, path, shipped[mod, path]))
+            if ships and adopted:
+                # Nobody had the file before: it was there, and now it is the mod's.
+                layers.clear()
             _put_on_top(layers, Layer(mod, entry, shipped.get((mod, path), "")))
         if not layers:
             del ledger.layers[path]
@@ -284,18 +294,21 @@ def _leave(layers: list[Layer], owner: str) -> None:
     layers[:] = [layer for layer in layers if layer.owner != owner]
 
 
-def _take_out(layers: list[Layer], left_behind: Layer | None, *, is_untouched: bool) -> None:
+def _take_out(layers: list[Layer], left_behind: Layer | None, *, is_untouched: bool, is_missing: bool) -> None:
     """Record that a mod has given up a path, which holds ``left_behind`` or nothing now.
 
     A file that is still there belongs to whoever had that content before, or,
     when the commit did not touch it, came with the same one. When nobody did,
     an older version brought a previous file of the mod back instead of
-    deleting it, and the mod still owns it.
+    deleting it, and the mod still owns it. A file deleted by hand before
+    (``is_missing``) was not left behind by anybody.
     """
     if left_behind is None:
         layers.clear()
         return
     _leave(layers, left_behind.owner)
+    if is_missing:
+        return
     for position in range(len(layers) - 1, -1, -1):
         layer = layers[position]
         if layer.entry.blob == left_behind.entry.blob or (is_untouched and layer.is_same_file(left_behind)):

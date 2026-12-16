@@ -1009,7 +1009,10 @@ release by `update_mod` and overwritten with it. The consequence is visible in
 `Catalog.classify` links a mod by name only when no catalog row carries its Forge
 ID, and shows that row as `installed`, never as `update_available`. The accepted cost is
 that an adopted mod, or an archive downloaded from the Forge by hand and installed
-with `sptmod install --file`, is not linked for updates either; identifying it would
+with `sptmod install --file`, is not linked for updates either. Nor does an
+install from the Forge replace a disabled mod of the same name that has no Forge ID
+or another one, unless it is forced: only the mod installed last under a name can be
+enabled again. Identifying an unlinked mod would
 mean guessing, and a wrong guess overwrites a player's own work.
 
 **Reinstalling.** A rebuild is one step for the player, and nothing on the path

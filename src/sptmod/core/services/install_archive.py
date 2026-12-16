@@ -137,8 +137,10 @@ def install_from_archive(
         half-installed states. ``name_override`` and ``version_override``
         override extracted values.
     ``conflicts``
-        File, DLL and dependency checks, and whether a mod of that name is
-        already installed; ``force`` downgrades them to warnings.
+        File, DLL and dependency checks, whether a mod of that name is
+        already installed, and whether a mod from the Forge would replace
+        another, disabled mod of that name; ``force`` downgrades them to
+        warnings.
     ``copy``
         The anchored files are copied into the game directory.
     ``commit``
@@ -163,8 +165,8 @@ def install_from_archive(
         ArchiveError: the archive is unreadable, unsafe, has no anchor or
             holds no mod file.
         InvalidMetadataError: mandatory mod metadata is missing.
-        ConflictError: a file or DLL conflict blocks the install and ``force``
-            is not set.
+        ConflictError: a file or DLL conflict, or another mod of that name,
+            blocks the install and ``force`` is not set.
         DependencyError: a required dependency is missing or has an
             incompatible version and ``force`` is not set.
         ModFileWriteError: a file of the mod could not be written into the
@@ -312,9 +314,10 @@ def _check_install_conflicts(
     and every file that goes with it, is no finding. Neither is an unedited
     file an earlier installation of the same mod left behind.
     """
+    mods = current_mods(repo)
     active = [
         mod
-        for mod in current_mods(repo)
+        for mod in mods
         if mod.state in ACTIVE_STATES and mod.name != options.replaces
     ]
     leaving: set[Path] = set()
@@ -332,6 +335,7 @@ def _check_install_conflicts(
         [
             *file_findings,
             *_check_same_name(repo, game_layout, active, meta.name, file_findings),
+            *_check_disabled_same_name(mods, meta.name, options.forge_id),
             *[
                 finding
                 for finding in check_dll_duplicates(repo.path, layout.files)
@@ -380,6 +384,30 @@ def _check_same_name(
             path=min(files, default=None),
             mod=known.name,
         )
+    ]
+
+
+def _check_disabled_same_name(mods: Sequence[ModInfo], name: str, forge_id: str) -> list[Conflict]:
+    """Report the disabled mods of that name a mod from the Forge would replace.
+
+    Only the mod installed last under a name can be enabled again. The same
+    Forge mod may take the place of its disabled self, and an archive without
+    a Forge ID is one the player picked to do so.
+    """
+    if not forge_id:
+        return []
+    return [
+        Conflict(
+            kind="tracked-file",
+            severity="error",
+            message=(
+                f"the disabled mod {mod.name} has the same name and would be "
+                f"replaced, enable and remove it first"
+            ),
+            mod=mod.name,
+        )
+        for mod in mods
+        if mod.state == ModState.DISABLED and mod.name.casefold() == name.casefold() and mod.forge_id != forge_id
     ]
 
 

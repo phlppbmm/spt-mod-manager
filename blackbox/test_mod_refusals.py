@@ -240,6 +240,33 @@ def test_a_forge_mod_that_cannot_be_planned_is_refused(
     assert not [path for path in forge.paths() if path.startswith("/cdn/")]
 
 
+def test_a_dependency_does_not_replace_a_disabled_fork(
+    managed: Operations, forge: FakeForge, tmp_path: Path
+) -> None:
+    """Install a mod that needs the Forge's "Core" while the player's own "Core" is disabled.
+
+    There can be only one mod of that name, so the fork would be lost. The
+    install is refused before anything changes, and the fork can be enabled.
+    """
+    sptmod = managed.sptmod
+    fork = server_mod("Core", "0.9.0", files={"mine.js": b"my own work"})
+    forge.publish_version(forge.publish_mod("Core"), "1.0.0", server_mod("Core").archive())
+    forge.publish_version(
+        forge.publish_mod("BigMap"), "1.0.0", server_mod("BigMap").archive(), needs={"Core": "^1.0.0"}
+    )
+    sptmod.arrange_rpc("sync_catalog")
+    without_fork = sptmod.game.tree()
+    managed.install_archive(fork.write_archive(tmp_path)).arranged()
+    managed.disable("Core").arranged()
+
+    refused = managed.install_from_forge("BigMap")
+
+    sptmod.check(without_fork, [("Core", "0.9.0", "disabled")])
+    refused.expect_refusal(_CONFLICT)
+    managed.enable("Core").expect_success()
+    sptmod.check(without_fork.with_files(fork.installed(sptmod.game.layout)), [("Core", "0.9.0", "enabled")])
+
+
 def test_a_failure_after_the_dependency_keeps_only_the_dependency(managed: Operations, forge: FakeForge) -> None:
     """Let the mod's own download fail after its dependency was installed.
 

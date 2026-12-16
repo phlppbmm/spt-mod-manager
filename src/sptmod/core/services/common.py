@@ -7,7 +7,7 @@ re-export it.
 """
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
@@ -21,6 +21,7 @@ from sptmod.core.archive import (
     ArchiveLayout,
     mod_files_in,
 )
+from sptmod.core.conflicts import is_protected
 from sptmod.core.errors import (
     AmbiguousModError,
     CatalogUnavailableError,
@@ -40,6 +41,7 @@ from sptmod.core.models import (
     MOD_STATES,
     MOD_TYPES,
     TRAILER_MOD,
+    TRAILER_MOD_LINK,
     TRAILER_MOD_STATE,
     TRAILER_MOD_TYPE,
     CommitInfo,
@@ -103,7 +105,8 @@ def current_mods(repo: Repo) -> list[ModInfo]:
     Commits that only change a mod's state -- disabling and removing -- carry
     ``Mod`` and ``Mod-State`` but none of the descriptive trailers, so a mod is
     described by its youngest full mod commit while state, commit
-    hash and date come from its youngest commit of any kind.
+    hash and date come from its youngest commit of any kind. The commit that
+    links a mod to the Forge describes it and is none of the latter.
     """
     return mods_in(repo.log())
 
@@ -116,7 +119,8 @@ def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
         name = commit.trailers.get(TRAILER_MOD, "")
         if not name:
             continue
-        heads.setdefault(name, commit)
+        if TRAILER_MOD_LINK not in commit.trailers:
+            heads.setdefault(name, commit)
         full = _described_mod(commit)
         if full is not None:
             described.setdefault(name, full)
@@ -354,7 +358,20 @@ def required_spt_version(path: Path) -> str:
     return version
 
 
-def blocked_message(name: str, blocking: Sequence[Conflict]) -> str:
-    """Return the error text listing why installing ``name`` is blocked."""
+def unlinked_mods(mods: Sequence[ModInfo]) -> set[str]:
+    """Return the active and disabled mods without a Forge ID, which may be the player's own work."""
+    return {mod.name for mod in mods if mod.state != ModState.REMOVED and not mod.forge_id}
+
+
+def blocked_message(name: str, blocking: Sequence[Conflict], protected: Collection[str] = ()) -> str:
+    """Return the error text listing why installing ``name`` is blocked.
+
+    ``protected`` are the mods that are not replaced whatever the player answers.
+    """
     details = "; ".join(finding.message for finding in blocking)
+    if any(is_protected(finding, protected) for finding in blocking):
+        return (
+            f"cannot install {name}: {details}. sptmod does not replace a mod that is not "
+            f"linked to the Forge. Link it or remove it first."
+        )
     return f"cannot install {name}: {details} (use --force to install anyway)"

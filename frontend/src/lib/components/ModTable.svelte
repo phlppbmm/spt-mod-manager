@@ -29,6 +29,8 @@
 		onselect: (next: Set<number>) => void;
 		onfavorite: (ids: number[]) => void;
 		busyIds: ReadonlySet<number>;
+		linkedLocalIds: ReadonlySet<number>;
+		onforgelink: (mod: ModInfo) => void;
 		onwarnings: (gameDir: string, messages: string[]) => void;
 		loading: boolean;
 		showInstalledColumns: boolean;
@@ -47,6 +49,8 @@
 		onselect,
 		onfavorite,
 		busyIds,
+		linkedLocalIds,
+		onforgelink,
 		onwarnings,
 		loading,
 		showInstalledColumns
@@ -333,6 +337,8 @@
 					onselect={() => onselect(toggleSelection(selected, item.entry.mod.id))}
 					{onfavorite}
 					working={busyIds.has(item.entry.mod.id)}
+					linkedLocal={linkedLocalIds.has(item.entry.mod.id)}
+					{onforgelink}
 					{onwarnings}
 					{showInstalledColumns}
 				/>

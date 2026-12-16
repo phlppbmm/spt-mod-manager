@@ -57,6 +57,11 @@ TRAILER_MOD_PREVIOUS_VERSION: Final = "Mod-Previous-Version"
 # ones it does not ship any more but somebody else does.
 TRAILER_MOD_SHARED_FILES: Final = "Mod-Shared-Files"
 TRAILER_MOD_DROPPED_FILES: Final = "Mod-Dropped-Files"
+# The player's answer to which Forge mod a mod is. A commit carrying it changes
+# no file and no state.
+TRAILER_MOD_LINK: Final = "Mod-Link"
+LINK_CONFIRMED: Final = "confirmed"
+LINK_DECLINED: Final = "declined"
 
 MOD_TRAILER_KEYS: Final[tuple[str, ...]] = (
     TRAILER_MOD,

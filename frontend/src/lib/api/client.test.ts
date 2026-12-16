@@ -28,6 +28,7 @@ import {
 	installMod,
 	launchProfile,
 	launchStatus,
+	linkMods,
 	listDirectories,
 	listFavorites,
 	listHostProfiles,
@@ -57,7 +58,9 @@ import {
 	snapshot,
 	status,
 	stopGame,
+	suggestLinks,
 	syncCatalog,
+	unlinkMod,
 	updateMod
 } from './client';
 import type { ModSetEntry } from './client';
@@ -194,6 +197,34 @@ const wrapperCases: Array<{
 		call: () => adoptMod('/game', 'BepInEx/plugins/Plugin.dll'),
 		command: 'adopt_mod',
 		payload: { path: '/game', target: 'BepInEx/plugins/Plugin.dll' }
+	},
+	{
+		id: 'suggestLinks forwards the game path',
+		call: () => suggestLinks('/game'),
+		command: 'suggest_links',
+		payload: { path: '/game' }
+	},
+	{
+		id: 'linkMods forwards the path and every link',
+		call: () =>
+			linkMods('/game', [
+				{ name: 'mod-a', mod_id: 47 },
+				{ name: 'mod-b', mod_id: 48 }
+			]),
+		command: 'link_mods',
+		payload: {
+			path: '/game',
+			links: [
+				{ name: 'mod-a', mod_id: 47 },
+				{ name: 'mod-b', mod_id: 48 }
+			]
+		}
+	},
+	{
+		id: 'unlinkMod forwards path and name',
+		call: () => unlinkMod('/game', 'mod-a'),
+		command: 'unlink_mod',
+		payload: { path: '/game', name: 'mod-a' }
 	},
 	{
 		id: 'listProfiles forwards path',

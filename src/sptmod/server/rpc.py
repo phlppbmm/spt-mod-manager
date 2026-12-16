@@ -144,6 +144,21 @@ RPC_FUNCTIONS: Final[dict[str, RpcSpec]] = {
         schemas.AdoptModRequest,
         schemas.AdoptResult,
     ),
+    "suggest_links": RpcSpec(
+        services.suggest_links,
+        schemas.SuggestLinksRequest,
+        schemas.LinkSuggestions,
+    ),
+    "link_mods": RpcSpec(
+        services.link_mods,
+        schemas.LinkModsRequest,
+        list[schemas.ModInfo],
+    ),
+    "unlink_mod": RpcSpec(
+        services.unlink_mod,
+        schemas.UnlinkModRequest,
+        schemas.ModInfo,
+    ),
     "status": RpcSpec(
         services.status,
         schemas.StatusRequest,

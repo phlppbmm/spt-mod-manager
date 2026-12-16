@@ -17,6 +17,7 @@ from sptmod.cli.base import (
     spt_app,
 )
 from sptmod.cli.gamedir import init, restore_setup, version
+from sptmod.cli.links import link, links, unlink
 from sptmod.cli.local import local_add, local_install, local_list, local_remove
 from sptmod.cli.mods import (
     adopt,
@@ -53,6 +54,8 @@ __all__ = [
     "import_mods",
     "init",
     "install",
+    "link",
+    "links",
     "list_mods",
     "local_add",
     "local_app",
@@ -71,6 +74,7 @@ __all__ = [
     "spt_update",
     "status",
     "sync",
+    "unlink",
     "update",
     "version",
     "watch",

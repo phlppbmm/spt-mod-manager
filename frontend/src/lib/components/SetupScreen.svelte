@@ -21,7 +21,8 @@
 
 	interface Props {
 		initialPath: string;
-		onready: (path: string) => void;
+		/** `adopted` says whether the setup took over at least one mod. */
+		onready: (path: string, adopted: boolean) => void;
 	}
 
 	let { initialPath, onready }: Props = $props();
@@ -58,9 +59,9 @@
 	});
 
 	/** A screen that was left must not bring its folder back over one chosen since. */
-	function handOn(folder: string): void {
+	function handOn(folder: string, adoptedAny: boolean): void {
 		if (mounted) {
-			onready(folder);
+			onready(folder, adoptedAny);
 		}
 	}
 
@@ -93,14 +94,14 @@
 			warnings = result.warnings;
 			found = candidates.length + refused.length + warnings.length > 0;
 			if (!found) {
-				handOn(gameDir);
+				handOn(gameDir, false);
 				return;
 			}
 			adopted = [...result.pre_existing_mods];
 		} catch (cause) {
 			if (cause instanceof ApiError && cause.code === 'ALREADY_INITIALIZED') {
 				// Setup already ran for this directory — proceed straight in.
-				handOn(path.trim());
+				handOn(path.trim(), false);
 				return;
 			} else if (cause instanceof ApiError && cause.code === SPT_VERSION_UNKNOWN) {
 				needsVersion = true;
@@ -130,7 +131,7 @@
 		finish();
 		reportChange(gameDir);
 		if (failures.length === 0) {
-			handOn(gameDir);
+			handOn(gameDir, adopted.length > 0);
 		}
 	}
 
@@ -233,14 +234,18 @@
 			{/each}
 		</ul>
 		<div class="row">
-			<button type="button" class="btn-primary" onclick={() => onready(gameDir)}>
+			<button
+				type="button"
+				class="btn-primary"
+				onclick={() => onready(gameDir, adopted.length > failures.length)}
+			>
 				Continue
 			</button>
 		</div>
 	{:else if candidates.length === 0}
 		{@render leftAlone()}
 		<div class="row">
-			<button type="button" class="btn-primary" onclick={() => onready(gameDir)}>
+			<button type="button" class="btn-primary" onclick={() => onready(gameDir, false)}>
 				Continue
 			</button>
 		</div>

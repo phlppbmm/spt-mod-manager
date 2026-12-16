@@ -327,6 +327,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/suggest_links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Suggest Links */
+        post: operations["suggest_links_api_suggest_links_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/link_mods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Link Mods */
+        post: operations["link_mods_api_link_mods_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/unlink_mod": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unlink Mod */
+        post: operations["unlink_mod_api_unlink_mod_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status": {
         parameters: {
             query?: never;
@@ -2346,6 +2397,72 @@ export interface components {
             path: string;
         };
         /**
+         * LinkCandidate
+         * @description A mod of the Forge an installed mod could be.
+         */
+        LinkCandidate: {
+            /** Mod Id */
+            mod_id: number;
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Latest Version */
+            latest_version: string;
+            /** Detail Url */
+            detail_url: string;
+            reason: components["schemas"]["MatchReason"];
+        };
+        /**
+         * LinkModsRequest
+         * @description Parameters of ``link_mods``.
+         */
+        LinkModsRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /** Links */
+            links: components["schemas"]["ModLink"][];
+            /** Db Path */
+            db_path?: string | null;
+        };
+        /**
+         * LinkSuggestion
+         * @description An installed mod without a link and what it could be on the Forge.
+         */
+        LinkSuggestion: {
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Installed Version */
+            installed_version: string;
+            /** Source */
+            source: string;
+            /** Candidates */
+            candidates: components["schemas"]["LinkCandidate"][];
+            /** Clear */
+            clear: boolean;
+        };
+        /**
+         * LinkSuggestions
+         * @description Outcome of ``suggest_links``.
+         */
+        LinkSuggestions: {
+            /**
+             * Suggestions
+             * @default []
+             */
+            suggestions: components["schemas"]["LinkSuggestion"][];
+            /**
+             * Notice
+             * @default
+             */
+            notice: string;
+        };
+        /**
          * ListDirectoriesRequest
          * @description Parameters of ``list_directories``.
          */
@@ -2514,6 +2631,8 @@ export interface components {
              */
             files: string[];
         };
+        /** @enum {string} */
+        MatchReason: "identifier" | "name";
         /**
          * ModDetails
          * @description Outcome of ``get_mod_details``: cached data plus live description.
@@ -2580,6 +2699,16 @@ export interface components {
             guid: string;
             /** Source */
             source: string;
+        };
+        /**
+         * ModLink
+         * @description The player's word that an installed mod is this mod of the Forge.
+         */
+        ModLink: {
+            /** Name */
+            name: string;
+            /** Mod Id */
+            mod_id: number;
         };
         /**
          * ModSet
@@ -3448,6 +3577,19 @@ export interface components {
             message: string;
         };
         /**
+         * SuggestLinksRequest
+         * @description Parameters of ``suggest_links``.
+         */
+        SuggestLinksRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /** Db Path */
+            db_path?: string | null;
+        };
+        /**
          * SyncCatalogRequest
          * @description Parameters of ``sync_catalog``.
          *
@@ -3526,6 +3668,19 @@ export interface components {
              * @default
              */
             notice: string;
+        };
+        /**
+         * UnlinkModRequest
+         * @description Parameters of ``unlink_mod``.
+         */
+        UnlinkModRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /** Name */
+            name: string;
         };
         /**
          * UntouchedResidue
@@ -4280,6 +4435,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdoptResult"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    suggest_links_api_suggest_links_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestLinksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkSuggestions"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    link_mods_api_link_mods_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkModsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModInfo"][];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    unlink_mod_api_unlink_mod_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnlinkModRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModInfo"];
                 };
             };
             /** @description Default Response */

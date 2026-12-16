@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::driver;
 
-pub const FUNCTIONS: [&str; 59] = [
+pub const FUNCTIONS: [&str; 62] = [
     "list_directories",
     "locate_directory",
     "init_game_dir",
@@ -24,6 +24,9 @@ pub const FUNCTIONS: [&str; 59] = [
     "disable_mod",
     "enable_mod",
     "adopt_mod",
+    "suggest_links",
+    "link_mods",
+    "unlink_mod",
     "status",
     "snapshot",
     "export_mods",

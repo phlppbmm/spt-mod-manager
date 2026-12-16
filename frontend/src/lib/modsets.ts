@@ -157,7 +157,12 @@ function installedFor(
 	entries: readonly ModSetEntry[],
 	mods: readonly ModInfo[]
 ): ModInfo | undefined {
-	const linked = mods.filter((mod) => entry.forge_id !== '' && mod.forge_id === entry.forge_id);
+	const isOtherHalf = (mod: ModInfo): boolean =>
+		mod.name !== entry.name &&
+		entries.some((other) => other.name === mod.name && other.forge_id === entry.forge_id);
+	const linked = mods.filter(
+		(mod) => entry.forge_id !== '' && mod.forge_id === entry.forge_id && !isOtherHalf(mod)
+	);
 	const free = mods.filter(
 		(mod) => mod.name === entry.name || !entries.some((other) => other.name === mod.name)
 	);

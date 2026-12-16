@@ -46,6 +46,9 @@
 		onselect: () => void;
 		onfavorite: (modIds: number[]) => void;
 		working: boolean;
+		/** Another row stands for the Forge mod this local row is linked to. */
+		linkedLocal: boolean;
+		onforgelink: (mod: ModInfo) => void;
 		onwarnings: (gameDir: string, messages: string[]) => void;
 		showInstalledColumns: boolean;
 	}
@@ -66,6 +69,8 @@
 		onselect,
 		onfavorite,
 		working,
+		linkedLocal,
+		onforgelink,
 		onwarnings,
 		showInstalledColumns
 	}: Props = $props();
@@ -387,7 +392,12 @@
 			{#if isLocal}
 				<span class="name-plain">
 					<strong>{entry.mod.name}</strong>
-					<span class="local-tag">Local</span>
+					<span
+						class="local-tag"
+						title={linkedLocal
+							? 'Belongs to the same Forge mod as another entry'
+							: undefined}>{linkedLocal ? 'Linked' : 'Local'}</span
+					>
 				</span>
 			{:else}
 				<button class="name-link" onclick={() => void showDetails()}>
@@ -499,6 +509,17 @@
 						</button>
 					</li>
 					<li><button type="button" onclick={() => void showFiles()}>Files</button></li>
+					{#if installed !== null}
+						<li>
+							<button
+								type="button"
+								disabled={locked || busy}
+								onclick={() => onforgelink(installed)}
+							>
+								{installed.forge_id === '' ? 'Link to a Forge mod…' : 'Remove Forge link'}
+							</button>
+						</li>
+					{/if}
 				{/if}
 				{#if !isLocal}
 					<li>

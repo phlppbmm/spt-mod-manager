@@ -10,4 +10,5 @@ class CoreModel(BaseModel):
 
     def service_kwargs(self) -> dict[str, object]:
         """Return the request as the keyword arguments of its service function."""
-        return self.model_dump(exclude={"operation_id"})
+        arguments: dict[str, object] = self.model_dump(exclude={"operation_id"})
+        return arguments

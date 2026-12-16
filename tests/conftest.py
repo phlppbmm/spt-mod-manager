@@ -26,6 +26,7 @@ from sptmod.core.repo import Repo
 pytest_plugins = [
     "fixtures_forge",
     "fixtures_launch",
+    "fixtures_links",
     "fixtures_profile",
     "fixtures_rpc",
     "fixtures_spt",

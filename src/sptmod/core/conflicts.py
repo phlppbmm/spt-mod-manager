@@ -1,18 +1,18 @@
 """File, DLL and dependency checks run before an install copies anything."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from sptmod.core.game_dir import PLUGINS_DIR, detect_layout
-from sptmod.core.models import Conflict, ModInfo
+from sptmod.core.models import Conflict, ModInfo, ModState
 from sptmod.core.modmeta import (
     DLL_SUFFIX,
     ModMeta,
     UnsupportedRangeError,
     version_matches,
 )
-from sptmod.core.ownership import Ledger, read_ledger
+from sptmod.core.ownership import Ledger, last_active_ledger, read_ledger
 from sptmod.core.records import ensure_reachable
 from sptmod.core.repo import Repo
 
@@ -74,6 +74,36 @@ def check_file_conflicts(
                 mod=owner,
             )
         )
+    return findings
+
+
+def check_disabled_files(
+    repo: Repo, target_files: Collection[Path], mods: Sequence[ModInfo], ledger: Ledger
+) -> list[Conflict]:
+    """Report the disabled mods without a Forge ID that ``target_files`` would keep from being enabled.
+
+    A mod another one is in the place of already is no finding. ``ledger`` is
+    the present one.
+
+    Raises:
+        GitError: git failed.
+    """
+    findings: list[Conflict] = []
+    for mod in mods:
+        if mod.state != ModState.DISABLED or mod.forge_id:
+            continue
+        files = last_active_ledger(repo, detect_layout(repo.path), mod.name, ledger.commits).owned(mod.name)
+        displaced = sorted(files.keys() & set(target_files))
+        if displaced and files.keys().isdisjoint(ledger.tree):
+            findings.append(
+                Conflict(
+                    kind="tracked-file",
+                    severity="error",
+                    message=f"{displaced[0].as_posix()} belongs to the disabled mod {mod.name}",
+                    path=displaced[0],
+                    mod=mod.name,
+                )
+            )
     return findings
 
 
@@ -254,19 +284,29 @@ def report_settings_left_out(settings: Sequence[Path]) -> list[Conflict]:
     ]
 
 
-def apply_force(conflicts: Sequence[Conflict], force: bool) -> list[Conflict]:
+def apply_force(
+    conflicts: Sequence[Conflict], force: bool, protected: Collection[str] = ()
+) -> list[Conflict]:
     """Return ``conflicts`` with every error downgraded to a warning.
 
-    Without ``force`` the findings are returned unchanged. This is the only
+    Without ``force`` the findings are returned unchanged, and so are the ones
+    about files of the mods ``protected`` in any case. This is the only
     place where ``force`` changes a severity: the check functions themselves
     always report the natural severity of a finding.
     """
     if not force:
         return list(conflicts)
     return [
-        replace(finding, severity="warning") if finding.severity == "error" else finding
+        replace(finding, severity="warning")
+        if finding.severity == "error" and not is_protected(finding, protected)
+        else finding
         for finding in conflicts
     ]
+
+
+def is_protected(finding: Conflict, protected: Collection[str]) -> bool:
+    """Return whether ``finding`` is about files of one of the mods ``protected``."""
+    return finding.kind == "tracked-file" and finding.mod in protected
 
 
 def _mod_folder(plugin_file: Path) -> Path:

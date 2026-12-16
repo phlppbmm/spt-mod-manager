@@ -2,11 +2,13 @@
 
 import os
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from itertools import chain, count
 from pathlib import Path
 from typing import Final
 
 from sptmod.core.archive import CLIENT_PATCHERS_TARGET
+from sptmod.core.assembly import read_assembly
 from sptmod.core.change import Step
 from sptmod.core.errors import ConflictError, ModNotFoundError, NotAGameDirError
 from sptmod.core.game_dir import PLUGINS_DIR, GameLayout, is_spt_own_path, read_pe_file_version
@@ -135,23 +137,41 @@ def _entries(target: Path, closed: list[OSError]) -> Iterator[Path]:
 def _metadata(target: Path) -> ModMeta:
     """Return what the mod says about itself, completed from its name and main DLL."""
     meta = read_package_leniently(target)
+    if not (meta.version and meta.guid):
+        found = _dll_metadata(target)
+        meta = replace(meta, version=meta.version or found.version, guid=meta.guid or found.guid)
     name = target.name if target.is_dir() else target.stem
     readable_name = "".join(character if character.isprintable() else " " for character in name)
     return ModMeta(
         name=meta.name or readable_name.strip() or "unnamed",
-        version=meta.version or _dll_version(target),
+        version=meta.version,
         spt_range=meta.spt_range,
         author=meta.author,
         guid=meta.guid,
     )
 
 
-def _dll_version(target: Path) -> str:
+def _dll_metadata(target: Path) -> ModMeta:
+    """Return version and identifier from the main DLL.
+
+    What a plugin declares goes before the version of the file, which is often
+    a default nobody set. Where the main DLL declares no plugin, the only one
+    in the folder names the identifier.
+    """
     dlls = [file for file in sorted(_entries(target, [])) if file.suffix.lower() == DLL_SUFFIX and file.is_file()]
     if not dlls:
-        return _UNKNOWN_VERSION
-    version = read_pe_file_version(preferred_dll(dlls, target.name)[0]) or ""
-    return version if version and version.isprintable() else _UNKNOWN_VERSION
+        return ModMeta(name="", version=_UNKNOWN_VERSION)
+    main = preferred_dll(dlls, target.name)[0]
+    plugins = {dll: read_assembly(dll).plugins for dll in dlls}
+    if plugins[main]:
+        return ModMeta(name="", version=plugins[main][0].version, guid=plugins[main][0].guid)
+    version = read_pe_file_version(main) or ""
+    guids = {plugin.guid for found in plugins.values() for plugin in found}
+    return ModMeta(
+        name="",
+        version=version if version and version.isprintable() else _UNKNOWN_VERSION,
+        guid=guids.pop() if len(guids) == 1 else "",
+    )
 
 
 def _free_name(name: str, mod_type: ModType, known: Sequence[ModInfo]) -> str:

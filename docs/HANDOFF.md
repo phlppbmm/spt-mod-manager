@@ -179,6 +179,9 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 | `remove NAME [--force] [--yes]` | Profile check (§7), then delete every file the mod owns, whichever of its versions brought it, in one commit. Files it was written over come back. A file another mod was written over with different content: abort cleanly, report blocking mod. Untracked files in its folder (runtime data) are kept and come back when a mod uses that folder again. |
 | `disable NAME` / `enable NAME` | **disable** = delete the mod's files as `remove` does, with `Mod-State: disabled` trailer. **enable** = put back the files the mod owned when it was disabled (current version, edited settings included), with the full trailer set and `Mod-State: enabled`. No `.disabled/` folder; all state in history. Mod state = youngest commit carrying its `Mod:` trailer. |
 | `adopt PATH [--name] [--version]` | Register an existing mod folder or file as an install commit. Metadata from `package.json`, else the folder or file name and the version resource of the main DLL, else version `0.0.0`; `--name`/`--version` win. A name already in use gets ` (client)` or ` (server)`, then a number. Refused with the reason: developer copies with a `.git`, links, unreadable files, names git cannot record. |
+| `links` | Mods without a Forge id and the Forge mods they look like, matched by the GUID in their files, else by name. Suggestions only; names the missing catalog instead of failing. |
+| `link NAME [FORGE_ID]` / `link --all [--yes]` | Record the player's word that a mod is a Forge mod, from then on it gets updates. Without an id the only suggestion counts; `--all` takes the clear ones after asking. Changes no file. |
+| `unlink NAME` | Remove a link or decline the suggestions for a mod. They do not come back on their own. |
 | `status` | Interpret `git status --short`: changed profiles/configs (normal post-game, hint to `snapshot`), files under mod paths no mod accounts for ("manually installed", suggest adopt). |
 | `snapshot [-m MSG]` | Commit only `<runtime_dir>/user/profiles/` and `BepInEx/config/` as `snapshot: <MSG or timestamp>`. No `Mod:` trailer. |
 | `check` | Profile check across all active mods and all profiles; no modifications. |
@@ -286,9 +289,12 @@ names error). `Mod-Version` = semantic version (from `package.json` or
 `Mod-Source` = download URL (or local filename on `install --file`, or the path in
 the game directory for an adopted mod). `Mod-Forge-Id` = Forge mod id and
 `Mod-Forge-Version-Id` = Forge version id (both empty unless installed from the
-Forge). `Mod-Guid` = mod's GUID from
-`package.json` (empty if none). `Mod-State` ∈ `{installed, updated,
+Forge or linked to it). `Mod-Guid` = mod's GUID from
+`package.json`, otherwise of the plugin in its main DLL (empty if none). `Mod-State` ∈ `{installed, updated,
 disabled, enabled, removed}`.
+
+A commit with `Mod-Link` (`confirmed` or `declined`) records the player's answer to
+which Forge mod a mod is. It carries the full trailers and changes no file.
 
 On update, add `Mod-Previous-Version`. Where a file changes hands without
 changing its content, name it in `Mod-Shared-Files` (shipped by the mod, but
@@ -464,12 +470,12 @@ _data/mods/               # 21 real mod archives (untracked, test corpus)
   Forge client instead of importing httpx itself).
 - No print/logging outside `cli/` and `server/`.
 - All paths via `pathlib`; no Linux-only assumptions.
-- Strict type annotations everywhere (`mypy --strict`).
+- Strict type annotations everywhere (`ty`, strict `pyright`).
 - Forge cache is foreign state; lives in platformdirs config dir, never in
   game dir or git.
 - Frontend: `adapter-static` (no SSR), generated types via `openapi-typescript`.
 
-**Tools:** Python 3.12 + `uv`; `ruff`, `mypy --strict`, `pytest` (1194
+**Tools:** Python 3.12 + `uv`; `ruff`, `ty`, `pyright`, `pytest` (1194
 tests, 100% coverage enforced). Frontend: `pnpm`, `vite`, `svelte-check`,
 `vitest` (136 tests, 100% coverage on `src/lib/**/*.ts`).
 Rust/Tauri: `cargo test` (13 + 2 ignored), `cargo llvm-cov` (91% driver).

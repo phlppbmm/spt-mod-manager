@@ -608,13 +608,17 @@ def _installed_match(
 
     The Forge id goes before the name, and the exact spelling before another
     casing. A mod that another entry names exactly is never matched by a name
-    in other casing.
+    in other casing, nor by a Forge id that entry has as well: the two halves
+    of one mod share it.
     """
     present = sorted(
         (mod for mod in mods if mod.state != ModState.REMOVED),
         key=lambda mod: mod.name != entry.name,
     )
-    linked = [mod for mod in present if entry.forge_id and mod.forge_id == entry.forge_id]
+    halves = {other.name for other in mod_set.entries if other.forge_id == entry.forge_id} - {entry.name}
+    linked = [
+        mod for mod in present if entry.forge_id and mod.forge_id == entry.forge_id and mod.name not in halves
+    ]
     taken = {other.name for other in mod_set.entries} - {entry.name}
     named = [
         mod

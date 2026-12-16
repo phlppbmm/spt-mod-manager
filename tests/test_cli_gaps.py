@@ -11,6 +11,7 @@ and ``init``'s per-mod adopt question.
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -37,7 +38,7 @@ SPT_VERSION = "4.1.0"
 SPT_CONSTRAINT = "^4.0.0"
 
 
-def _mod_json(mod_id: int, name: str, version: str) -> dict[str, object]:
+def _mod_json(mod_id: int, name: str, version: str) -> dict[str, Any]:
     """Build a Forge mod JSON envelope for a given ID, name and version."""
     return mod_json_full(
         id=mod_id,

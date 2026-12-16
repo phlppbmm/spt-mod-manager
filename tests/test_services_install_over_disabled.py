@@ -138,15 +138,33 @@ def test_a_forge_mod_does_not_replace_a_disabled_mod_of_its_name(
     assert (clean_repo.path / _FORK_FILE).read_text(encoding="utf-8") == "my own work"
 
 
+@pytest.mark.parametrize("install_from_forge", ["directly"], indirect=True)
 def test_force_installs_over_a_disabled_fork(
     clean_repo: Repo, make_archive: MakeArchive, install_from_forge: InstallFromForge
 ) -> None:
-    """A player who insists gets the Forge mod, as with every other conflict."""
+    """A player who insists on this very mod gets it, as with every other conflict."""
     _install_disabled(clean_repo.path, make_archive)
 
     install_from_forge(True)
 
     assert _states(clean_repo.path)[_NAME] == ("installed", _FORGE_ID)
+
+
+@pytest.mark.parametrize("install_from_forge", ["as-a-dependency"], indirect=True)
+def test_force_never_lets_a_dependency_replace_a_disabled_fork(
+    clean_repo: Repo, make_archive: MakeArchive, install_from_forge: InstallFromForge
+) -> None:
+    """Insisting on one mod says nothing about the fork of another, which can still be enabled."""
+    _install_disabled(clean_repo.path, make_archive)
+    before = capture(clean_repo.path)
+
+    with pytest.raises(ConflictError, match=_NAME):
+        install_from_forge(True)
+
+    assert not capture(clean_repo.path).differences(before)
+    services.enable_mod(clean_repo.path, _NAME)
+    assert _states(clean_repo.path) == {_NAME: ("enabled", "")}
+    assert (clean_repo.path / _FORK_FILE).read_text(encoding="utf-8") == "my own work"
 
 
 def test_a_disabled_mod_is_installed_again_from_the_forge(

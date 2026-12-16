@@ -1,5 +1,9 @@
 <script module lang="ts">
 	const autoSynced = new Set<string>();
+
+	// The folder whose setup adopted mods and whose suggested Forge links were not shown yet. Kept
+	// outside the page, because the first catalog sync may end after the player looked at another one.
+	let linkReviewDir: string | null = $state(null);
 </script>
 
 <script lang="ts">
@@ -208,8 +212,9 @@
 		}
 	}
 
-	function onReady(gameDir: string): void {
+	function onReady(gameDir: string, adopted: boolean): void {
 		saveGameDir(gameDir);
+		linkReviewDir = adopted ? gameDir : null;
 		candidates = [];
 		updatesChecked = false;
 		rowsBusy = false;
@@ -399,6 +404,8 @@
 			locked={updatingAll || isGameUp(gameStatus)}
 			updating={updatingAll}
 			bind:warnings
+			reviewLinks={linkReviewDir === path}
+			onreviewed={() => (linkReviewDir = null)}
 			onbusy={(busy) => (rowsBusy = busy)}
 			onstatus={noteSptVersion}
 			onupdatable={(targets) => {

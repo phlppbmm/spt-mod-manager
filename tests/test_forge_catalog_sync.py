@@ -5,6 +5,7 @@ when the Forge API is unreachable.
 import sqlite3
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -27,7 +28,7 @@ def _mods_route_queue(respx_router: respx.MockRouter, responses: list[httpx.Resp
     return respx_router.get("/mods").mock(side_effect=_next)
 
 
-def _alpha_mod(**overrides: object) -> dict[str, object]:
+def _alpha_mod(**overrides: object) -> dict[str, Any]:
     """Build a mod_json_full envelope for Alpha Mod (id=1) with defaults.
 
     Creates Alpha Mod with default id=1, name="Alpha Mod", author="Alice",
@@ -58,7 +59,7 @@ def _alpha_mod(**overrides: object) -> dict[str, object]:
     return mod_json_full(**defaults)
 
 
-def _beta_mod(**overrides: object) -> dict[str, object]:
+def _beta_mod(**overrides: object) -> dict[str, Any]:
     """Build a mod_json_full envelope for Beta Mod (id=2) with defaults.
 
     Creates Beta Mod with default id=2, name="Beta Mod", author="Bob",
@@ -89,7 +90,7 @@ def _beta_mod(**overrides: object) -> dict[str, object]:
     return mod_json_full(**defaults)
 
 
-def _gamma_mod(**overrides: object) -> dict[str, object]:
+def _gamma_mod(**overrides: object) -> dict[str, Any]:
     """Build a mod_json_full envelope for Gamma Mod (id=3) with defaults.
 
     Creates Gamma Mod with default id=3, name="Gamma Mod", author="Carol",

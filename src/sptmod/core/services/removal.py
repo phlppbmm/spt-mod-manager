@@ -12,6 +12,7 @@ from sptmod.core.models import (
     ACTIVE_STATES,
     TRAILER_MOD,
     TRAILER_MOD_KEPT_FILES,
+    TRAILER_MOD_LINK,
     TRAILER_MOD_STATE,
     CommitInfo,
     ModInfo,
@@ -193,7 +194,11 @@ def remove_leftovers(repo: Repo, layout: GameLayout, commits: Sequence[CommitInf
         return False
     active = {mod.name for mod in mods if mod.state in ACTIVE_STATES}
     youngest_active = min(
-        (position for position, commit in enumerate(commits) if commit.trailers.get(TRAILER_MOD) in active),
+        (
+            position
+            for position, commit in enumerate(commits)
+            if commit.trailers.get(TRAILER_MOD) in active and TRAILER_MOD_LINK not in commit.trailers
+        ),
         default=len(commits),
     )
     inactive = [mod for mod in inactive if (taken_out_at(commits, mod.name) or 0) < youngest_active]

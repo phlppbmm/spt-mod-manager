@@ -115,7 +115,8 @@ def _kill_at_the_first_change(game: GameFolder, paths: list[str], start: Callabl
     # Stopped first, because finding the processes to kill takes long enough to write many files.
     call.process.send_signal(signal.SIGSTOP)
     call.kill()
-    return call.process.returncode == -signal.SIGKILL
+    exit_code: int = call.process.returncode
+    return exit_code == -signal.SIGKILL
 
 
 def _interrupted_copy(games: PlayedGames, operation: Operation) -> PlayedGame:

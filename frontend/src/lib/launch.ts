@@ -48,8 +48,9 @@ export function launchAction(
 	busy: boolean,
 	hostLabel = ''
 ): LaunchAction {
-	const gameUp = isGameUp(status) && !isServerLeft(status);
-	if (gameUp && status?.profile_id === profileId) {
+	// A server alone never blocks a launch: the launch uses it.
+	const clientUp = status !== null && status.client_running;
+	if (clientUp && status.client_stoppable && status.profile_id === profileId) {
 		return {
 			label: 'Stop',
 			disabled: busy,
@@ -69,7 +70,7 @@ export function launchAction(
 			hint: 'A launch is running.'
 		};
 	}
-	if (gameUp) {
+	if (clientUp) {
 		return { label, disabled: true, mode: 'launch', hint: 'The game is already running.' };
 	}
 	return { label, disabled: false, mode: 'launch', hint: '' };

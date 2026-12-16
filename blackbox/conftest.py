@@ -137,7 +137,8 @@ def managed(request: pytest.FixtureRequest, tmp_path: Path, connect: Connect) ->
     factory, layout = request.param
     driver = connect(build_game(tmp_path / "game", layout))
     driver.arrange_rpc("init_game_dir")
-    return factory(driver)
+    operations: Operations = factory(driver)
+    return operations
 
 
 @pytest.fixture(scope="session")

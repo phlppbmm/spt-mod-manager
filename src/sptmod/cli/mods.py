@@ -228,7 +228,10 @@ def update(
         report = services.check_updates(Path.cwd(), names)
         console.print(_updates_table(report))
         for skipped in report.skipped:
-            console.print(f"not identified on Forge: {skipped}", markup=False)
+            console.print(
+                f'not identified on Forge: {skipped} (link it for updates: sptmod link "{skipped}")',
+                markup=False,
+            )
         if check_only:
             return
         if not report.available:

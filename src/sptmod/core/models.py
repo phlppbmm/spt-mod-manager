@@ -62,6 +62,11 @@ TRAILER_MOD_DROPPED_FILES: Final = "Mod-Dropped-Files"
 TRAILER_MOD_KEPT_FILES: Final = "Mod-Kept-Files"
 # Which of those a commit putting a mod in brought back, by the paths they had.
 TRAILER_MOD_RETURNED_FILES: Final = "Mod-Returned-Files"
+# The player's answer to which Forge mod a mod is. A commit carrying it changes
+# no file and no state.
+TRAILER_MOD_LINK: Final = "Mod-Link"
+LINK_CONFIRMED: Final = "confirmed"
+LINK_DECLINED: Final = "declined"
 
 MOD_TRAILER_KEYS: Final[tuple[str, ...]] = (
     TRAILER_MOD,

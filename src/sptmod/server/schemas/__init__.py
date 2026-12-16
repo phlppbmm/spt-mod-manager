@@ -11,6 +11,15 @@ every one of them, so ``sptmod.server.schemas`` stays the single import site.
 from .base import (
     CoreModel,
 )
+from .links import (
+    LinkCandidate,
+    LinkModsRequest,
+    LinkSuggestion,
+    LinkSuggestions,
+    ModLink,
+    SuggestLinksRequest,
+    UnlinkModRequest,
+)
 from .localsources import (
     AddLocalSourceRequest,
     InstallLocalSourceRequest,
@@ -225,6 +234,10 @@ __all__ = [
     "LaunchResult",
     "LaunchStatus",
     "LaunchStatusRequest",
+    "LinkCandidate",
+    "LinkModsRequest",
+    "LinkSuggestion",
+    "LinkSuggestions",
     "ListDirectoriesRequest",
     "ListFavoritesRequest",
     "ListHostProfilesRequest",
@@ -242,6 +255,7 @@ __all__ = [
     "ModFile",
     "ModFilesRequest",
     "ModInfo",
+    "ModLink",
     "ModSet",
     "ModSetApplyResult",
     "ModSetChange",
@@ -287,11 +301,13 @@ __all__ = [
     "StatusRequest",
     "StopGameRequest",
     "StopResult",
+    "SuggestLinksRequest",
     "SyncCatalogRequest",
     "SyncCatalogResponse",
     "SyncResult",
     "ThumbnailsResponse",
     "ToggleResult",
+    "UnlinkModRequest",
     "UntouchedResidue",
     "UpdateCandidate",
     "UpdateModRequest",

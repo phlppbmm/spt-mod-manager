@@ -29,6 +29,10 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 5
+# The game folders of the suite hold hundreds of thousands of files, enough to
+# use up the inodes of a tmpfs /tmp; only failed tests keep theirs.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 [tool.ruff]
 line-length = 119
@@ -36,13 +40,28 @@ target-version = "py312"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206"]
 
-[tool.mypy]
-strict = true
-files = ["src"]
+# ty finds type errors; pyright (strict) and ruff's return annotation rules
+# demand the annotations, which ty itself does not.
+[tool.ty.environment]
+python-version = "3.12"
+root = ["./src", "./tests", "."]
 # typings/ holds the local rarfile stub (see typings/rarfile.pyi).
-mypy_path = "src:typings"
+extra-paths = ["./typings"]
+
+[tool.ty.src]
+include = ["src", "tests", "blackbox", "apptest"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.ty.rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+redundant-cast = "error"
+unsound-return = "error"
+unused-type-ignore-comment = "error"
 
 [tool.pyright]
 include = ["src", "tests", "blackbox", "apptest"]
@@ -89,7 +108,6 @@ build = ["pyinstaller>=6"]
 # All blackbox/ and apptest/ need; CI runs them in an environment without sptmod.
 blackbox = ["psutil>=7.2.2", "pytest>=9.1.1", "pytest-timeout>=2.4.0", "pytest-xdist>=3.8.0"]
 dev = [
-    "mypy>=2.3.1",
     "pylint>=4.0.8",
     "pylint-pytest>=1.1.8",
     "pyright[nodejs]>=1.1.411",
@@ -98,6 +116,7 @@ dev = [
     "pytest-timeout>=2.4.0",
     "respx>=0.23.1",
     "ruff>=0.16.5",
+    "ty>=1.4.0",
     "types-psutil>=7.2.2.20260827",
 ]
 

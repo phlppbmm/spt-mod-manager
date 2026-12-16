@@ -8,6 +8,7 @@ It carries the route-completeness and schema-parity spec for the adapter.
 
 import dataclasses
 import inspect
+from typing import TYPE_CHECKING
 
 import pytest
 from pydantic import BaseModel
@@ -33,6 +34,9 @@ from sptmod.core.models import (
 from sptmod.server import schemas
 from sptmod.server.errors import ERROR_MAPPING, ErrorCode, error_code
 from sptmod.server.rpc import RPC_FUNCTIONS
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 SERVICE_FUNCTION_NAMES = service_function_names()
 
@@ -107,7 +111,7 @@ def test_request_fields_match_service_parameters_minus_progress_and_client(
 # CoreModel counterpart.
 # --------------------------------------------------------------------------
 
-SCHEMA_PARITY_PAIRS: list[tuple[type, type[BaseModel]]] = [
+SCHEMA_PARITY_PAIRS: "list[tuple[type[DataclassInstance], type[BaseModel]]]" = [
     (ModInfo, schemas.ModInfo),
     (ModFile, schemas.ModFile),
     (CommitInfo, schemas.CommitInfo),
@@ -123,6 +127,10 @@ SCHEMA_PARITY_PAIRS: list[tuple[type, type[BaseModel]]] = [
     (services.RemoveResult, schemas.RemoveResult),
     (services.ToggleResult, schemas.ToggleResult),
     (services.AdoptResult, schemas.AdoptResult),
+    (services.LinkCandidate, schemas.LinkCandidate),
+    (services.LinkSuggestion, schemas.LinkSuggestion),
+    (services.LinkSuggestions, schemas.LinkSuggestions),
+    (services.ModLink, schemas.ModLink),
     (services.ManualMod, schemas.ManualMod),
     (services.StatusReport, schemas.StatusReport),
     (services.SnapshotResult, schemas.SnapshotResult),
@@ -160,7 +168,9 @@ SCHEMA_PARITY_PAIRS: list[tuple[type, type[BaseModel]]] = [
     SCHEMA_PARITY_PAIRS,
     ids=[dataclass_type.__name__ for dataclass_type, _ in SCHEMA_PARITY_PAIRS],
 )
-def test_schema_declares_every_field_of_its_core_dataclass(dataclass_type: type, schema_type: type[BaseModel]) -> None:
+def test_schema_declares_every_field_of_its_core_dataclass(
+    dataclass_type: "type[DataclassInstance]", schema_type: type[BaseModel]
+) -> None:
     """Core dataclass fields ⊆ Pydantic schema fields (one-way coverage).
 
     A schema may have extra fields (e.g., operation_id), but all dataclass

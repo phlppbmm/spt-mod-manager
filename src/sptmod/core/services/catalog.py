@@ -196,16 +196,14 @@ def search_catalog(
         CatalogUnavailableError: The catalog cache cannot be opened.
         GitError: git failed.
     """
-    installed = list_mods(path)
+    tracked = _tracked_mods(path)
     spt_version = detected_spt_version(path)
     with open_catalog(db_path) as catalog:
         compatible_with = spt_version if compatible_only else None
         matched = {
             mod.id for mod in catalog.search(query, compatible_with=compatible_with)
         }
-        entries = _classified(
-            catalog, installed, installed, spt_version, compatible_only
-        )
+        entries = _classified(catalog, tracked, spt_version, compatible_only)
     return [entry for entry in entries if entry.mod.id in matched]
 
 
@@ -239,17 +237,10 @@ def browse_catalog(
         CatalogUnavailableError: The catalog cache cannot be opened.
         GitError: git failed.
     """
-    installed = list_mods(path)
-    tracked = [
-        mod
-        for mod in list_mods(path, include_all=True)
-        if mod.state != ModState.REMOVED
-    ]
+    tracked = _tracked_mods(path)
     judged_against = spt_version or detected_spt_version(path)
     with open_catalog(db_path) as catalog:
-        entries = _classified(
-            catalog, installed, tracked, judged_against, compatible_only
-        )
+        entries = _classified(catalog, tracked, judged_against, compatible_only)
     if catalog_filter == "all":
         return entries
     wanted = catalog_filter == "installed"
@@ -423,27 +414,34 @@ def set_favorite(
     return mod_ids
 
 
+def _tracked_mods(path: Path) -> list[ModInfo]:
+    """Return the active and the disabled mods of ``path``."""
+    return [
+        mod
+        for mod in list_mods(path, include_all=True)
+        if mod.state != ModState.REMOVED
+    ]
+
+
 def _classified(
     catalog: Catalog,
-    installed: Sequence[ModInfo],
     tracked: Sequence[ModInfo],
     spt_version: str | None,
     compatible_only: bool,
 ) -> list[CatalogEntry]:
-    """Join the catalog with ``installed``, judged against ``spt_version``.
+    """Join the catalog with ``tracked``, judged against ``spt_version``.
 
-    ``tracked`` are the mods an entry is built for where the catalog holds no
-    row at all; pass the same list as ``installed`` where only cached mods are
-    wanted.
+    Every mod of ``tracked`` gets an entry: the cached mod standing for it, or
+    one of its own.
     """
-    entries = _cached_entries(catalog, installed, spt_version, compatible_only)
+    entries = _cached_entries(catalog, tracked, spt_version, compatible_only)
     entries.extend(_local_entries(catalog, tracked))
     return sorted(entries, key=lambda entry: (entry.mod.name.casefold(), entry.mod.id))
 
 
 def _cached_entries(
     catalog: Catalog,
-    installed: Sequence[ModInfo],
+    tracked: Sequence[ModInfo],
     spt_version: str | None,
     compatible_only: bool,
 ) -> list[CatalogEntry]:
@@ -455,13 +453,13 @@ def _cached_entries(
     the resolver would refuse. Without ``compatible_only`` those mods stay in
     the list.
     """
-    compatible = catalog.classify(installed, compatible_with=spt_version)
+    compatible = catalog.classify(tracked, compatible_with=spt_version)
     if compatible_only or spt_version is None:
         return list(compatible)
 
     known = {entry.mod.id for entry in compatible}
     entries = list(compatible)
-    for entry in catalog.classify(installed):
+    for entry in catalog.classify(tracked):
         if entry.mod.id in known:
             continue
         state: CatalogState = (
@@ -472,26 +470,23 @@ def _cached_entries(
 
 
 def _local_entries(catalog: Catalog, tracked: Sequence[ModInfo]) -> list[CatalogEntry]:
-    """Return one entry per mod of ``tracked`` the catalog holds no row for.
+    """Return one entry per mod of ``tracked`` no cached row stands for.
 
     A mod a player built themselves or adopted from their own installation is
     in no catalog, so the join produces nothing for it and it would be missing
     from every list the desktop app shows. Such an entry carries what the
     repository knows about the mod, no version to update to, and the ``local``
-    mark that keeps the Forge actions away from it. The compatibility filter
-    of the catalog does not apply: there is no published constraint to judge
-    these mods by.
+    mark that keeps the Forge actions away from it. So does a mod whose name
+    or Forge ID belongs to a cached mod that stands for another one. The
+    compatibility filter of the catalog does not apply: there is no published
+    constraint to judge these mods by.
     """
-    cached = catalog.search("")
-    known_ids = {str(mod.id) for mod in cached}
-    known_names = {mod.name.casefold() for mod in cached}
+    shown = {mod.name for mod in catalog.match_mods(tracked).values()}
     entries: list[CatalogEntry] = []
     taken: set[int] = set()
-    for mod in sorted(tracked, key=lambda item: item.name.casefold()):
-        cached_id = bool(mod.forge_id) and mod.forge_id in known_ids
-        if cached_id or mod.name.casefold() in known_names:
-            continue
-        entries.append(_local_entry(mod, taken))
+    for mod in sorted(tracked, key=lambda item: (item.name.casefold(), item.name)):
+        if mod.name not in shown:
+            entries.append(_local_entry(mod, taken))
     return entries
 
 

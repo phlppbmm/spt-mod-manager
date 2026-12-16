@@ -428,6 +428,54 @@ describe('findSet', () => {
 	});
 });
 
+describe('entryRows with several mods one entry could mean', () => {
+	it.each([
+		{ id: 'names differing only in casing', names: ['Dep Mod', 'dep mod'], forgeIds: ['', ''] },
+		{ id: 'such names with Forge ids of their own', names: ['Dep Mod', 'dep mod'], forgeIds: ['11', '12'] },
+		{ id: 'one Forge id', names: ['OldName', 'NewName'], forgeIds: ['11', '11'] }
+	])('shows each entry with its own mod: $id', ({ names, forgeIds }) => {
+		const entries = names.map((name, index) =>
+			makeEntry({ name, forge_id: forgeIds[index], version: `${index + 1}.0.0` })
+		);
+		const mods = names.map((name, index) =>
+			makeMod({ name, forge_id: forgeIds[index], version: `${index + 1}.0.0` })
+		);
+
+		for (const installed of [mods, mods.toReversed()]) {
+			const rows = entryRows(makeSet('Hardcore', entries), installed);
+			expect(rows.map((row) => [row.entry.name, row.installedVersion, row.status])).toEqual([
+				[names[0], '1.0.0', 'on'],
+				[names[1], '2.0.0', 'on']
+			]);
+		}
+	});
+
+	it('shows an entry as missing although a mod of another entry has its name in other casing', () => {
+		const set = makeSet('Hardcore', [
+			makeEntry({ forge_id: '11', name: 'Dep Mod' }),
+			makeEntry({ forge_id: '12', name: 'dep mod' })
+		]);
+
+		const rows = entryRows(set, [makeMod({ forge_id: '11', name: 'Dep Mod' })]);
+
+		expect(rows.map((row) => row.status)).toEqual(['on', 'missing']);
+	});
+
+	it.each([
+		{ id: 'Forge id', removed: 'FormerName', forgeId: '11' },
+		{ id: 'name in other casing', removed: 'targetmod', forgeId: '' }
+	])('is not misled by a removed mod with the same $id', ({ removed, forgeId }) => {
+		const set = makeSet('Hardcore', [makeEntry({ forge_id: forgeId, name: 'TargetMod' })]);
+
+		const rows = entryRows(set, [
+			makeMod({ name: removed, forge_id: forgeId, state: 'removed' }),
+			makeMod({ name: 'TargetMod', forge_id: forgeId })
+		]);
+
+		expect(rows.map((row) => row.status)).toEqual(['on']);
+	});
+});
+
 describe('installTargets', () => {
 	it('installs a missing mod by its Forge id where the set recorded one', () => {
 		const set = makeSet('Hardcore', [makeEntry({ forge_id: '47', name: 'trailer-name' })]);
@@ -441,6 +489,18 @@ describe('installTargets', () => {
 		const set = makeSet('Hardcore', [makeEntry({ forge_id: '47', name: 'sain' })]);
 
 		expect(installTargets(set, ['SAIN'])).toEqual([{ name: 'SAIN', target: 47 }]);
+	});
+
+	it('tells two missing mods apart whose names differ only in casing', () => {
+		const set = makeSet('Hardcore', [
+			makeEntry({ forge_id: '11', name: 'Dep Mod' }),
+			makeEntry({ forge_id: '12', name: 'dep mod' })
+		]);
+
+		expect(installTargets(set, ['dep mod', 'Dep Mod'])).toEqual([
+			{ name: 'dep mod', target: 12 },
+			{ name: 'Dep Mod', target: 11 }
+		]);
 	});
 
 	it.each([

@@ -93,27 +93,38 @@ export function matchesSearch(entry: CatalogEntry, search: string): boolean {
 }
 
 /**
- * The installed mod behind each row, keyed by the entry id. The Forge id
- * decides, because the install name often differs from the Forge display name.
- * The name links only a mod whose Forge id no entry carries.
+ * The installed mod behind each row, keyed by the entry id. A local row stands
+ * for the mod of exactly its name, and that mod for no other row. For the rest
+ * the Forge id decides, because the install name often differs from the Forge
+ * display name. The name links only a mod whose Forge id no entry carries, its
+ * exact spelling first. An active mod goes before a disabled one.
  */
 export function linkInstalled(
 	entries: readonly CatalogEntry[],
 	mods: readonly ModInfo[]
 ): Map<number, ModInfo> {
 	const entryIds = new Set(entries.map((entry) => String(entry.mod.id)));
-	const present = mods.filter((mod) => mod.state !== 'removed');
-	const byForgeId = new Map(present.map((mod) => [mod.forge_id, mod] as const));
-	const byName = new Map(
-		present
-			.filter((mod) => !entryIds.has(mod.forge_id))
-			.map((mod) => [mod.name.toLowerCase(), mod] as const)
+	const localNames = new Set(
+		entries.filter((entry) => entry.local).map((entry) => entry.mod.name)
 	);
+	const present = mods.filter((mod) => mod.state !== 'removed');
+	const local = new Map(present.map((mod) => [mod.name, mod] as const));
+	// The last mod wins in a map, so the active ones come last.
+	const ranked = present
+		.filter((mod) => !localNames.has(mod.name))
+		.sort((a, b) => Number(b.state === 'disabled') - Number(a.state === 'disabled'));
+	const unlinked = ranked.filter((mod) => !entryIds.has(mod.forge_id));
+	const byForgeId = new Map(ranked.map((mod) => [mod.forge_id, mod] as const));
+	const byName = new Map(unlinked.map((mod) => [mod.name, mod] as const));
+	const byOtherCasing = new Map(unlinked.map((mod) => [mod.name.toLowerCase(), mod] as const));
 	const linked = new Map<number, ModInfo>();
-	for (const { mod } of entries) {
-		const installed = byForgeId.get(String(mod.id)) ?? byName.get(mod.name.toLowerCase());
+	for (const entry of entries) {
+		const { id, name } = entry.mod;
+		const installed = entry.local
+			? local.get(name)
+			: (byForgeId.get(String(id)) ?? byName.get(name) ?? byOtherCasing.get(name.toLowerCase()));
 		if (installed !== undefined) {
-			linked.set(mod.id, installed);
+			linked.set(id, installed);
 		}
 	}
 	return linked;

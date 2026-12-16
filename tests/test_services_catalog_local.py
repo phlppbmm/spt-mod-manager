@@ -208,6 +208,62 @@ def test_a_mod_the_catalog_knows_by_name_gets_no_second_entry(
     assert not _entry(entries, _CACHED_MOD).local
 
 
+def _rows(root: Path, db_path: Path, *, local: bool) -> list[tuple[int, str, str, str | None]]:
+    """Return id, name, state and installed version of the Forge rows, or of the local ones."""
+    return [
+        (entry.mod.id, entry.mod.name, entry.state, entry.installed_version)
+        for entry in services.browse_catalog(root, db_path=db_path)
+        if entry.local == local
+    ]
+
+
+@pytest.mark.parametrize("fork_disabled", [False, True], ids=["fork-active", "fork-disabled"])
+@pytest.mark.parametrize("linked_disabled", [False, True], ids=["linked-active", "linked-disabled"])
+def test_a_fork_named_like_the_row_of_another_mod_gets_a_row_of_its_own(
+    fake_game_dir: Path, db_path: Path, install_commit: InstallCommit, linked_disabled: bool, fork_disabled: bool
+) -> None:
+    """Row 11 "Cached Mod" belongs to "cached-server", and a fork is named "Cached Mod".
+
+    The fork must not take that row over, also while the mod it belongs to is
+    disabled: the row reads as it did before the fork came. The fork gets a
+    local row, because without one the player can neither see nor enable it.
+    """
+    repo = clean_repo_at(fake_game_dir)
+    _seeded(db_path, [mod_json_with_versions(mod_id=11, name=_CACHED_MOD, constraints=["~4.1.0", "~4.1.0"])])
+    install_commit(repo, "cached-server", "1.0.0", mod_type="server", **forge_trailers("11"))
+    if linked_disabled:
+        services.disable_mod(fake_game_dir, "cached-server")
+    without_the_fork = _rows(fake_game_dir, db_path, local=False)
+    install_commit(repo, _CACHED_MOD, "3.0.0", mod_type="server", minute=2)
+    if fork_disabled:
+        services.disable_mod(fake_game_dir, _CACHED_MOD)
+
+    assert _rows(fake_game_dir, db_path, local=False) == without_the_fork
+    assert [row[1:] for row in _rows(fake_game_dir, db_path, local=True)] == [(_CACHED_MOD, "installed", "3.0.0")]
+
+
+@pytest.mark.parametrize(
+    ("forge_id", "states"),
+    [
+        pytest.param("", ["installed", "installed"], id="linked-to-neither"),
+        pytest.param("11", ["installed", "available"], id="linked-to-the-first"),
+    ],
+)
+def test_two_forge_mods_of_one_name_need_no_local_row(
+    fake_game_dir: Path, db_path: Path, install_commit: InstallCommit, forge_id: str, states: list[str]
+) -> None:
+    """A mod that already shows up in a row of the Forge is not listed once more."""
+    repo = clean_repo_at(fake_game_dir)
+    _seeded(
+        db_path,
+        [mod_json_with_versions(mod_id=mod_id, name=_CACHED_MOD, constraints=["~4.1.0"]) for mod_id in (11, 12)],
+    )
+    install_commit(repo, _CACHED_MOD, "1.0.0", mod_type="server", **forge_trailers(forge_id))
+
+    assert {row[0]: row[2] for row in _rows(fake_game_dir, db_path, local=False)} == {11: states[0], 12: states[1]}
+    assert not _rows(fake_game_dir, db_path, local=True)
+
+
 def test_a_mod_the_catalog_knows_by_forge_id_gets_no_second_entry(
     fake_game_dir: Path, db_path: Path, install_commit: InstallCommit
 ) -> None:

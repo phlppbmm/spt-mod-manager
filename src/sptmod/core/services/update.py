@@ -60,7 +60,7 @@ from sptmod.core.services.common import (
     prefixed_progress,
     report_step,
     required_spt_version,
-    resolve_mod,
+    resolve_active_mod,
 )
 from sptmod.core.services.install_archive import (
     read_meta,
@@ -283,7 +283,8 @@ def _query_updates(
     version = required_spt_version(path)
     active = list_mods(path)
     if names is not None:
-        active = [resolve_mod(active, name) for name in names]
+        tracked = list_mods(path, include_all=True)
+        active = [resolve_active_mod(tracked, name) for name in names]
 
     identified: dict[str, ModInfo] = {}
     skipped: list[str] = []
@@ -365,7 +366,7 @@ def _apply_update(
 ) -> UpdateResult:
     game_layout = detect_layout(path)
     repo = Repo(path)
-    mod = _active_mod(repo, name)
+    mod = resolve_active_mod(current_mods(repo), name)
     check_installable(repo)
 
     report = _query_updates(path, [mod.name], client)
@@ -408,7 +409,8 @@ def _apply_update(
 
         with game_lock(path, f"updating {mod.name}", reporter):
             ensure_installable(repo)
-            mod = _active_mod(repo, mod.name)
+            same = [known for known in current_mods(repo) if known.name == mod.name]
+            mod = resolve_active_mod(same, mod.name)
 
             report_step(
                 reporter, InstallStep.CONFLICTS, "checking conflicts and dependencies"
@@ -481,17 +483,6 @@ def _apply_update(
         files=repo.show_files(commit_hash),
         warnings=warnings,
     )
-
-
-def _active_mod(repo: Repo, name: str) -> ModInfo:
-    """Return the active mod ``name``.
-
-    Raises:
-        ModNotFoundError: no active mod carries that name.
-        AmbiguousModError: several mods differ only in casing.
-    """
-    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
-    return resolve_mod(active, name)
 
 
 def _check_update_conflicts(

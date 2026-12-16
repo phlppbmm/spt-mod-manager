@@ -46,7 +46,7 @@ from sptmod.core.forge.catalog.schema import VERSION_COLUMNS as _VERSION_COLUMNS
 from sptmod.core.forge.catalog.schema import VERSIONS_SCHEMA as _VERSIONS_SCHEMA
 from sptmod.core.forge.catalog.schema import UpsertOutcome as _UpsertOutcome
 from sptmod.core.forge.client import MAX_PER_PAGE, ForgeClient
-from sptmod.core.models import ModInfo, Progress
+from sptmod.core.models import ACTIVE_STATES, ModInfo, Progress
 
 
 class Catalog:
@@ -398,15 +398,39 @@ class Catalog:
             raise NoCompatibleVersionError(f"{named} {mod.name!r} {supported}.")
         return _highest(versions)
 
+    def match_mods(self, mods: Sequence[ModInfo]) -> dict[int, ModInfo]:
+        """Return the one mod of ``mods`` each cached mod stands for, by Forge ID.
+
+        The ``Mod-Forge-Id`` decides. A cached mod none of them is linked to
+        stands for a mod of its name whose own Forge ID is missing or belongs
+        to no cached mod: the one spelled exactly like it, otherwise one that
+        differs only in casing. An active mod goes before a disabled one.
+        """
+        cached = self._all_mods()
+        cached_ids = {str(mod.id) for mod in cached}
+        ranked = sorted(mods, key=lambda mod: mod.state in ACTIVE_STATES)
+        unlinked = [mod for mod in ranked if mod.forge_id not in cached_ids]
+        by_forge_id = {mod.forge_id: mod for mod in ranked}
+        by_name = {mod.name: mod for mod in unlinked}
+        by_other_casing = {mod.name.casefold(): mod for mod in unlinked}
+        matches: dict[int, ModInfo] = {}
+        for row in cached:
+            match = (
+                by_forge_id.get(str(row.id))
+                or by_name.get(row.name)
+                or by_other_casing.get(row.name.casefold())
+            )
+            if match is not None:
+                matches[row.id] = match
+        return matches
+
     def classify(
         self, installed: Sequence[ModInfo], *, compatible_with: str | None = None
     ) -> list[CatalogEntry]:
         """Join the cached catalog with the installed mods of the game repository.
 
-        A cached mod counts as installed when its Forge ID equals the
-        ``Mod-Forge-Id`` of an installed mod; otherwise its name is compared
-        case-insensitively with the installed mods whose Forge ID is missing
-        or belongs to no cached mod. A mod matched by its Forge ID is
+        A cached mod counts as installed when the mod :meth:`match_mods` finds
+        for it is active. One matched by its Forge ID is
         ``update_available`` when the newest cached version (restricted to
         compatible ones if ``compatible_with`` is set) is strictly newer than
         the installed version. A mod matched by name alone may be a fork of
@@ -414,11 +438,11 @@ class Catalog:
         ``available``.
 
         The installed mods are passed in rather than read here, so the catalog
-        stays independent of the repository and service layers. Callers pass
-        the mods they consider active; no state filtering happens here.
+        stays independent of the repository and service layers.
 
         Args:
-            installed: The mods currently installed in the game repository.
+            installed: The mods of the game repository. A disabled one keeps
+                its cached mod ``available`` and from standing for another mod.
             compatible_with: SPT version filter; drops cached mods without a
                 compatible version and restricts the update check to compatible
                 versions.
@@ -426,27 +450,20 @@ class Catalog:
         Returns:
             One entry per cached mod, ordered by name.
         """
-        by_forge_id = {mod.forge_id: mod for mod in installed if mod.forge_id}
-        cached_ids = {str(mod.id) for mod in self._all_mods()}
-        by_name = {
-            mod.name.casefold(): mod
-            for mod in installed
-            if mod.forge_id not in cached_ids
-        }
+        matches = self.match_mods(installed)
 
         entries: list[CatalogEntry] = []
         for mod in self.search("", compatible_with=compatible_with):
             versions = self.get_versions(mod.id, compatible_with=compatible_with)
             latest = versions[0] if versions else None
-            linked = by_forge_id.get(str(mod.id))
-            match = linked or by_name.get(mod.name.casefold())
-            if match is None:
+            match = matches.get(mod.id)
+            if match is None or match.state not in ACTIVE_STATES:
                 entries.append(CatalogEntry(mod, "available", None, latest))
                 continue
             newer = (
-                linked is not None
+                match.forge_id == str(mod.id)
                 and latest is not None
-                and is_newer(latest.version, linked.version)
+                and is_newer(latest.version, match.version)
             )
             entries.append(
                 CatalogEntry(

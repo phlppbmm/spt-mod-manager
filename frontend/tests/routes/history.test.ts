@@ -140,6 +140,32 @@ describe('which entries can still be undone', () => {
 		expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 	});
 
+	it.each([
+		{ id: 'the other disabled and listed first', names: ['Dep Mod', 'dep mod'], other: 'disabled' },
+		{ id: 'the other disabled and listed last', names: ['dep mod', 'Dep Mod'], other: 'disabled' },
+		{ id: 'the other removed and listed first', names: ['Dep Mod', 'dep mod'], other: 'removed' },
+		{ id: 'the other removed and listed last', names: ['dep mod', 'Dep Mod'], other: 'removed' }
+	] as const)('offers the undo only for the active one of two names in other casing: $id', async ({ names, other }) => {
+		const user = userEvent.setup();
+		stubHistory(
+			['Dep Mod', 'dep mod'].map((name, index) =>
+				commitInfo({
+					hash: `${index}`.repeat(40),
+					subject: `Install ${name}`,
+					trailers: { Mod: name, 'Mod-State': 'installed' }
+				})
+			),
+			names.map((name) => modInfo({ name, state: name === 'dep mod' ? 'installed' : other }))
+		);
+		render(Page);
+		await screen.findByText('Install dep mod');
+
+		expect(screen.getAllByRole('button', { name: 'Disable' })).toHaveLength(1);
+		await user.click(screen.getByRole('button', { name: 'Remove' }));
+
+		expect(await screen.findByRole('dialog', { name: 'Remove dep mod?' })).toBeInTheDocument();
+	});
+
 	it('offers neither files nor undo for a commit without a mod trailer', async () => {
 		stubHistory([snapshotCommit], [installedAlpha]);
 		render(Page);

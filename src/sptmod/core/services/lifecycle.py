@@ -41,7 +41,8 @@ from sptmod.core.services.common import (
     UNSET_DATE,
     current_mods,
     mod_prefix_of,
-    resolve_mod,
+    resolve_active_mod,
+    resolve_present_mod,
 )
 from sptmod.core.services.install_archive import (
     reject_multiline_metadata,
@@ -152,8 +153,7 @@ def remove_mod(
     with game_lock(path, f"removing {name}"):
         ensure_installable(repo)
 
-        active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
-        mod = resolve_mod(active, name)
+        mod = resolve_active_mod(current_mods(repo), name)
         removal = plan_removal(repo, detect_layout(path), mod, ModState.REMOVED)
         prepared = prepare_cleanup(repo, mod) if clean_profiles else None
         warnings = (
@@ -202,7 +202,7 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
     """
     repo = Repo(path)
     with game_lock(path, f"disabling {name}"):
-        mod = resolve_mod(current_mods(repo), name)
+        mod = resolve_present_mod(current_mods(repo), name)
         if mod.state not in ACTIVE_STATES:
             return ToggleResult(
                 name=mod.name,
@@ -251,7 +251,7 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
     """
     repo = Repo(path)
     with game_lock(path, f"enabling {name}"):
-        mod = resolve_mod(current_mods(repo), name)
+        mod = resolve_present_mod(current_mods(repo), name)
         if mod.state != ModState.DISABLED:
             return ToggleResult(
                 name=mod.name,

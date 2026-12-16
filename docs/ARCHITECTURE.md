@@ -245,6 +245,10 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
 - All paths via pathlib; no Linux-only assumptions.
 - English in every generated artifact.
 - User-facing text never uses git vocabulary (see auto-snapshot below).
+- A mod name means the mod spelled exactly like it. Another casing counts only when
+  no active or disabled mod is spelled that way, so two mods whose names differ only
+  in casing are never mistaken for each other (`resolve_mod`, `resolve_active_mod`
+  and `resolve_present_mod` in `services/common.py`, `findByName` in `modsets.ts`).
 
 ## Game directory model (deviates from HANDOFF — verified against reality)
 
@@ -728,7 +732,9 @@ download cache.
   themselves or adopted by hand produced no entry at all and was invisible in
   the desktop app while `sptmod list` showed it. The service layer
   (`_local_entries` in `services/catalog.py`) adds one entry per installed mod
-  that no cached row matched, by Forge ID or by casefolded name; the catalog
+  that no cached row stands for, by Forge ID or by casefolded name. A row linked
+  to one mod by its Forge ID never stands for another of the same name, which gets
+  an entry of its own; the catalog
   stays repository-independent and its "one entry per cached mod" contract
   holds. The join still receives the ACTIVE mods, the synthesis the active AND
   disabled ones (never the removed ones), so turning such a mod off does not
@@ -877,8 +883,9 @@ and does not validate the profile id. There is no separate "get the binding of a
 profile" function — the bindings come with `list_mod_sets`. The feature has no
 CLI commands; it is reached through RPC and the desktop app.
 
-**Plan matching.** Against `list_mods(path, include_all=True)`, linked by
-non-empty `forge_id` first and by casefolded name otherwise:
+**Plan matching.** Against the active and disabled mods, linked by non-empty
+`forge_id` first, then by the exact name, then by the casefolded one unless
+another entry names that mod exactly:
 
 | Set entry | Installation | Plan |
 |---|---|---|

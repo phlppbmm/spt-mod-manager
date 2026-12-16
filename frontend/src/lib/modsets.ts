@@ -31,6 +31,17 @@ export interface InstallTarget {
 	target: number | string;
 }
 
+/** The item called exactly `name`, otherwise one that differs only in casing. */
+export function findByName<T extends { name: string }>(
+	items: readonly T[],
+	name: string
+): T | undefined {
+	return (
+		items.find((item) => item.name === name) ??
+		items.find((item) => item.name.toLowerCase() === name.toLowerCase())
+	);
+}
+
 /**
  * The installation as a set: every mod that is still there, with the state it
  * has right now. A removed mod is nothing the set could turn on again.
@@ -53,9 +64,11 @@ export function entriesFromMods(mods: readonly ModInfo[]): ModSetEntry[] {
  * links the two sides wherever both carry one.
  */
 export function entryRows(set: ModSet | null, mods: readonly ModInfo[]): EntryRow[] {
-	return (set?.entries ?? []).map((entry): EntryRow => {
-		const mod = installedFor(entry, mods);
-		if (mod === null || mod.state === 'removed') {
+	const entries = set?.entries ?? [];
+	const present = mods.filter((mod) => mod.state !== 'removed');
+	return entries.map((entry): EntryRow => {
+		const mod = installedFor(entry, entries, present);
+		if (mod === undefined) {
 			return { entry, installed: false, installedVersion: '', status: 'missing' };
 		}
 		return {
@@ -105,8 +118,7 @@ export function findSet(overview: ModSetOverview, name: string): ModSet | null {
 export function installTargets(set: ModSet | null, missing: readonly string[]): InstallTarget[] {
 	const entries = set?.entries ?? [];
 	return missing.map((name) => {
-		const entry = entries.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
-		const forgeId = entry === undefined ? '' : entry.forge_id;
+		const forgeId = findByName(entries, name)?.forge_id ?? '';
 		return { name, target: forgeId === '' ? name : Number(forgeId) };
 	});
 }
@@ -139,16 +151,17 @@ export function missingFromError(error: unknown): string[] {
 	return [];
 }
 
-function installedFor(entry: ModSetEntry, mods: readonly ModInfo[]): ModInfo | null {
-	const byForgeId =
-		entry.forge_id === ''
-			? undefined
-			: mods.find((mod) => mod.forge_id === entry.forge_id);
-	return byForgeId ?? mods.find((mod) => matchesName(mod, entry)) ?? null;
-}
-
-function matchesName(mod: ModInfo, entry: ModSetEntry): boolean {
-	return mod.name.toLowerCase() === entry.name.toLowerCase();
+/** The Forge id goes before the name, and a mod another entry names exactly belongs to that one. */
+function installedFor(
+	entry: ModSetEntry,
+	entries: readonly ModSetEntry[],
+	mods: readonly ModInfo[]
+): ModInfo | undefined {
+	const linked = mods.filter((mod) => entry.forge_id !== '' && mod.forge_id === entry.forge_id);
+	const free = mods.filter(
+		(mod) => mod.name === entry.name || !entries.some((other) => other.name === mod.name)
+	);
+	return findByName(linked, entry.name) ?? linked[0] ?? findByName(free, entry.name);
 }
 
 /**

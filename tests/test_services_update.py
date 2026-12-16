@@ -231,7 +231,7 @@ def test_check_updates_ambiguous_name_raises_ambiguous_mod(
     db_path: Path,
     install_commit: InstallCommit,
 ) -> None:
-    """check_updates raises AmbiguousModError for "coolmod" vs "CoolMod".
+    """check_updates raises AmbiguousModError for "COOLMOD".
 
     When case-different variants of the same mod name are installed (e.g.,
     CoolMod and coolmod), a query by name must fail to disambiguate rather
@@ -249,7 +249,7 @@ def test_check_updates_ambiguous_name_raises_ambiguous_mod(
     client = client_factory()
 
     with pytest.raises(AmbiguousModError):
-        services.check_updates(clean_repo.path, names=["coolmod"], db_path=db_path, client=client)
+        services.check_updates(clean_repo.path, names=["COOLMOD"], db_path=db_path, client=client)
 
 
 # --- update_mod ----------------------------------------------------------

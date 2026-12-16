@@ -533,8 +533,8 @@ def _match_entries(mod_set: ModSet, mods: Sequence[ModInfo]) -> ModSetPlan:
     different: list[ModSetChange] = []
     unchanged: list[str] = []
     for entry in mod_set.entries:
-        mod = _installed_match(entry, mods)
-        if mod is None or mod.state == ModState.REMOVED:
+        mod = _installed_match(entry, mod_set, mods)
+        if mod is None:
             if entry.enabled:
                 missing.append(entry)
             else:
@@ -569,7 +569,7 @@ def _unnamed_mods(mod_set: ModSet, mods: Sequence[ModInfo]) -> list[ModSetChange
     named = {
         matched.name
         for entry in mod_set.entries
-        if (matched := _installed_match(entry, mods)) is not None
+        if (matched := _installed_match(entry, mod_set, mods)) is not None
     }
     return sorted(
         (
@@ -586,17 +586,27 @@ def _unnamed_mods(mod_set: ModSet, mods: Sequence[ModInfo]) -> list[ModSetChange
     )
 
 
-def _installed_match(entry: ModSetEntry, mods: Sequence[ModInfo]) -> ModInfo | None:
-    """Return the installed mod an entry names, by Forge id before name."""
-    if entry.forge_id:
-        for mod in mods:
-            if mod.forge_id == entry.forge_id:
-                return mod
-    wanted = entry.name.casefold()
-    for mod in mods:
-        if mod.name.casefold() == wanted:
-            return mod
-    return None
+def _installed_match(
+    entry: ModSetEntry, mod_set: ModSet, mods: Sequence[ModInfo]
+) -> ModInfo | None:
+    """Return the active or disabled mod an entry of ``mod_set`` names.
+
+    The Forge id goes before the name, and the exact spelling before another
+    casing. A mod that another entry names exactly is never matched by a name
+    in other casing.
+    """
+    present = sorted(
+        (mod for mod in mods if mod.state != ModState.REMOVED),
+        key=lambda mod: mod.name != entry.name,
+    )
+    linked = [mod for mod in present if entry.forge_id and mod.forge_id == entry.forge_id]
+    taken = {other.name for other in mod_set.entries} - {entry.name}
+    named = [
+        mod
+        for mod in present
+        if mod.name.casefold() == entry.name.casefold() and mod.name not in taken
+    ]
+    return next(iter([*linked, *named]), None)
 
 
 def _percent(done: int, total: int) -> int:

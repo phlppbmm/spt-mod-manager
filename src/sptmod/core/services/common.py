@@ -35,6 +35,7 @@ from sptmod.core.game_dir import (
     resolve_spt_version,
 )
 from sptmod.core.models import (
+    ACTIVE_STATES,
     MOD_STATES,
     MOD_TYPES,
     TRAILER_MOD,
@@ -141,19 +142,60 @@ def _state_of(commit: CommitInfo) -> ModState | None:
 
 
 def resolve_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
-    """Return the one mod of ``mods`` named ``name``, matched case-insensitively.
+    """Return the one mod of ``mods`` named ``name``.
+
+    The exact spelling decides; without it the name is matched
+    case-insensitively.
 
     Raises:
         ModNotFoundError: no mod carries that name.
-        AmbiguousModError: several mods differ only in casing.
+        AmbiguousModError: several mods differ only in casing and none is
+            spelled exactly like ``name``.
     """
-    matches = [mod for mod in mods if mod.name.casefold() == name.casefold()]
+    matches = [mod for mod in mods if mod.name == name] or [
+        mod for mod in mods if mod.name.casefold() == name.casefold()
+    ]
     candidates = {mod.name for mod in matches}
     if not matches:
         raise ModNotFoundError(f"no installed mod named {name!r}")
     if len(candidates) > 1:
         raise AmbiguousModError(name, sorted(candidates))
     return matches[0]
+
+
+def resolve_present_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
+    """Return the active or disabled mod named ``name``, as :func:`resolve_mod` does.
+
+    A removed mod is returned only when no other one matches in any casing.
+
+    Raises:
+        ModNotFoundError: no mod carries that name.
+        AmbiguousModError: several mods differ only in casing and none is
+            spelled exactly like ``name``.
+    """
+    present = [
+        mod
+        for mod in mods
+        if mod.state != ModState.REMOVED and mod.name.casefold() == name.casefold()
+    ]
+    return resolve_mod(present or mods, name)
+
+
+def resolve_active_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
+    """Return the one active mod of ``mods`` named ``name``, as :func:`resolve_mod` does.
+
+    ``mods`` holds the mods of every state: a name that is spelled exactly
+    like a disabled mod never stands for an active one that differs in casing.
+
+    Raises:
+        ModNotFoundError: no active mod carries that name.
+        AmbiguousModError: several active mods differ only in casing and none
+            is spelled exactly like ``name``.
+    """
+    candidates = [
+        mod for mod in mods if mod.name == name and mod.state != ModState.REMOVED
+    ] or mods
+    return resolve_mod([mod for mod in candidates if mod.state in ACTIVE_STATES], name)
 
 
 def mod_prefixes(layout: GameLayout) -> tuple[Path, ...]:

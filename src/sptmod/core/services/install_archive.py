@@ -60,7 +60,7 @@ from sptmod.core.services.common import (
     for_game_layout,
     layout_sources,
     report_step,
-    resolve_mod,
+    resolve_active_mod,
 )
 from sptmod.core.services.removal import Removal, plan_removal
 from sptmod.core.services.state import (
@@ -291,8 +291,8 @@ def _plan_replacement(
     """Return how the mod ``replaces`` goes, or ``None`` when none is replaced."""
     if not replaces:
         return None
-    active = [mod for mod in current_mods(repo) if mod.state in ACTIVE_STATES]
-    mod = resolve_mod(active, replaces)
+    same = [known for known in current_mods(repo) if known.name == replaces]
+    mod = resolve_active_mod(same, replaces)
     return plan_removal(repo, game_layout, mod, ModState.REMOVED)
 
 

@@ -16,6 +16,7 @@
 	} from '$lib/api/client';
 	import { ApiError } from '$lib/api/transport';
 	import { loadGameDir } from '$lib/gamedir';
+	import { findByName } from '$lib/modsets';
 	import { cached, invalidate } from '$lib/viewcache';
 	import { setSearchEnabled, setSubNav } from '$lib/shellstate';
 
@@ -38,7 +39,7 @@
 
 	let path: string | null = $state(null);
 	let commits: CommitInfo[] = $state([]);
-	let modStates: Map<string, ModInfo['state']> = $state(new Map());
+	let tracked: ModInfo[] = $state.raw([]);
 	let loading = $state(true);
 	let error = $state('');
 	let expanded: string | null = $state(null);
@@ -71,7 +72,7 @@
 
 	function apply(log: CommitInfo[], mods: ModInfo[]): void {
 		commits = log;
-		modStates = new Map(mods.map((mod) => [mod.name.toLowerCase(), mod.state] as const));
+		tracked = mods;
 	}
 
 	async function load(gameDir: string): Promise<void> {
@@ -123,7 +124,7 @@
 	}
 
 	function undoable(commit: CommitInfo): boolean {
-		const state = modStates.get(modName(commit).toLowerCase());
+		const state = findByName(tracked, modName(commit))?.state;
 		return state !== undefined && UNDOABLE_STATES.includes(state);
 	}
 

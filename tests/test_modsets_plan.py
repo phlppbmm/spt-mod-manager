@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import forge_trailers
 from fixture_types import InstallCommit, TrailerInstallCommit
 from sptmod.core import services
 from sptmod.core.errors import ModSetNotFoundError
@@ -161,6 +162,68 @@ def test_a_mod_without_a_forge_id_in_the_entry_is_matched_by_name_case_insensiti
 
     assert plan.unchanged == ["MyMod"]
     assert not plan.missing
+
+
+# --- several mods one entry could mean ---------------------------------------
+
+
+def _plan_of_the_present_state(clean_repo: Repo, mod_set_store: Path) -> services.ModSetPlan:
+    """Save a set from the mods as they are now and plan it right away."""
+    services.save_mod_set(clean_repo.path, "As it is", store_path=mod_set_store)
+    return services.plan_mod_set(clean_repo.path, "As it is", store_path=mod_set_store)
+
+
+@pytest.mark.parametrize(
+    ("older_state", "newer_state"),
+    [
+        pytest.param("installed", "disabled", id="older-one-on"),
+        pytest.param("disabled", "installed", id="newer-one-on"),
+    ],
+)
+def test_a_set_saved_with_two_mods_of_one_forge_id_plans_no_change(
+    clean_repo: Repo,
+    install_commit: InstallCommit,
+    mod_set_store: Path,
+    older_state: str,
+    newer_state: str,
+) -> None:
+    """Each entry means the mod it was saved from, although both carry Forge id 11.
+
+    A mod whose author renamed it leaves such a pair. If the Forge id alone
+    decided, both entries would mean the same mod, and a set that was just
+    saved would already turn one of the two on or off.
+    """
+    install_commit(clean_repo, "OldName", state=older_state, **forge_trailers("11"))
+    install_commit(clean_repo, "NewName", state=newer_state, minute=2, **forge_trailers("11"))
+
+    plan = _plan_of_the_present_state(clean_repo, mod_set_store)
+
+    assert (plan.enable, plan.disable, plan.missing, plan.different) == ([], [], [], [])
+    assert sorted(plan.unchanged) == ["NewName", "OldName"]
+
+
+@pytest.mark.parametrize(
+    ("removed_name", "forge_id"),
+    [
+        pytest.param("FormerName", "11", id="same-forge-id"),
+        pytest.param("targetmod", "", id="same-name-in-other-casing"),
+    ],
+)
+def test_a_removed_mod_does_not_hide_the_installed_one_from_a_set(
+    clean_repo: Repo, install_commit: InstallCommit, mod_set_store: Path, removed_name: str, forge_id: str
+) -> None:
+    """The set names TargetMod, and a mod removed later has its Forge id or its name.
+
+    If the removed one were matched, the set would report a mod as missing
+    that is installed, and applying it would turn that very mod off.
+    """
+    install_commit(clean_repo, "TargetMod", **forge_trailers(forge_id))
+    install_commit(clean_repo, removed_name, state="removed", minute=2, **forge_trailers(forge_id))
+
+    plan = _plan_of_the_present_state(clean_repo, mod_set_store)
+
+    assert (plan.enable, plan.disable, plan.missing, plan.different) == ([], [], [], [])
+    assert plan.unchanged == ["TargetMod"]
 
 
 # --- version differences: reported, never applied -------------------------

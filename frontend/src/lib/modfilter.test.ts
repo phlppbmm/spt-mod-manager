@@ -8,6 +8,7 @@ import {
 	filterEntries,
 	isCompatible,
 	isFavorite,
+	linkInstalled,
 	matchesSearch,
 	rowState,
 	sortEntries
@@ -670,6 +671,69 @@ describe('disabledIds', () => {
 		const ids = disabledIds([own], [makeModInfo({ name: 'My Own Mod', forge_id: forgeId })]);
 
 		expect(ids).toEqual(new Set([-42]));
+	});
+});
+
+describe('a fork named like the Forge row of another mod', () => {
+	it.each([
+		{ id: 'both active', linkedState: 'installed', forkState: 'installed', expected: [] },
+		{ id: 'only the linked mod disabled', linkedState: 'disabled', forkState: 'installed', expected: [11] },
+		{ id: 'only the fork disabled', linkedState: 'installed', forkState: 'disabled', expected: [-42] },
+		{ id: 'both disabled', linkedState: 'disabled', forkState: 'disabled', expected: [11, -42] }
+	] as const)('links each of the two rows to its own mod: $id', ({ linkedState, forkState, expected }) => {
+		const entries = [
+			makeEntry({ mod: makeMod({ id: 11, name: 'Cached Mod' }) }),
+			makeEntry({ mod: makeMod({ id: -42, name: 'Cached Mod' }), latest_version: null, local: true })
+		];
+		const linked = makeModInfo({ name: 'cached-server', forge_id: '11', state: linkedState });
+		const fork = makeModInfo({ name: 'Cached Mod', forge_id: '', state: forkState });
+
+		for (const mods of [
+			[linked, fork],
+			[fork, linked]
+		]) {
+			expect(linkInstalled(entries, mods)).toEqual(new Map([[11, linked], [-42, fork]]));
+			expect(disabledIds(entries, mods)).toEqual(new Set(expected));
+		}
+	});
+});
+
+describe('two mods whose names differ only in casing', () => {
+	it.each([
+		{ id: 'each row has the exact name of one', rowName: 'Dep Mod', behindRow: 'Dep Mod', localName: 'dep mod' },
+		{ id: 'the local row has the exact name of the second', rowName: 'DEP MOD', behindRow: 'Dep Mod', localName: 'dep mod' },
+		{ id: 'the local row has the exact name of the first', rowName: 'DEP MOD', behindRow: 'dep mod', localName: 'Dep Mod' }
+	])('links each entry to its own mod: $id', ({ rowName, behindRow, localName }) => {
+		const row = makeEntry({ mod: makeMod({ id: 11, name: rowName }) });
+		const local = makeEntry({ mod: makeMod({ id: -42, name: localName }), latest_version: null, local: true });
+		const first = makeModInfo({ name: 'Dep Mod' });
+		const second = makeModInfo({ name: 'dep mod', state: 'installed' });
+		const expected = new Map([first, second].map((mod) => [mod.name === behindRow ? 11 : -42, mod]));
+
+		for (const entries of [[row, local], [local, row]]) {
+			for (const mods of [[first, second], [second, first]]) {
+				expect(linkInstalled(entries, mods)).toEqual(expected);
+			}
+		}
+	});
+});
+
+describe('two mods with the same Forge id', () => {
+	it.each([
+		{ id: 'the one behind the Forge row', rowState: 'disabled', localState: 'installed', expected: [11] },
+		{ id: 'the one with the local row', rowState: 'installed', localState: 'disabled', expected: [-42] }
+	] as const)('links each row to its own mod and disables only $id', ({ rowState, localState, expected }) => {
+		const row = makeEntry({ mod: makeMod({ id: 11, name: 'Cached Mod' }) });
+		const local = makeEntry({ mod: makeMod({ id: -42, name: 'second-package' }), latest_version: null, local: true });
+		const first = makeModInfo({ name: 'first-package', forge_id: '11', state: rowState });
+		const second = makeModInfo({ name: 'second-package', forge_id: '11', state: localState });
+
+		for (const entries of [[row, local], [local, row]]) {
+			for (const mods of [[first, second], [second, first]]) {
+				expect(linkInstalled(entries, mods)).toEqual(new Map([[11, first], [-42, second]]));
+				expect(disabledIds(entries, mods)).toEqual(new Set(expected));
+			}
+		}
 	});
 });
 

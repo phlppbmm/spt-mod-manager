@@ -363,7 +363,7 @@ def get_thumbnails(
         urls = {mod_id: _thumbnail_url(catalog, mod_id) for mod_id in mod_ids}
     wanted = {mod_id: url for mod_id, url in urls.items() if url is not None}
     if not wanted:
-        return dict.fromkeys(urls, None)
+        return {mod_id: None for mod_id in urls}
     with ForgeClient() as client:
         loaded = thumbnail_cache.load(wanted, client=client, cache_dir=cache_dir)
     return {mod_id: loaded.get(mod_id) for mod_id in urls}

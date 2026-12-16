@@ -222,7 +222,8 @@ Python:
 ```sh
 uv sync
 uv run ruff check
-uv run mypy --strict src
+uv run ty check
+uv run pyright
 uv run pytest
 ```
 

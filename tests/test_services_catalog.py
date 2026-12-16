@@ -8,6 +8,7 @@ commands built on top of them.
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -29,7 +30,7 @@ runner = CliRunner()
 _FORGE_UNAVAILABLE_EXIT_CODE = 14
 
 
-def _mod_json(mod_id: int, name: str, author: str, version: str, spt_constraint: str) -> dict[str, object]:
+def _mod_json(mod_id: int, name: str, author: str, version: str, spt_constraint: str) -> dict[str, Any]:
     """Build a Forge API mod envelope for a single version.
 
     Creates a complete mod JSON structure as returned by the Forge API,

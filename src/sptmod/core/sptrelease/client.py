@@ -69,7 +69,8 @@ class SptRelease:
 
 
 def _mapping(value: Json) -> Mapping[str, Json]:
-    return value if isinstance(value, Mapping) else {}
+    empty: dict[str, Json] = {}
+    return value if isinstance(value, dict) else empty
 
 
 def _text(value: Json) -> str:

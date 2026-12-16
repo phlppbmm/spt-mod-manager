@@ -38,10 +38,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run pytest --cov
-      - run: uv run ruff check src
-      - run: uv run mypy --strict src tests
-      - run: uv run ruff check blackbox apptest
-      - run: uv run mypy --strict blackbox apptest
+      - run: uv run ruff check src tests blackbox apptest
+      - run: uv run ty check
       - run: uv run pyright
       - run: uv run pylint src tests blackbox apptest
 

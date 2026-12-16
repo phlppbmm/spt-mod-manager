@@ -9,6 +9,7 @@ or an empty one, unless nothing is cached at all, in which case it raises.
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -29,7 +30,7 @@ _DESCRIPTION_HTML = (
 _DESCRIPTION_TEXT = "Hello world.\nSecond paragraph."
 
 
-def _mod_summary_json(mod_id: int, name: str) -> dict[str, object]:
+def _mod_summary_json(mod_id: int, name: str) -> dict[str, Any]:
     """A mod as returned by the /mods list endpoint (no version link)."""
     return mod_json_full(
         id=mod_id,
@@ -48,7 +49,7 @@ def _mod_summary_json(mod_id: int, name: str) -> dict[str, object]:
     )
 
 
-def _mod_detail_json(mod_id: int, name: str, description: str) -> dict[str, object]:
+def _mod_detail_json(mod_id: int, name: str, description: str) -> dict[str, Any]:
     """A mod as returned by the /mod/{id} detail endpoint."""
     return mod_json_full(
         id=mod_id,

@@ -562,7 +562,8 @@ class Catalog:
         row = self._db.execute(
             "SELECT value FROM sync_state WHERE key = ?", (DATA_VERSION_KEY,)
         ).fetchone()
-        return None if row is None else row["value"]
+        version: str | None = None if row is None else row["value"]
+        return version
 
     def _store_data_version(self) -> None:
         self._db.execute(

@@ -35,11 +35,12 @@ from sptmod.core.models import Json
 
 def mapping(value: Json) -> Mapping[str, Json]:
     """Return ``value`` as a JSON object, or an empty one when it is not a mapping."""
-    return value if isinstance(value, Mapping) else {}
+    empty: dict[str, Json] = {}
+    return value if isinstance(value, dict) else empty
 
 
 def _optional_mapping(value: Json) -> Mapping[str, Json] | None:
-    return value if isinstance(value, Mapping) else None
+    return value if isinstance(value, dict) else None
 
 
 def _elements(value: Json) -> list[Json]:

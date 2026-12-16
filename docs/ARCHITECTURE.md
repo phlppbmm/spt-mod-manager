@@ -2002,7 +2002,7 @@ download the new version from the releases page."
 ### CI
 
 `.github/workflows/ci.yml` runs on push and pull request with eight jobs: `python`
-(pytest --cov, ruff, mypy, pyright, pylint), `blackbox` (the black-box suite
+(pytest --cov, ruff, ty, pyright, pylint), `blackbox` (the black-box suite
 against the CLI from source), `frontend` (check, vitest with
 coverage, the component suite with coverage, build), `sidecar` (matrix
 Linux/Windows: build the frozen CLI, then
@@ -2245,9 +2245,8 @@ uv run pytest                        # Python suite
 uv run pytest --cov                  # with coverage gates (line & branch 100%)
 uv run pyright                       # strict type checking on src + tests
 uv run pylint src tests blackbox apptest  # strict linting (design limits to observed maxima)
-uv run mypy --strict src tests       # strict typing on both src and tests
-uv run mypy --strict blackbox apptest     # a run of its own: each tree has a conftest
-uv run ruff check src blackbox apptest
+uv run ty check                      # fast type check; pyright and ruff demand the annotations
+uv run ruff check src tests blackbox apptest
 uv run --group blackbox pytest blackbox -n auto  # black-box suite; --sptmod-binary=PATH picks the binary
 uv run pytest apptest --app-package=X.deb  # packaged app's UI (needs Xvfb, WebKitWebDriver)
 cd frontend && pnpm vitest run --coverage  # src/lib (gated at 100% coverage)

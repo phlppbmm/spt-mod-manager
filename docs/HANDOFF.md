@@ -463,12 +463,12 @@ _data/mods/               # 21 real mod archives (untracked, test corpus)
   Forge client instead of importing httpx itself).
 - No print/logging outside `cli/` and `server/`.
 - All paths via `pathlib`; no Linux-only assumptions.
-- Strict type annotations everywhere (`mypy --strict`).
+- Strict type annotations everywhere (`ty`, strict `pyright`).
 - Forge cache is foreign state; lives in platformdirs config dir, never in
   game dir or git.
 - Frontend: `adapter-static` (no SSR), generated types via `openapi-typescript`.
 
-**Tools:** Python 3.12 + `uv`; `ruff`, `mypy --strict`, `pytest` (1194
+**Tools:** Python 3.12 + `uv`; `ruff`, `ty`, `pyright`, `pytest` (1194
 tests, 100% coverage enforced). Frontend: `pnpm`, `vite`, `svelte-check`,
 `vitest` (136 tests, 100% coverage on `src/lib/**/*.ts`).
 Rust/Tauri: `cargo test` (13 + 2 ignored), `cargo llvm-cov` (91% driver).

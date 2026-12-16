@@ -78,10 +78,10 @@ port.
 uv sync                              # Python env
 uv run pytest                        # full suite
 uv run pytest --cov                  # with coverage gates (line & branch 100%)
-uv run ruff check src
+uv run ruff check src tests
 uv run pyright                       # strict type checking on src + tests
 uv run pylint src tests              # strict linting (design limits to observed maxima)
-uv run mypy --strict src tests       # strict typing on both src and tests
+uv run ty check                      # fast type check; pyright and ruff demand the annotations
 cd frontend && pnpm install && pnpm check && pnpm test && pnpm build
 cd frontend && pnpm vitest run --coverage  # src/lib coverage (v8, gated at 100%)
 cd frontend && pnpm test:components        # Svelte components/routes

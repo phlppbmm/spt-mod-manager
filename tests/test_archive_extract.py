@@ -13,6 +13,7 @@ actually has a rar backend, via rar_backend_available().
 import contextlib
 import os
 import sys
+import zipfile
 from pathlib import Path
 
 import py7zr
@@ -392,6 +393,30 @@ def test_extract_corrupt_zip_with_valid_magic_bytes_raises_archive_error(
         extract(archive, dest)
 
     assert "cannot read zip archive" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("fmt", ["zip", "7z"])
+def test_extract_archive_with_damaged_content_raises_archive_error(tmp_path: Path, fmt: str) -> None:
+    """An archive whose headers are intact but whose packed data is damaged is unreadable too.
+
+    Two downloads spliced into one look like this. The decompressor reports it
+    with an error of its own, which must not reach the player as a crash.
+    """
+    content = "".join(f"line {number * 7919 % 1000}\n" for number in range(600)).encode()
+    archive = tmp_path / f"archive.{fmt}"
+    if fmt == "zip":
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            zip_file.writestr("mod.js", content)
+    else:
+        with py7zr.SevenZipFile(archive, "w") as seven_zip:
+            seven_zip.writestr(content, "mod.js")
+    packed = archive.read_bytes()
+    archive.write_bytes(packed[:100] + bytes(byte ^ 0x5A for byte in packed[100:160]) + packed[160:])
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    with pytest.raises(ArchiveError):
+        extract(archive, dest)
 
 
 # --- BCJ2-filtered 7z: py7zr raises UnsupportedCompressionMethodError, the

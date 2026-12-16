@@ -98,6 +98,11 @@ def find(
     return archive
 
 
+def remove(key: str, cache_dir: Path | None = None) -> None:
+    """Remove the complete archive stored for ``key``, if there is one."""
+    _remove(_directory(cache_dir) / key)
+
+
 def claim(
     key: str,
     expected_length: int | None,
@@ -196,6 +201,12 @@ def release(state: PartState, key: str, cache_dir: Path | None = None) -> None:
     except OSError:
         _remove(state.work)
         _remove(_sidecar(state.work))
+
+
+def discard(state: PartState) -> None:
+    """Remove a download that ended with the wrong content."""
+    _remove(state.work)
+    _remove(_sidecar(state.work))
 
 
 def sweep(keep_key: str | None = None, cache_dir: Path | None = None) -> int:

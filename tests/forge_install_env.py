@@ -33,7 +33,7 @@ def seed_target(
     version: str,
     version_id: int,
     link: str,
-    content_length: int,
+    content_length: int | None,
 ) -> ForgeClient:
     """Sync one mod into the catalog and fill in its version's link/content_length.
 

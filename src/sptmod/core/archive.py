@@ -1,8 +1,10 @@
 """Archive handling: extraction and normalization to the game-dir layout."""
 
+import lzma
 import re
 import stat
 import zipfile
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from operator import attrgetter
@@ -169,7 +171,7 @@ def _extract_zip(archive_path: Path, dest_temp: Path) -> None:
             f"cannot extract zip archive {archive_path.name} (password "
             f"protected or unsupported compression): {exc}"
         ) from exc
-    except (zipfile.BadZipFile, OSError) as exc:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError) as exc:
         raise ArchiveError(
             f"cannot read zip archive {archive_path.name}: {exc}"
         ) from exc
@@ -189,7 +191,7 @@ def _extract_7z(archive_path: Path, dest_temp: Path) -> None:
         # The SPT release archives are packed with the BCJ2 filter, which py7zr
         # does not implement; libarchive reads them.
         _extract_7z_libarchive(archive_path, dest_temp)
-    except (py7zr.exceptions.ArchiveError, OSError) as exc:
+    except (py7zr.exceptions.ArchiveError, zlib.error, lzma.LZMAError, OSError) as exc:
         raise ArchiveError(
             f"cannot read 7z archive {archive_path.name}: {exc}"
         ) from exc

@@ -232,7 +232,8 @@ def download_cached(
     Raises:
         ForgeUnavailableError: The URL is unreachable or answered with an HTTP
             error status.
-        ArchiveError: The downloaded size differs from ``expected_length``.
+        ArchiveError: The downloaded size differs from ``expected_length``; the
+            file is discarded, so the next attempt fetches all of it.
     """
     cached = cache.find(key, expected_length, cache_dir)
     if cached is not None:
@@ -242,7 +243,11 @@ def download_cached(
     state = cache.claim(key, expected_length, url, cache_dir)
     try:
         name, downloaded = _fetch(client, url, state, progress, expected_length)
-        _verify(name, downloaded, expected_length)
+        try:
+            _verify(name, downloaded, expected_length)
+        except ArchiveError:
+            cache.discard(state)
+            raise
         archive = cache.keep(state, name, key, cache_dir)
     except BaseException:
         cache.release(state, key, cache_dir)

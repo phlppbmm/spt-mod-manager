@@ -14,6 +14,7 @@ import pytest
 import respx
 
 from fixture_types import ClientFactory
+from fixtures_forge import recorded_requests
 from sptmod.core.errors import ArchiveError, ForgeUnavailableError
 from sptmod.core.forge import cache
 from sptmod.core.forge.cache import CacheEnv
@@ -413,6 +414,49 @@ def test_a_fresh_download_size_mismatch_raises_and_leaves_no_complete_entry(
 
     assert cache.find("47", expected_length=len(body) + 1, cache_dir=cache_dir) is None
     assert not (cache_dir / "47").exists()
+
+
+@pytest.mark.parametrize(
+    "wrong_body",
+    [
+        pytest.param(b"<html>Please try again later</html>", id="too-short"),
+        pytest.param(b"#" * 100, id="too-long"),
+    ],
+)
+def test_the_attempt_after_a_wrong_size_fetches_the_whole_file(
+    client_factory: ClientFactory, cache_dir: Path, wrong_body: bytes
+) -> None:
+    """A complete answer of the wrong size is no unfinished download to continue.
+
+    The server first answers with another file, whole and with a matching
+    Content-Length, then with the real one, and honours a Range request as
+    real servers do. Asking only for the rest would splice the two files into
+    an archive of the right size that cannot be opened.
+    """
+    archive = bytes(range(60))
+
+    def serve_the_archive(request: httpx.Request) -> httpx.Response:
+        """Serve the archive, or the part a ``Range: bytes=N-`` header asks for."""
+        wanted = request.headers.get("range")
+        if wanted is None:
+            return httpx.Response(200, content=archive)
+        start = int(wanted.removeprefix("bytes=").removesuffix("-"))
+        if start >= len(archive):
+            return httpx.Response(416)
+        span = {"Content-Range": f"bytes {start}-{len(archive) - 1}/{len(archive)}"}
+        return httpx.Response(206, content=archive[start:], headers=span)
+
+    with respx.mock() as router:
+        route = router.get(DOWNLOAD_URL).mock(return_value=httpx.Response(200, content=wrong_body))
+        client = client_factory()
+        with pytest.raises(ArchiveError):
+            download_cached(client, DOWNLOAD_URL, key="56", expected_length=len(archive), cache_dir=cache_dir)
+        route.mock(side_effect=serve_the_archive)
+
+        result = download_cached(client, DOWNLOAD_URL, key="56", expected_length=len(archive), cache_dir=cache_dir)
+
+    assert result.read_bytes() == archive
+    assert [request.headers.get("range") for request in recorded_requests(route)] == [None, None]
 
 
 def test_expected_length_none_reuses_the_cached_file_without_any_http_call(

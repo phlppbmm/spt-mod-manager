@@ -628,7 +628,9 @@ A cache hit skips HTTP and reports "Using the downloaded file". Resume via
 `Range` header with 206 response (or 200/mismatch restarts from zero). Integrity
 is size-only because the Forge exposes `content_length` (nullable) and no hash;
 a mismatching cached file is deleted and fetched once more; a mismatching fresh
-download raises `ArchiveError`.
+download raises `ArchiveError` and is discarded, so the next attempt fetches the
+whole file instead of continuing a wrong one. A cached archive an install or
+update cannot unpack is removed for the same reason.
 
 Concurrency: no lock spanning the download — claim by atomic rename of the
 `.part`, unique work files, `os.replace` publish; a second finisher overwrites

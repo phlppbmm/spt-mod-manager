@@ -205,7 +205,7 @@ def recommended_version_json(
     version_id: int,
     version: str,
     link: str,
-    content_length: int,
+    content_length: int | None,
     spt_version: str,
     fika_compatibility: str = "unknown",
 ) -> dict[str, Any]:

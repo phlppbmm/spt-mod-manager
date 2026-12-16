@@ -66,6 +66,7 @@ from sptmod.core.services.install_archive import (
 )
 from sptmod.core.services.install_forge import (
     download_entry,
+    dropping_unusable_download,
 )
 from sptmod.core.services.state import (
     check_installable,
@@ -393,11 +394,12 @@ def _apply_update(
         )
         unpacked = temp / "unpacked"
         unpacked.mkdir()
-        report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
-        extract(archive, unpacked)
+        with dropping_unusable_download(candidate.version_id):
+            report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
+            extract(archive, unpacked)
 
-        report_step(reporter, InstallStep.ANCHOR, "searching the mod anchor")
-        layout = for_game_layout(find_anchor(unpacked), game_layout)
+            report_step(reporter, InstallStep.ANCHOR, "searching the mod anchor")
+            layout = for_game_layout(find_anchor(unpacked), game_layout)
 
         report_step(reporter, InstallStep.METADATA, "reading the mod metadata")
         meta = read_meta(

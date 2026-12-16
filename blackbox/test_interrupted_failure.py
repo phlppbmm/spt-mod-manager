@@ -8,7 +8,9 @@ killed one.
 
 import pytest
 
+from blackbox.archives import bulk, server_mod
 from blackbox.driver import RpcResult
+from blackbox.forge import FakeForge
 from blackbox.http_server import Fault
 from blackbox.interrupted_scenario import (
     CHANGE_SPT,
@@ -23,6 +25,7 @@ from blackbox.interrupted_scenario import (
     write_protected,
 )
 from blackbox.layouts import PLUGINS_ROOT, SPT_41
+from blackbox.operations import Operations
 
 
 def _assert_recovered(played_game: PlayedGame, operation: Operation, result: RpcResult) -> None:
@@ -128,3 +131,62 @@ def test_the_connection_drops_during_the_download(played_game: PlayedGame, opera
     assert not result.succeeded, result.describe()
     assert path in played_game.forge.paths()
     assert played_game.assert_recovered(operation) == "old"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        pytest.param(Fault(short_body=100), id="beginning-of-the-file"),
+        pytest.param(Fault(other_body=b"<html>Please try again later</html>"), id="another-file"),
+    ],
+)
+@pytest.mark.parametrize("operation", [pytest.param(INSTALL, id="install"), pytest.param(UPDATE, id="update")])
+def test_the_server_claims_a_short_file_is_complete(
+    played_game: PlayedGame, operation: Operation, fault: Fault
+) -> None:
+    """Serve a file that is too short as if it were whole, then the right one.
+
+    The operation refuses the file and the old state is untouched. The next
+    attempt asks for the whole file again, because what arrived is no
+    beginning it could rely on.
+    """
+    path = played_game.download_path(operation)
+    played_game.forge.inject(path, fault)
+
+    result = played_game.run(operation)
+    played_game.forge.heal(path)
+
+    assert not result.succeeded, result.describe()
+    assert path in played_game.forge.paths()
+    assert played_game.assert_recovered(operation) == "old"
+    ranges = [request.headers.get("range") for request in played_game.forge.requests if request.path == path]
+    assert ranges == [None, None]
+
+
+def test_a_wrong_file_is_cut_off_and_continued_with_the_right_one(managed: Operations, forge: FakeForge) -> None:
+    """Let the server start on a wrong file, drop the connection and then work again.
+
+    Nothing tells the next attempt that the part it continues belongs to
+    another file, so it may fail on a mixture of both. The one after it has to
+    succeed without the player clearing anything. The files are large, because
+    sptmod keeps no part smaller than 64 KiB.
+    """
+    sptmod = managed.sptmod
+    mod = server_mod("BigMap", files={"maps/big.bundle": bulk(200_000)})
+    archive = mod.archive()
+    version = forge.publish_version(forge.publish_mod("BigMap"), mod.version, archive)
+    sptmod.arrange_rpc("sync_catalog")
+    before = sptmod.game.tree()
+    forge.inject(version.file_path, Fault(other_body=bulk(len(archive), seed=2), cut_after=100_000))
+
+    assert managed.install_from_forge("BigMap").refusal
+    forge.heal(version.file_path)
+    sptmod.check(before, [])
+    continued = managed.install_from_forge("BigMap")
+    if continued.refusal:
+        sptmod.check(before, [])
+        managed.install_from_forge("BigMap").expect_success()
+
+    sptmod.check(before.with_files(mod.installed(sptmod.game.layout)), [("BigMap", "1.0.0", "installed")])
+    ranges = [request.headers.get("range") for request in forge.requests if request.path == version.file_path]
+    assert ranges[1] is not None, "the part was not continued, so the scenario tested nothing"

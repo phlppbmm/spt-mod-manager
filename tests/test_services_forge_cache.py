@@ -3,16 +3,20 @@
 Covers what clearing the catalog removes and reports, with and without the
 cached archives, and the reuse of a cached archive across a reinstall, a
 re-download when the cached size no longer matches, an update to a cached and
-to an uncached version, the staging directories an install leaves behind and
-the vocabulary of a cache-hit message.
+to an uncached version, the staging directories an install leaves behind, the
+vocabulary of a cache-hit message and a new attempt after a download that
+could not be unpacked.
 """
 
+import contextlib
 import json
-from collections.abc import Callable
+import shutil
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import httpx
 import pytest
+import rarfile
 import respx
 
 from conftest import forge_trailers
@@ -27,7 +31,9 @@ from forge_install_env import (
     seed_target,
 )
 from forge_json import current_version_json, recommended_version_json, success_envelope, updates_payload
+from game_sequences import capture
 from sptmod.core import services
+from sptmod.core.errors import ArchiveError
 from sptmod.core.forge.catalog import Catalog
 from sptmod.core.forge.client import ForgeClient
 from sptmod.core.forge.download import CACHE_HIT_MESSAGE
@@ -224,7 +230,7 @@ def _mock_updates_single(
     new_version_id: int,
     new_version: str,
     link: str,
-    content_length: int,
+    content_length: int | None,
 ) -> None:
     """Mock a Forge update check response with a single update available."""
     payload = updates_payload(
@@ -470,3 +476,184 @@ def test_no_download_progress_message_during_a_cache_hit_mentions_git_vocabulary
         lowered = message.lower()
         for word in forbidden:
             assert word not in lowered, f"{word!r} leaked into {message!r}"
+
+
+# --- unusable downloads -----------------------------------------------------
+
+
+def _another_file(archive: bytes) -> bytes:
+    """Return a file of the same size that is no archive."""
+    return b"#" * len(archive)
+
+
+def _damaged_inside(archive: bytes) -> bytes:
+    """Return the 7z archive with intact headers and its packed content, behind 32 bytes of header, damaged."""
+    return archive[:32] + bytes(byte ^ 0x5A for byte in archive[32:62]) + archive[62:]
+
+
+_unusable_downloads = pytest.mark.parametrize(
+    ("archive_format", "spoil", "size_published"),
+    [
+        pytest.param("zip", _another_file, True, id="another-file-of-the-published-size"),
+        pytest.param("zip", _another_file, False, id="another-file-without-a-published-size"),
+        pytest.param("7z", _damaged_inside, True, id="damaged-inside"),
+    ],
+)
+
+
+def _serve_first_then(respx_router: respx.MockRouter, link: str, first: bytes, then: bytes) -> respx.Route:
+    """Serve ``first`` to the first download of ``link`` and ``then`` to the second."""
+    return respx_router.get(link).mock(
+        side_effect=[httpx.Response(200, content=first), httpx.Response(200, content=then)]
+    )
+
+
+@_unusable_downloads
+def test_install_mod_downloads_again_after_an_unusable_download(
+    clean_repo: Repo,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+    db_path: Path,
+    make_archive: MakeArchive,
+    archive_format: str,
+    spoil: Callable[[bytes], bytes],
+    size_published: bool,
+) -> None:
+    """A download that cannot be unpacked fails one install, not every later one.
+
+    Its size gives nothing away, so it has joined the cache. Were it kept
+    there, each attempt would unpack the same broken file until the player
+    clears the cache. The next attempt has to fetch the archive again.
+    """
+    package = json.dumps({"name": "Retry Mod", "version": "1.0.0", "author": "Acme"})
+    archive = make_archive({"SPT/user/mods/RetryMod/package.json": package}, archive_format).read_bytes()
+    link = f"https://dl.example/retry-mod-1.0.0.{archive_format}"
+    client = seed_target(
+        client_factory,
+        respx_router,
+        db_path,
+        mod_id=705,
+        name="Retry Mod",
+        version="1.0.0",
+        version_id=7050,
+        link=link,
+        content_length=len(archive) if size_published else None,
+    )
+    echo_dependencies(respx_router, [])
+    route = _serve_first_then(respx_router, link, spoil(archive), archive)
+    before = capture(clean_repo.path)
+
+    with pytest.raises(ArchiveError):
+        services.install_mod(clean_repo.path, "Retry Mod", "1.0.0", db_path=db_path, client=client)
+    assert not capture(clean_repo.path).differences(before)
+    services.install_mod(clean_repo.path, "Retry Mod", "1.0.0", db_path=db_path, client=client)
+
+    assert route.call_count == 2
+    assert (clean_repo.path / "SPT/user/mods/RetryMod/package.json").read_text(encoding="utf-8") == package
+
+
+@_unusable_downloads
+def test_update_mod_downloads_again_after_an_unusable_download(
+    clean_repo: Repo,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+    db_path: Path,
+    install_commit: InstallCommit,
+    make_archive: MakeArchive,
+    archive_format: str,
+    spoil: Callable[[bytes], bytes],
+    size_published: bool,
+) -> None:
+    """The same for an update: one failure that leaves the old version, then the new one."""
+    installed_file = "SPT/user/mods/RetryMod/package.json"
+    old = json.dumps({"name": "RetryMod", "version": "1.0.0", "author": "Acme"})
+    new = json.dumps({"name": "RetryMod", "version": "2.0.0", "author": "Acme"})
+    install_commit(
+        clean_repo, "RetryMod", "1.0.0", mod_type="server", files={installed_file: old}, **forge_trailers("12", "120")
+    )
+    archive = make_archive({installed_file: new}, archive_format).read_bytes()
+    link = f"https://dl.example/retry-mod-2.0.0.{archive_format}"
+    _mock_updates_single(
+        respx_router,
+        current_id=120,
+        mod_id=12,
+        name="RetryMod",
+        slug="retry-mod",
+        current_version="1.0.0",
+        new_version_id=220,
+        new_version="2.0.0",
+        link=link,
+        content_length=len(archive) if size_published else None,
+    )
+    route = _serve_first_then(respx_router, link, spoil(archive), archive)
+    client = client_factory()
+    before = capture(clean_repo.path)
+
+    with pytest.raises(ArchiveError):
+        services.update_mod(clean_repo.path, "RetryMod", db_path=db_path, client=client)
+    assert not capture(clean_repo.path).differences(before)
+    result = services.update_mod(clean_repo.path, "RetryMod", db_path=db_path, client=client)
+
+    assert route.call_count == 2
+    assert result.version == "2.0.0"
+    assert (clean_repo.path / installed_file).read_text(encoding="utf-8") == new
+
+
+@pytest.fixture
+def no_rar_tool(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Leave git as the only program on PATH, so no tool can unpack a rar archive."""
+    git = shutil.which("git")
+    assert git is not None
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "git").symlink_to(git)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(programs))
+        with contextlib.suppress(rarfile.RarCannotExec):
+            rarfile.tool_setup(force=True)
+        yield
+    # With the real PATH back, let rarfile find the tools for the other tests again.
+    with contextlib.suppress(rarfile.RarCannotExec):
+        rarfile.tool_setup(force=True)
+
+
+@pytest.mark.usefixtures("no_rar_tool")
+def test_a_download_only_a_missing_tool_cannot_unpack_is_kept(
+    clean_repo: Repo,
+    client_factory: Callable[..., ForgeClient],
+    respx_router: respx.MockRouter,
+    db_path: Path,
+) -> None:
+    """Without a tool for rar archives the file itself is fine, so it is not fetched twice."""
+    archive = Path(__file__).parent / "data" / "rar5-subdirs.rar"
+    link = "https://dl.example/rar-mod-1.0.0.rar"
+    client = seed_target(
+        client_factory,
+        respx_router,
+        db_path,
+        mod_id=706,
+        name="Rar Mod",
+        version="1.0.0",
+        version_id=7060,
+        link=link,
+        content_length=archive.stat().st_size,
+    )
+    echo_dependencies(respx_router, [])
+    route = mock_download_route(respx_router, link, archive)
+
+    for _attempt in range(2):
+        with pytest.raises(ArchiveError, match="no rar backend found"):
+            services.install_mod(clean_repo.path, "Rar Mod", "1.0.0", db_path=db_path, client=client)
+
+    assert route.call_count == 1
+
+
+def test_an_unusable_archive_of_the_player_is_not_deleted(clean_repo: Repo, tmp_path: Path) -> None:
+    """Only a download is dropped; a file the player picked stays where it is."""
+    archive = tmp_path / "my-mod.zip"
+    archive.write_bytes(b"no archive at all")
+
+    with pytest.raises(ArchiveError):
+        services.install_from_archive(clean_repo.path, archive)
+
+    assert archive.read_bytes() == b"no archive at all"

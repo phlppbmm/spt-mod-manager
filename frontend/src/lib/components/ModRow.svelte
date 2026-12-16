@@ -28,6 +28,7 @@
 	import { beginRow, reportChange } from '$lib/operations';
 	import { rowKey } from '$lib/rownav';
 	import { loadThumbnail } from '$lib/thumbnails';
+	import { warningMessages } from '$lib/warnings';
 
 	interface Props {
 		path: string;
@@ -45,6 +46,7 @@
 		onselect: () => void;
 		onfavorite: (modIds: number[]) => void;
 		working: boolean;
+		onwarnings: (gameDir: string, messages: string[]) => void;
 		showInstalledColumns: boolean;
 	}
 
@@ -64,6 +66,7 @@
 		onselect,
 		onfavorite,
 		working,
+		onwarnings,
 		showInstalledColumns
 	}: Props = $props();
 
@@ -246,13 +249,19 @@
 	function install(force: boolean): Promise<void> {
 		const gameDir = path;
 		const modId = entry.mod.id;
-		return withProgress((operationId) => installMod(gameDir, modId, null, force, operationId));
+		return withProgress(async (operationId) => {
+			const result = await installMod(gameDir, modId, null, force, operationId);
+			onwarnings(gameDir, warningMessages(result.installed));
+		});
 	}
 
 	function update(force: boolean): Promise<void> {
 		const gameDir = path;
 		const name = installedName();
-		return withProgress((operationId) => updateMod(gameDir, name, force, operationId));
+		return withProgress(async (operationId) => {
+			const result = await updateMod(gameDir, name, force, operationId);
+			onwarnings(gameDir, warningMessages([result]));
+		});
 	}
 
 	function installedName(): string {

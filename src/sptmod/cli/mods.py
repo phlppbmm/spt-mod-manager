@@ -13,6 +13,7 @@ from sptmod.cli.base import app, console
 from sptmod.cli.base import confirmed as _confirmed
 from sptmod.cli.base import handled as _handled
 from sptmod.cli.base import print_install as _print_install
+from sptmod.cli.base import print_warnings as _print_warnings
 from sptmod.cli.base import report_progress as _report_progress
 from sptmod.core import services
 from sptmod.core.errors import PartialInstallError
@@ -109,6 +110,7 @@ def _print_update(result: services.UpdateResult) -> None:
         f"({len(result.files)} files) as {result.commit[:_SHORT_HASH_LENGTH]}",
         markup=False,
     )
+    _print_warnings(result.warnings)
 
 
 def _print_toggle(result: services.ToggleResult) -> None:
@@ -331,7 +333,7 @@ def adopt(
     target: Annotated[
         Path,
         typer.Argument(
-            metavar="PATH", help="Untracked mod folder or DLL in the game directory."
+            metavar="PATH", help="Mod folder or DLL that is already in the game directory."
         ),
     ],
     name: Annotated[
@@ -341,7 +343,7 @@ def adopt(
         str | None, typer.Option("--version", help="Override the mod version.")
     ] = None,
 ) -> None:
-    """Take a manually installed mod into the repository."""
+    """Let sptmod manage a mod that was installed by hand."""
     with _handled():
         result = services.adopt_mod(
             Path.cwd(), target, name_override=name, version_override=mod_version

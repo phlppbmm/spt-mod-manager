@@ -47,18 +47,30 @@ def plain_cli_output(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FORCE_COLOR", raising=False)
 
 
+def _leave_to_the_system(descriptor: int) -> None:
+    """Take the place of ``os.fsync`` and leave ``descriptor`` to be written whenever."""
+    del descriptor
+
+
 @pytest.fixture(autouse=True)
 def isolate_git_config(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Isolate every test from the developer machine's git configuration.
 
-    Points HOME and the global/system git config files at locations that do
-    not exist, so a machine-global ``user.name``/``user.email`` (or any other
+    Points HOME and the global/system git config files at locations of the
+    test run, so a machine-global ``user.name``/``user.email`` (or any other
     global git setting) can never leak into a test. Repo operations must work
     purely from the local, per-repository identity set up by ``Repo.init``.
+
+    The global file holds one line, which keeps git from forcing every change
+    out to the disk, and so does the replaced ``os.fsync``. That only matters
+    when a machine loses power, but on a busy disk it lets one test wait for
+    everything the tests before it wrote.
     """
     fake_home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(fake_home / "does-not-exist-gitconfig"))
+    (fake_home / "gitconfig").write_text("[core]\n\tfsync = none\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(fake_home / "gitconfig"))
+    monkeypatch.setattr(os, "fsync", _leave_to_the_system)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(fake_home / "does-not-exist-gitconfig-system"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for var in (

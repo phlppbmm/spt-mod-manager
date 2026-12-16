@@ -35,7 +35,7 @@ import { invalidate } from '$lib/viewcache';
 
 import Page from '../../src/routes/profile/+page.svelte';
 import { apiError } from '../support/errors';
-import { launchStatus, modInfo, modSet, profileSummary } from '../support/factories';
+import { installResult, launchStatus, modInfo, modSet, profileSummary, warning } from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -599,7 +599,11 @@ describe('launching a profile whose mod set is incomplete', () => {
 	it('installs the missing mods by the Forge id the bound set recorded', async () => {
 		const user = userEvent.setup();
 		stubIncompleteLaunch();
-		rpc.returns('install_mod', { name: 'Alpha Mod', version: '1.0.0', commit: 'c0ffee' });
+		rpc.returns('install_mod', {
+			plan: { spt_version: '4.1.0', entries: [] },
+			installed: [installResult({ mod: modInfo({ name: 'Alpha Mod' }) })],
+			operation_id: 'op'
+		});
 		render(Page);
 
 		await user.click(await screen.findByRole('button', { name: 'Launch' }));
@@ -616,6 +620,24 @@ describe('launching a profile whose mod set is incomplete', () => {
 		]);
 		expect(
 			await screen.findByText('The missing mods were installed. The profile can be started now.')
+		).toBeInTheDocument();
+	});
+
+	it('adds what the installs warn about', async () => {
+		const user = userEvent.setup();
+		stubIncompleteLaunch();
+		rpc.returns('install_mod', {
+			plan: { spt_version: '4.1.0', entries: [] },
+			installed: [installResult({ warnings: [warning('Two mods ship common.dll.')] })],
+			operation_id: 'op'
+		});
+		render(Page);
+
+		await user.click(await screen.findByRole('button', { name: 'Launch' }));
+		await user.click(await screen.findByRole('button', { name: 'Install the missing mods' }));
+
+		expect(
+			await screen.findByText(/The missing mods were installed\..*Two mods ship common\.dll\./)
 		).toBeInTheDocument();
 	});
 

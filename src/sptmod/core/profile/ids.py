@@ -66,7 +66,7 @@ def collect_mod_ids(repo: Repo, mod_commit: str, layout: GameLayout) -> ModIds:
         GitError: the commit does not exist or git failed.
     """
     mod = repo.commit_info(mod_commit).trailers.get(TRAILER_MOD, "")
-    ledger = last_active_ledger(repo, layout, mod)
+    ledger = last_active_ledger(repo, layout, mod, repo.log())
     return collect_file_ids(repo, ledger.commit, ledger.owned(mod), layout)
 
 

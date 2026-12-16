@@ -15,8 +15,8 @@ import psutil
 from sptmod.core.errors import GameRunningError, NotAGameDirError
 from sptmod.core.models import Json
 from sptmod.core.repo import Repo
+from sptmod.core.whitelist import RUNTIME_DIR_NAMES
 
-RUNTIME_DIR_NAMES: Final[tuple[str, ...]] = ("SPT_Runtime", "SPT")
 BEPINEX_DIR: Final = Path("BepInEx")
 PLUGINS_DIR: Final = Path("BepInEx/plugins")
 BEPINEX_CONFIG_DIR: Final = Path("BepInEx/config")
@@ -390,7 +390,7 @@ def _pe_version_strings(exe_path: Path) -> dict[str, str]:
     try:
         with exe_path.open("rb") as stream:
             block = _read_version_resource(stream)
-    except OSError:
+    except (OSError, struct.error):
         return {}
     if block is None:
         return {}

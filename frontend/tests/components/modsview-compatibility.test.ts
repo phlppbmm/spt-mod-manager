@@ -26,7 +26,8 @@ import {
 	catalogMod,
 	catalogVersion,
 	modInfo,
-	sptReleaseList
+	sptReleaseList,
+	statusReport
 } from '../support/factories';
 import { rpc } from '../support/rpc';
 
@@ -61,6 +62,7 @@ function stubView(
 	mods: ModInfo[] = []
 ): void {
 	rpc.returns('browse_catalog', catalog);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', mods);
 	rpc.returns('list_favorites', { mod_ids: [] });
 	if (releases === 'unreachable') {

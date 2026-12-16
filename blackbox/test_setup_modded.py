@@ -21,7 +21,6 @@ from blackbox.errors import HarnessError
 from blackbox.game import GameFolder, build_game, profile_document
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.json_values import Json, as_list, as_object, as_text
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import PATCHERS_ROOT, PLUGINS_ROOT, SPT_41
 from blackbox.snapshot import Tree, assert_same_tree
 
@@ -126,7 +125,6 @@ def test_adopted_mods_can_be_disabled_enabled_and_removed(sptmod: Sptmod) -> Non
     )
 
 
-@known_bug("xje", "setup with --yes ends with 'it has no package.json' and sets nothing up")
 def test_command_line_setup_adopts_a_modded_installation(sptmod: Sptmod) -> None:
     """Run ``init --yes`` on an installation with server, combined and client mods.
 
@@ -212,27 +210,22 @@ def _clone(environment: IsolatedEnvironment, game: GameFolder, folder: str) -> N
         pytest.param(
             _server(_SOURCES),
             id="server-mod-without-package-json",
-            marks=known_bug("xje", "one server mod without package.json aborts the setup"),
         ),
         pytest.param(
             _server(_SOURCES, package=b'{"name": "Odd", "version": '),
             id="malformed-package-json",
-            marks=known_bug("xje", "one malformed package.json aborts the setup"),
         ),
         pytest.param(
             _server(_SOURCES, package=b'{"name": "Odd"}'),
             id="package-json-without-version",
-            marks=known_bug("xje", "one package.json without a version aborts the setup"),
         ),
         pytest.param(
             OddMod({f"{PLUGINS_ROOT}/Odd/Odd.dll": library("odd")}),
             id="client-mod-without-package-json",
-            marks=known_bug("xje", "one client mod aborts the setup"),
         ),
         pytest.param(
             OddMod({f"{PLUGINS_ROOT}/Odd.dll": library("odd")}),
             id="loose-client-library",
-            marks=known_bug("xje", "one loose plugin aborts the setup"),
         ),
         pytest.param(
             replace(_PLAIN, repositories=("SPT/user/mods/Odd",)),
@@ -249,7 +242,6 @@ def _clone(environment: IsolatedEnvironment, game: GameFolder, folder: str) -> N
         pytest.param(
             OddMod({**_PLAIN.files, **_server({"other.js": b"1"}, package=_PACKAGE, folder="Odd-copy").files}),
             id="two-mods-of-the-same-name",
-            marks=known_bug("xje", "only one of two mods with the same name can be managed"),
         ),
     ],
 )
@@ -305,18 +297,25 @@ def _without_clones(tree: Tree) -> Tree:
     return Tree({path: entry for path, entry in tree.entries.items() if "/.git/" not in path})
 
 
-def test_a_mod_with_files_below_the_patchers_folder_does_not_stop_the_setup(sptmod: Sptmod) -> None:
+def test_a_library_below_the_patchers_folder_is_adopted_like_any_mod(sptmod: Sptmod) -> None:
     """Set up with adoption where a mod has put a library below ``BepInEx/patchers``.
 
-    Patchers have no folder of their own to adopt, so the file is simply part
-    of the recorded state; it must neither change nor be left pending.
+    The game loads patchers as it loads plugins, so the player has to be able
+    to switch one off. It is adopted under its file name without being
+    changed; disabling takes only that file away and enabling brings it back.
+    The patcher SPT ships there is no mod and stays.
     """
-    sptmod.game.write({f"{PATCHERS_ROOT}/Prepatch.dll": library("prepatch")})
+    patcher = f"{PATCHERS_ROOT}/Prepatch.dll"
+    sptmod.game.write({patcher: library("prepatch")})
     before = sptmod.game.tree()
 
     assert sptmod.rpc("init_game_dir", adopt=True).succeeded
 
-    sptmod.check(before, [], exact_modes=True)
+    sptmod.check(before, [("Prepatch", "0.0.0", "installed")], exact_modes=True)
+    assert sptmod.rpc("disable_mod", name="Prepatch").succeeded
+    sptmod.check(before.without([patcher]), [("Prepatch", "0.0.0", "disabled")])
+    assert sptmod.rpc("enable_mod", name="Prepatch").succeeded
+    sptmod.check(before, [("Prepatch", "0.0.0", "enabled")], exact_modes=True)
 
 
 @pytest.mark.parametrize(

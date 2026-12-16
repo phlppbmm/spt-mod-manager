@@ -31,7 +31,7 @@ from game_sequences import (
     write_files,
 )
 from sptmod.core import services
-from sptmod.core.errors import ConflictError, DirtyTreeError, ModFileWriteError, ModNotFoundError
+from sptmod.core.errors import ConflictError, DirtyTreeError, GitError, ModFileWriteError
 
 CODE = f"{MODS}/CoolMod/mod.js"
 CONFIG = f"{MODS}/CoolMod/config/config.json"
@@ -486,7 +486,7 @@ def test_a_git_folder_inside_an_archive_is_not_installed(game: Path, shelf: Forg
 
 
 def test_an_empty_repository_of_somebody_else_is_left_alone(fake_game_dir: Path) -> None:
-    """Looking for a mod changes nothing in a repository sptmod did not create.
+    """An operation refuses a repository sptmod did not create, and changes nothing in it.
 
     Somebody has just set up git for the game folder, with files prepared for
     the first commit and a git still running. Both look like leftovers of an
@@ -502,7 +502,7 @@ def test_an_empty_repository_of_somebody_else_is_left_alone(fake_game_dir: Path)
 
     before, files = repository(), managed_files(fake_game_dir)
 
-    with pytest.raises(ModNotFoundError):
+    with pytest.raises(GitError, match="somebody else keeps"):
         services.disable_mod(fake_game_dir, "CoolMod")
 
     assert repository() == before

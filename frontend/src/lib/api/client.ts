@@ -15,6 +15,8 @@ export type CleanupPlan = Schemas['CleanupPlan'];
 export type CleanupResult = Schemas['CleanupResult'];
 export type UntouchedResidue = Schemas['UntouchedResidue'];
 export type InitResult = Schemas['InitResult'];
+export type NotAdoptedMod = Schemas['NotAdoptedMod'];
+export type AdoptResult = Schemas['AdoptResult'];
 export type SetSptVersionResponse = Schemas['SetSptVersionResponse'];
 export type RemoveResult = Schemas['RemoveResult'];
 export type ToggleResult = Schemas['ToggleResult'];
@@ -60,6 +62,9 @@ export type SptReleaseInfo = Schemas['SptReleaseInfo'];
 export type SptReleaseList = Schemas['SptReleaseList'];
 export type SptApplyResult = Schemas['SptApplyResult'];
 export type SptCompatibilityReport = Schemas['SptCompatibilityReport'];
+export type SptUndoPlan = Schemas['SptUndoPlan'];
+export type RestoreSetupPlan = Schemas['RestoreSetupPlan'];
+export type RestoreSetupResult = Schemas['RestoreSetupResult'];
 export type ApplySptReleaseResponse = Schemas['ApplySptReleaseResponse'];
 export type FikaSettings = Schemas['FikaSettings'];
 export type FikaRole = Schemas['FikaRole'];
@@ -95,6 +100,10 @@ export function initGameDir(
 		adopt,
 		spt_version: sptVersion
 	} satisfies Schemas['InitGameDirRequest']);
+}
+
+export function adoptMod(path: string, target: string): Promise<AdoptResult> {
+	return call<AdoptResult>('adopt_mod', { path, target } satisfies Schemas['AdoptModRequest']);
 }
 
 export function setSptVersion(path: string, version: string): Promise<SetSptVersionResponse> {
@@ -492,6 +501,24 @@ export function applySptRelease(
 		allow_incompatible_mods: allowIncompatibleMods,
 		operation_id: operationId
 	} satisfies Schemas['ApplySptReleaseRequest']);
+}
+
+export function planSptUndo(path: string): Promise<SptUndoPlan> {
+	return call<SptUndoPlan>('plan_spt_undo', {
+		path
+	} satisfies Schemas['PlanSptUndoRequest']);
+}
+
+export function planRestoreSetup(path: string): Promise<RestoreSetupPlan> {
+	return call<RestoreSetupPlan>('plan_restore_setup', {
+		path
+	} satisfies Schemas['PlanRestoreSetupRequest']);
+}
+
+export function restoreSetup(path: string): Promise<RestoreSetupResult> {
+	return call<RestoreSetupResult>('restore_setup', {
+		path
+	} satisfies Schemas['RestoreSetupRequest']);
 }
 
 export function revertSptUpdate(path: string): Promise<SptApplyResult> {

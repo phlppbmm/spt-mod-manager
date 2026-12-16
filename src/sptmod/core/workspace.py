@@ -23,7 +23,7 @@ from typing import Final
 import platformdirs
 
 from sptmod.core.change import recover
-from sptmod.core.errors import OperationInProgressError
+from sptmod.core.errors import GitError, OperationInProgressError
 from sptmod.core.game_dir import detect_layout
 from sptmod.core.models import Json, Progress
 from sptmod.core.repo import Repo
@@ -109,6 +109,7 @@ def game_lock(
     *,
     timeout: float | None = None,
     poll_interval: float | None = None,
+    is_setup: bool = False,
 ) -> Generator[None]:
     """Hold the exclusive right to change ``game_dir`` for the block.
 
@@ -124,6 +125,7 @@ def game_lock(
         progress: Callback informed while waiting for another operation.
         timeout: Maximum seconds to wait for another operation to finish.
         poll_interval: Seconds between two attempts to take the lock.
+        is_setup: The folder is being set up, so its history is judged there.
 
     Raises:
         NotAGameDirError: ``game_dir`` is no SPT game directory.
@@ -132,9 +134,13 @@ def game_lock(
         GameRunningError: an interrupted operation has to be undone first and
             the server or the game is running.
         ModFileWriteError: an interrupted operation could not be undone.
-        GitError: git failed.
+        GitError: the folder holds a history somebody else keeps, or git
+            failed.
     """
     detect_layout(game_dir)
+    repo = Repo(game_dir)
+    if not is_setup:
+        refuse_other_history(repo)
     handle = acquire_lock(
         game_dir / LOCK_FILE_NAME,
         operation,
@@ -144,10 +150,23 @@ def game_lock(
     )
     try:
         if (game_dir / ".git").is_dir():
-            recover(Repo(game_dir))
+            recover(repo)
         yield
     finally:
         release_lock(handle)
+
+
+def refuse_other_history(repo: Repo) -> None:
+    """Make sure a history kept in the folder of ``repo`` is the one of sptmod.
+
+    Raises:
+        GitError: it is somebody else's; nothing was touched.
+    """
+    if os.path.lexists(repo.path / ".git") and not repo.is_ours():
+        raise GitError(
+            f"{repo.path} is not set up with sptmod. The folder holds a history "
+            f"somebody else keeps, so sptmod changes nothing in it."
+        )
 
 
 def acquire_lock(

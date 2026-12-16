@@ -51,6 +51,7 @@ def test_cli_help_lists_the_commands_in_the_intended_order() -> None:
     assert command_names(result.output) == [
         "version",
         "init",
+        "restore-setup",
         "install",
         "update",
         "list",

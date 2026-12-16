@@ -14,7 +14,6 @@ from typing import Final
 from sptmod.core.errors import ArchiveError
 from sptmod.core.game_dir import (
     BEPINEX_CORE_DIR,
-    RUNTIME_DIR_NAMES,
     SPT_DATA_DIR_NAME,
     SPT_OWN_CLIENT_PATHS,
     GameLayout,
@@ -22,6 +21,7 @@ from sptmod.core.game_dir import (
 )
 from sptmod.core.models import Json
 from sptmod.core.sptrelease.client import SptRelease
+from sptmod.core.whitelist import RUNTIME_DIR_NAMES
 
 CLIENT_BUILD_FIELD: Final = "compatibleTarkovVersion"
 

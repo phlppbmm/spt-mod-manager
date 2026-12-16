@@ -44,6 +44,7 @@
 	import { onIntents, takeIntents } from '$lib/intents';
 	import { cached, invalidate } from '$lib/viewcache';
 	import { onSubNavSelect, setSearchEnabled, setSubNav } from '$lib/shellstate';
+	import { warningMessages } from '$lib/warnings';
 
 	let path: string | null = $state(null);
 	let summaries: ProfileSummary[] = $state([]);
@@ -217,20 +218,22 @@
 		installing = true;
 		launchNote = '';
 		const failed: string[] = [];
+		const warnings: string[] = [];
 		const bound = findSet(modSets, boundSetName(modSets, missingProfile) ?? '');
 		for (const { name, target } of installTargets(bound, missingMods)) {
 			try {
-				await installMod(path, target);
+				warnings.push(...warningMessages((await installMod(path, target)).installed));
 			} catch (cause) {
 				failed.push(`${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
 			}
 		}
 		installing = false;
 		missingMods = [];
-		launchNote =
+		const outcome =
 			failed.length === 0
 				? 'The missing mods were installed. The profile can be started now.'
 				: `Some mods could not be installed. ${failed.join(' · ')}`;
+		launchNote = [outcome, ...warnings].join(' ');
 		invalidate(path);
 		await check(path);
 	}

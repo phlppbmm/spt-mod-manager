@@ -21,7 +21,15 @@ import { invalidate } from '$lib/viewcache';
 
 import ModsView from '$lib/components/ModsView.svelte';
 import { apiError } from '../support/errors';
-import { catalogEntry, catalogMod, catalogVersion, modInfo } from '../support/factories';
+import {
+	catalogEntry,
+	catalogMod,
+	catalogVersion,
+	modInfo,
+	statusReport,
+	updateResult,
+	warning
+} from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -49,6 +57,7 @@ interface ViewStubs {
 
 function stubView(stubs: ViewStubs = {}): void {
 	rpc.returns('browse_catalog', stubs.catalog ?? [alpha, beta]);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', stubs.mods ?? []);
 	rpc.returns('list_favorites', { mod_ids: stubs.favorites ?? [] });
 }
@@ -263,7 +272,7 @@ describe('bulk actions', () => {
 				modInfo({ name: 'gamma-trailer', forge_id: '3', state: 'installed' })
 			]
 		});
-		rpc.returns('update_mod', { name: 'gamma-trailer', version: '2.0.0', commit: 'c0ffee' });
+		rpc.returns('update_mod', updateResult({ name: 'gamma-trailer', version: '2.0.0' }));
 		mount();
 
 		await screen.findByLabelText('Select Gamma');
@@ -273,6 +282,32 @@ describe('bulk actions', () => {
 		expect(rpc.payloads('update_mod')).toEqual([
 			{ path: GAME_DIR, name: 'gamma-trailer', force: false, operation_id: null }
 		]);
+	});
+
+	it('shows what the updates of the picked mods warn about until it is dismissed', async () => {
+		const user = userEvent.setup();
+		const outdated = catalogEntry({
+			mod: catalogMod({ id: 3, name: 'Gamma' }),
+			state: 'update_available',
+			installed_version: '1.0.0',
+			latest_version: catalogVersion({ version: '2.0.0' })
+		});
+		stubView({
+			catalog: [outdated],
+			mods: [modInfo({ name: 'gamma-trailer', forge_id: '3', state: 'installed' })]
+		});
+		rpc.returns(
+			'update_mod',
+			updateResult({ warnings: [warning('Your settings of Gamma were kept.')] })
+		);
+		mount();
+
+		await user.click(await screen.findByRole('checkbox', { name: 'Select Gamma' }));
+		await user.click(await screen.findByRole('button', { name: 'Update selected (1)' }));
+
+		expect(await screen.findByText('Your settings of Gamma were kept.')).toBeInTheDocument();
+		await user.click(screen.getByRole('button', { name: 'Got it' }));
+		expect(screen.queryByText('Your settings of Gamma were kept.')).toBeNull();
 	});
 
 	it('names every mod the bulk run could not change', async () => {

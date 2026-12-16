@@ -37,8 +37,10 @@ truth — no separate registry.
 your profile, runs on Linux and Windows, and whose mod list is a text file
 you can paste in Discord."
 
-**User experience:** Two prompts only — game directory path and Forge login
-(optional). Then only mod lists (All / Installed / Available) and actions.
+**User experience:** One question only — the game directory path — and, on a
+modded installation, which of the existing mods to adopt. Then only mod lists
+(All / Installed / Available) and actions. Setup changes no existing file, and the
+state it finds is the one the player can always return to.
 No archives, no drag-and-drop, no file dialogs in normal operation. The CLI
 stays as a first-class interface for Linux users and SPT dedicated-server
 operators.
@@ -163,20 +165,21 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 | `search QUERY [--compatible]` | Search cache; `--compatible` filters for the detected SPT version. Shows install status from git history. |
 | `browse [--installed\|--available\|--all] [--compatible]` | Frontend's three lists as CLI table. "installed" = active mod with `Mod-Forge-Id` or name match; "available" = cached, not installed. |
 | `install MOD [--version V] [--force] [--yes]` | **Main path.** Resolves version (default: latest compatible with detected SPT version), queries `/mods/dependencies`, shows install plan (mod + missing deps + sizes), downloads all archives with progress, installs in dependency order. One commit per mod with `Mod-Forge-Id` set. Conflict/profile rules (§6) apply unchanged. With `--yes`, skips confirmation prompts. |
-| `install --file ARCHIVE [--name] [--version] [--force] [--yes]` | Local archive install (CLI-only convenience feature, absent from frontend). Attempts Forge match by name/version; sets `Mod-Forge-Id` if unique match found. |
-| `update [NAME...] [--check] [--force] [--yes]` | `/mods/updates` check for installed mods; `--check` displays only. Update = download new archive, replace every file the mod owns in a single commit (`mod: SAIN 3.2.1 → 3.3.0`), set `Mod-Previous-Version` trailer. Config under `BepInEx/config/` left untouched; settings files inside the mod that were edited keep their content, with a warning when the new version ships another default. |
+| `install --file ARCHIVE [--name] [--version] [--force] [--yes]` | Local archive install (CLI-only convenience feature, absent from frontend). Never guesses a Forge match, so the mod carries no `Mod-Forge-Id`. |
+| `update [NAME...] [--check] [--force] [--yes]` | `/mods/updates` check that always covers all active mods, because any of them can block an update; a blocked update is never installed. `--check` displays only. Update = download new archive, replace every file the mod owns in a single commit (`mod: SAIN 3.2.1 → 3.3.0`), set `Mod-Previous-Version` trailer. Config under `BepInEx/config/` left untouched; settings files inside the mod that were edited keep their content, with a warning when the new version ships another default. |
 
 ### 4b. Local Commands
 
 | Command | Behavior |
 |---|---|
-| `init [PATH] [--spt-version V] [--yes]` | Validate SPT directory (detect layout). Create whitelist `.gitignore`, run `git init`, commit baseline (`chore: init SPT <version>`) with `Spt-Version` trailer. Abort if repo exists (resumable after transient failure). Auto-adopt existing untracked mods with user confirmation. |
+| `init [PATH] [--spt-version V] [--yes]` | Validate SPT directory (detect layout); refuse while the game runs. Record every managed file as the state at setup, then commit the baseline (`chore: clean SPT <version>`) with `Spt-Version` trailer and offer each existing mod for adoption (`--yes` adopts all). A mod that cannot be managed is named with the reason and ends nothing. No existing file changes; a failed setup leaves no `.git`, a killed one is completed by the next call. A `.git` of somebody else is refused untouched. |
+| `restore-setup [--yes]` | Go back to the state at setup: mods, settings, profiles and SPT itself. Names what goes, changes and comes back, then asks. Records the present state first and copies changed profiles into the game's backups folder. Not available for folders set up by an older version; nothing earlier than the setup can be restored. |
 | `list [--all]` | Active mods from git log via `Mod:` trailer: name, version, type, SPT constraint, state, date, short hash. `--all` includes disabled and removed. |
 | `files NAME` | Files in mod's install commit. |
 | `remove NAME [--force] [--yes]` | Profile check (§7), then delete every file the mod owns, whichever of its versions brought it, in one commit. Files it was written over come back. A file another mod was written over with different content: abort cleanly, report blocking mod. Untracked files the mod wrote are deleted (runtime data). |
 | `disable NAME` / `enable NAME` | **disable** = delete the mod's files as `remove` does, with `Mod-State: disabled` trailer. **enable** = put back the files the mod owned when it was disabled (current version, edited settings included), with the full trailer set and `Mod-State: enabled`. No `.disabled/` folder; all state in history. Mod state = youngest commit carrying its `Mod:` trailer. |
-| `adopt PATH [--name] [--version]` | Register an existing untracked mod folder or DLL as an install commit. Metadata from `package.json`, else `--name`/`--version` override required. Makes legacy installs migratable. |
-| `status` | Interpret `git status --short`: changed profiles/configs (normal post-game, hint to `snapshot`), untracked files under mod paths ("manually installed", suggest adopt). |
+| `adopt PATH [--name] [--version]` | Register an existing mod folder or file as an install commit. Metadata from `package.json`, else the folder or file name and the version resource of the main DLL, else version `0.0.0`; `--name`/`--version` win. A name already in use gets ` (client)` or ` (server)`, then a number. Refused with the reason: developer copies with a `.git`, links, unreadable files, names git cannot record. |
+| `status` | Interpret `git status --short`: changed profiles/configs (normal post-game, hint to `snapshot`), files under mod paths no mod accounts for ("manually installed", suggest adopt). |
 | `snapshot [-m MSG]` | Commit only `<runtime_dir>/user/profiles/` and `BepInEx/config/` as `snapshot: <MSG or timestamp>`. No `Mod:` trailer. |
 | `check` | Profile check across all active mods and all profiles; no modifications. |
 | `export [--format text|json] [--client-only]` | Mod list as text (name, version, Forge link) or JSON. `--client-only` for Fika players. |
@@ -186,10 +189,11 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 ### 4c. Frontend
 
 **Setup flow (one time, then never again):** Two steps. (1) Pick SPT directory
-(native OS dialog); validation and `init` run immediately; existing mods
-listed for adoption confirmation. (2) Optional: pick Forge mod source
-(required to browse/install). If skipped, catalog tabs show "sync required"
-placeholder. Catalog auto-syncs on startup if path and Forge are set.
+(native OS dialog); validation and `init` run immediately. The screen says that
+the folder as it is now is the state to return to and that nothing earlier can
+be restored. (2) Only on a modded installation: tick the existing mods to adopt.
+Mods that cannot be adopted are shown with the reason, and the user can always
+continue. Catalog auto-syncs on startup.
 
 **Main view:** Mod list with three tabs — **All / Installed / Available** —
 plus search field and "compatible only" toggle (ON by default). Each row:
@@ -198,17 +202,19 @@ update available / incompatible), primary action (Install / Update /
 Disable) and context menu (Enable, Remove, Files, Open in Browser). Install
 shows plan confirmation (mod + deps + sizes), then progress inline.
 Conflicts and profile residue appear as modal dialogs (§6/§7 messages) with
-a "Force" button (`--force`).
+a "Force" button (`--force`). Mods in the folder that sptmod does not manage are
+listed with an "Adopt" action.
 
 **Side views:** **History** (commit log with file lists and undo), **Profile**
-(residue check result; snapshot button), **Settings** (path; Forge status;
+(residue check result; snapshot button), **Settings** (path; return to the state
+at setup; Forge status;
 import/export mod list; clear cache and/or remove downloaded files).
 
 **Not built:** Drag-and-drop, file dialogs for archives, load-order editor,
 multi-instance management (one repo per path; folder picker in settings
 suffices), modpack branches as a feature (git branches work; the tool just
 doesn't create/switch them), automatic profile cleanup (detection only, see
-§7), DLL metadata extraction (name from filename; Forge match via catalog).
+§7), DLL metadata extraction on install (name from filename).
 
 ## 5. `.gitignore` and Commit Format
 
@@ -217,6 +223,10 @@ doesn't create/switch them), automatic profile cleanup (detection only, see
 ```
 *
 !.gitignore
+!/winhttp.dll
+!/doorstop_config.ini
+!/.doorstop_version
+!/LICENSE-*.txt
 !<runtime_dir>/
 !<runtime_dir>/*
 !<runtime_dir>/SPT_Data/**
@@ -230,6 +240,8 @@ doesn't create/switch them), automatic profile cleanup (detection only, see
 <runtime_dir>/user/profiles/backups/
 !BepInEx/
 BepInEx/*
+!BepInEx/core/
+!BepInEx/core/**
 !BepInEx/plugins/
 !BepInEx/plugins/**
 !BepInEx/config/
@@ -242,8 +254,10 @@ Where `<runtime_dir>` = `SPT_Runtime` (4.1+) or `SPT` (4.0.x). The `**` form
 works correctly with real git (reinclusion inside ignored dirs). The SPT
 program set is tracked as well — every file directly in `<runtime_dir>/`
 (server and launcher executables, `.dll`, `.so`, `.json`, `.xml`) and the whole
-`<runtime_dir>/SPT_Data/` tree — so an SPT update is one commit and so is its
-undo. Verify that `<runtime_dir>/user/logs/`,
+`<runtime_dir>/SPT_Data/` tree, the BepInEx runtime in `BepInEx/core/` and the
+loader files in the game root — so an SPT update is one commit and so is its
+undo. A `.gitignore` the player wrote is never replaced; the whitelist alone
+decides what sptmod sees, whatever file is in place. Verify that `<runtime_dir>/user/logs/`,
 `<runtime_dir>/user/cache/`, `<runtime_dir>/user/certs/`, cache and log
 directories below `SPT_Data/`, `BepInEx/cache/`, `Logs/`, `.sptmod-*` and the
 game client files remain untracked.
@@ -269,9 +283,10 @@ Mod-State: installed
 names error). `Mod-Version` = semantic version (from `package.json` or
 `--version`). `Mod-Type` ∈ `{server, client, hybrid}`. `Mod-Author` (from
 `package.json` or fallback). `Mod-SPT` = SemVer constraint from `package.json`.
-`Mod-Source` = download URL (or local filename on `install --file`).
-`Mod-Forge-Id` = Forge mod id (empty if no match). `Mod-Forge-Version-Id` =
-Forge version id (empty if no match). `Mod-Guid` = mod's GUID from
+`Mod-Source` = download URL (or local filename on `install --file`, or the path in
+the game directory for an adopted mod). `Mod-Forge-Id` = Forge mod id and
+`Mod-Forge-Version-Id` = Forge version id (both empty unless installed from the
+Forge). `Mod-Guid` = mod's GUID from
 `package.json` (empty if none). `Mod-State` ∈ `{installed, updated,
 disabled, enabled, removed}`.
 
@@ -285,6 +300,12 @@ trailer values (`\n`, `\r`) to prevent injection.
 
 The commit that undoes an SPT change carries `Undoes: <commit>` and no `Mod`
 trailer.
+
+**State at setup:** one commit without a parent, kept by
+`refs/sptmod/introduction` apart from the history, holds every managed file that
+was there at setup, adopted or not. It carries `Spt-Version` and, when files or
+folders of mods could not be read, their names as a JSON list in
+`Unreadable-Files`.
 
 **File ownership:** the history decides who owns a file. The mod that wrote it
 last is the owner; what it was written over is remembered beneath and comes back
@@ -307,7 +328,10 @@ Before copying each archive file: does it already exist in the game directory?
   leftovers of the same mod, removed or disabled before, are no conflict.
 
 - **Untracked:** Report "manually installed; adopt first". Without
-  `--force`, abort.
+  `--force`, abort. With it, record the files in the way and everything else
+  unmanaged in the same mod folder first, so they return when the mod goes.
+
+- **Below `BepInEx/config/`:** Never installed; a warning names the files.
 
 **DLL duplicates:** Same filename (e.g., `Newtonsoft.Json.dll`) under
 `BepInEx/plugins/` in a different mod folder → warning (typical for
@@ -324,7 +348,9 @@ version in range? If missing: warn with list, abort unless `--force`.
 message "automatic snapshot before changing mods". Untracked files under
 mod paths ("runtime data" written by the mod at runtime) are ignored —
 they never block and never snapshot. `remove` and `disable` delete them
-together with the mod (else the directory would resurface as foreign).
+together with the mod (else the directory would resurface as foreign). Mods
+that were there at setup and were not adopted do not block; mods copied in by
+hand later do, until they are adopted or moved away.
 
 **Apply lock:** Final apply step (recovery of an interrupted operation,
 conflict check, switch, commit) holds an exclusive lock (`.sptmod-lock` in the
@@ -375,6 +401,7 @@ src/sptmod/
     game_dir.py           # layout detect, SPT version chain, process check
     repo.py               # git layer (init/status/trees/commits/log)
     records.py            # file entries, commits, trailer text
+    whitelist.py          # whitelist .gitignore text
     ownership.py          # who owns which file, replayed from the history
     change.py             # switch to a new state, rollback, recovery
     archive.py            # extract (.7z/.zip/.rar), traversal guard, anchor
@@ -385,7 +412,8 @@ src/sptmod/
     workspace.py          # staging dir, download cache, apply lock
     services/             # all user-facing operations (pure functions; a package:
                           #   common, state, gamedir, profiles, lifecycle,
-                          #   removal, install_archive, install_forge, update,
+                          #   removal, introduction, adoption, restore,
+                          #   install_archive, install_forge, update,
                           #   update_files, catalog, transfer, modsets,
                           #   localsources, fika, spt, spt_undo)
     favorites.py          # favorites list, load/save
@@ -474,7 +502,10 @@ untested (file-based, UI-heavy). Rust: 13 driver tests (mocked subprocess),
 **Must-have cases:**
 
 - init: whitelist correct; ignored dummies not in commit, profile yes; second
-  `init` rejected; existing mods flagged for adoption.
+  `init` rejected; existing mods flagged for adoption; no existing file changed;
+  foreign `.git` untouched; failed or killed setup leaves nothing in the way.
+- restore-setup: every managed file as at setup, adopted and unadopted mods
+  included; present state recorded, changed profiles copied.
 - archive: anchor search all variants (correct, wrapper folder, missing
   `SPT/` prefix, missing `BepInEx/`, case variations); traversal rejected;
   invalid structure with helpful error.
@@ -489,8 +520,8 @@ untested (file-based, UI-heavy). Rust: 13 driver tests (mocked subprocess),
   state, at the latest after the next operation.
 - disable/enable: files gone/back; `list` shows state; `list --all` shows
   removed; enable never-installed → error; double-disable → no-op hint.
-- adopt: folder with `package.json`; DLL without metadata + override; then in
-  `list` and `files`.
+- adopt: folder with `package.json`; DLL without metadata, with and without
+  override; unmanageable mods refused with the reason; then in `list` and `files`.
 - profile: fake mod with `db/templates/items.json` and trader; profile with
   an ID in inventory → `remove` aborts, counts per category; `--force`
   removes; `check` finds same, no change; bad db JSON → warn, continue.
@@ -557,6 +588,8 @@ on dirty tree** replaces blocking — changed profiles/configs auto-commit
 before operations; untracked mod files are never blocked (runtime data).
 **Ownership-based changes** — remove, disable, enable and update work on the
 files a mod owns, and every operation is one switch that completes or is undone.
+**State at setup** — recorded once; `restore-setup` goes back to it. Adoption needs
+no name or version from the user.
 **Persistent download cache** with resume (`Range` headers), LRU eviction,
 and 20 GiB default cap (removable via Settings). **Apply lock** (`.sptmod-lock`)
 gates final operations, serializes applies, waits up to 5 minutes with

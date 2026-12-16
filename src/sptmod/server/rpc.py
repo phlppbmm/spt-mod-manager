@@ -314,10 +314,25 @@ RPC_FUNCTIONS: Final[dict[str, RpcSpec]] = {
         schemas.ApplySptReleaseResponse,
         operation_id=True,
     ),
+    "plan_spt_undo": RpcSpec(
+        services.plan_spt_undo,
+        schemas.PlanSptUndoRequest,
+        schemas.SptUndoPlan,
+    ),
     "revert_spt_update": RpcSpec(
         services.revert_spt_update,
         schemas.RevertSptUpdateRequest,
         schemas.SptApplyResult,
+    ),
+    "plan_restore_setup": RpcSpec(
+        services.plan_restore_setup,
+        schemas.PlanRestoreSetupRequest,
+        schemas.RestoreSetupPlan,
+    ),
+    "restore_setup": RpcSpec(
+        services.restore_setup,
+        schemas.RestoreSetupRequest,
+        schemas.RestoreSetupResult,
     ),
     "get_fika_settings": RpcSpec(
         services.get_fika_settings,

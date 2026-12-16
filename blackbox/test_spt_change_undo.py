@@ -7,7 +7,6 @@ import pytest
 from blackbox.archives import server_mod
 from blackbox.driver import Sptmod
 from blackbox.forge import FakeForge
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import SPT_40
 from blackbox.older_setup import WITHOUT_LOADER, WITHOUT_PROGRAMS, OlderVersion, record_untracked_programs, set_up
 from blackbox.operations import CliOperations, Operations, RpcOperations
@@ -65,7 +64,6 @@ def test_undo_right_after_an_older_setup_is_refused(older: Operations) -> None:
     assert older.sptmod.mods() == []
 
 
-@known_bug("d6g", "undo deletes the program files the older version did not track and reports success")
 def test_undo_after_an_older_setup_never_deletes_spt(older: Operations, tmp_path: Path) -> None:
     """Install a mod in a folder an older sptmod has set up, then undo.
 
@@ -100,7 +98,6 @@ def test_an_update_after_an_older_setup_can_be_undone(older: Operations, forge: 
     sptmod.check(before, [])
 
 
-@known_bug("d6g", "the second undo deletes the program files the older version did not track")
 def test_a_second_undo_after_an_older_setup_never_deletes_spt(older: Operations, forge: FakeForge) -> None:
     """Undo once more after the only update since an older setup was undone.
 
@@ -126,7 +123,6 @@ def recorded(older: Operations) -> Operations:
     return older
 
 
-@known_bug("d6g", "undo takes the recording of the program files for an SPT change and deletes them")
 def test_undo_never_takes_back_the_recording_of_spt(recorded: Operations, tmp_path: Path) -> None:
     """Undo where an older sptmod has already recorded the program files.
 
@@ -161,7 +157,6 @@ def test_an_update_on_top_of_the_recording_can_be_undone(recorded: Operations, f
     sptmod.check(before, [])
 
 
-@known_bug("d6g", "undo looks for a change before it has recorded the pending one, and finds none")
 def test_undo_takes_back_a_change_not_recorded_yet(managed: Operations) -> None:
     """Let the official installer change SPT, then undo as the first operation.
 
@@ -203,7 +198,6 @@ def test_a_declined_undo_changes_nothing(sptmod: Sptmod, forge: FakeForge) -> No
     assert question
 
 
-@known_bug("d6g", "the question does not say which SPT change it is about")
 def test_the_undo_says_what_it_takes_back(sptmod: Sptmod, forge: FakeForge) -> None:
     """Read the question asked before the undo; it has to name the version being left."""
     question, newer = _declined_undo(sptmod, forge)

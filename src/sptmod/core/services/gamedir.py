@@ -7,21 +7,29 @@ version and starting or stopping the game.
 
 import os.path
 import shutil
+import stat
 import time
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.change import interrupted
+from sptmod.core.change import Step, interrupted, store_steps
 from sptmod.core.errors import (
     AlreadyInitializedError,
+    ConflictError,
+    GitError,
     InvalidPathError,
     LaunchError,
+    ModFileWriteError,
+    ModNotFoundError,
+    NotAGameDirError,
     SptVersionUnknownError,
 )
 from sptmod.core.game_dir import (
     GameLayout,
+    ensure_game_not_running,
     is_game_dir,
     read_core_json_version,
     read_pe_file_version,
@@ -42,15 +50,19 @@ from sptmod.core.models import (
     ModInfo,
     Progress,
 )
+from sptmod.core.records import Tree, is_recordable, shown_name
 from sptmod.core.repo import Repo
+from sptmod.core.services.adoption import adoption_problem, adoption_step, adoption_target, describe_adoption
 from sptmod.core.services.common import (
-    mod_prefix_of,
+    mod_entry_of,
 )
 from sptmod.core.services.fika import (
     get_fika_settings,
 )
-from sptmod.core.services.lifecycle import (
-    adopt_mod_at,
+from sptmod.core.services.introduction import (
+    SPT_VERSION_TRAILER,
+    find_closed_folders,
+    record_introduction,
 )
 from sptmod.core.services.modsets import (
     ModSetMode,
@@ -63,13 +75,11 @@ from sptmod.core.services.profiles import (
 )
 from sptmod.core.workspace import (
     game_lock,
+    refuse_other_history,
 )
 
 # The public surface of this module: the service functions behind the CLI and
 # the RPC adapter, their result types, and the constants consumers read.
-
-
-SPT_VERSION_TRAILER: Final = "Spt-Version"
 
 
 UNKNOWN_SPT_VERSION: Final = "unknown"
@@ -98,13 +108,22 @@ _MODSET_PERCENT_SPAN: Final = 4
 
 
 @dataclass(frozen=True)
+class NotAdoptedMod:
+    """A mod that was there at setup and cannot be managed, and why."""
+
+    path: Path
+    reason: str
+
+
+@dataclass(frozen=True)
 class InitResult:
     """Outcome of :func:`init_game_dir`.
 
-    ``pre_existing_mods`` lists every mod found in the untracked game
-    directory, ``adopted`` the ones the ``adopt`` selection turned into
-    install commits. ``warnings`` carries the layout detection notes, for
-    instance when both runtime directories exist.
+    ``pre_existing_mods`` lists every mod found in the game directory that can
+    be managed, ``adopted`` the ones the ``adopt`` selection turned into
+    install commits and ``not_adopted`` the ones that cannot be managed.
+    ``warnings`` carries the layout detection notes, for instance when both
+    runtime directories exist.
     """
 
     game_dir: Path
@@ -113,6 +132,7 @@ class InitResult:
     warnings: list[str] = field(default_factory=list[str])
     pre_existing_mods: list[Path] = field(default_factory=list[Path])
     adopted: list[ModInfo] = field(default_factory=list[ModInfo])
+    not_adopted: list[NotAdoptedMod] = field(default_factory=list[NotAdoptedMod])
 
 
 @dataclass(frozen=True)
@@ -282,11 +302,13 @@ def init_game_dir(
     adopt: Sequence[Path] | bool = False,
     spt_version: str | None = None,
 ) -> InitResult:
-    """Turn the SPT installation at ``path`` into a tracked repository.
+    """Put the SPT installation at ``path`` under the care of sptmod.
 
-    Detects the layout, determines the SPT version, writes the matching
-    whitelist ``.gitignore``, runs ``git init`` and creates the initial commit
-    ``chore: clean SPT <version>`` carrying the ``Spt-Version`` trailer.
+    No file that is there changes. The complete state of the managed paths is
+    recorded first, mods that will not be adopted included, as the state
+    :func:`~sptmod.core.services.restore.restore_setup` goes back to. Then the
+    initial commit ``chore: clean SPT <version>`` carrying the ``Spt-Version``
+    trailer records everything except the mods.
 
     ``spt_version`` is the version a user supplies; it wins over the detection
     chain and is stored in the repository for later runs. Without it the
@@ -294,88 +316,169 @@ def init_game_dir(
     when that finds nothing the call fails before anything is written, so the
     caller can ask for a version and repeat the init.
 
-    The initial commit holds only ``.gitignore``, the tracked profiles and the
-    BepInEx configs. Mod content that already exists below the server mod
-    directory and ``BepInEx/plugins`` stays untracked and is returned as
-    ``pre_existing_mods`` (one path per mod folder or loose plugin file,
-    relative to the game directory) so callers can offer them for adoption.
+    The mods found are returned as ``pre_existing_mods`` (one path per mod
+    folder or loose file, relative to the game directory). ``adopt`` selects
+    which of them become install commits as :func:`adopt_mod` makes them:
+    ``False`` adopts nothing, ``True`` all of them, and a sequence of paths
+    exactly those. A mod that cannot be managed is reported in ``not_adopted``
+    instead, whatever ``adopt`` says, and ends nothing.
 
-    ``adopt`` selects which of those mods become install commits through
-    :func:`adopt_mod`: ``False`` adopts nothing, ``True`` adopts all of them,
-    and a sequence of paths adopts exactly those, which is how a caller passes
-    back the entries a user confirmed.
-
-    A repository this call created is removed again when a later step fails, and
-    a repository without any commit, left behind by an interrupted init, is
-    continued instead of refused.
+    A setup that fails leaves the folder as it was; one that was killed is
+    completed by the next call.
 
     Raises:
         NotAGameDirError: ``path`` is missing, is no directory or lacks a
             runtime directory or ``BepInEx/``.
+        GameRunningError: the SPT server or client is running.
         SptVersionUnknownError: no SPT version was given and none could be
             detected.
-        InvalidMetadataError: a mod selected for adoption has no usable
-            metadata.
-        GitError: ``path`` is an initialized repository with commits, or git
-            failed.
+        ConflictError: the folder or a managed one in it holds a history
+            somebody else keeps, or a managed folder is a link.
+        ModFileWriteError: a profile, a setting or a file of SPT cannot be
+            read, or the folder cannot be written to.
+        AlreadyInitializedError: ``path`` is set up already.
+        GitError: git failed.
     """
     layout = validate_game_dir(path)
+    ensure_game_not_running()
     version = (spt_version or "").strip() or _detect_spt_version(layout)
     if not version:
         raise SptVersionUnknownError(
             f"the SPT version of {path} cannot be detected, pass it explicitly"
         )
+    try:
+        with game_lock(path, "setting up the game folder", is_setup=True):
+            return _set_up(layout, adopt, version, is_given=bool(spt_version))
+    except OSError as error:
+        raise ModFileWriteError(
+            f"The game folder could not be set up: {error.strerror or error}. "
+            f"Your files are as they were. Make sure the folder can be written to "
+            f"and try again."
+        ) from error
 
-    with game_lock(path, "setting up the game folder"):
-        repo, created = _open_for_init(layout)
-        try:
-            if spt_version:
-                store_spt_version(repo, version)
-            untracked = repo.untracked_under(Path("."))
-            baseline = [
-                entry for entry in untracked if mod_prefix_of(entry, layout) is None
-            ]
-            commit_hash = repo.commit(
-                f"chore: clean SPT {version}",
-                trailers={SPT_VERSION_TRAILER: version},
-                paths=baseline,
-            )
-            pre_existing = _mod_entries(untracked, layout)
-            selected = (pre_existing if adopt else []) if isinstance(adopt, bool) else list(adopt)
-            adopted = [adopt_mod_at(path, entry).mod for entry in selected]
-        except Exception:
-            if created:
-                shutil.rmtree(path / ".git", ignore_errors=True)
-            raise
 
+def _set_up(layout: GameLayout, adopt: Sequence[Path] | bool, version: str, *, is_given: bool) -> InitResult:
+    """Record the game directory and leave nothing behind when that fails."""
+    root = layout.root
+    repo = Repo(root)
+    is_new = not os.path.lexists(root / ".git")
+    if not is_new:
+        _refuse_other_histories(repo)
+        repo.clear_stale_locks()
+    has_rules = os.path.lexists(root / ".gitignore")
+    try:
+        repo.configure(layout)
+        if is_given:
+            store_spt_version(repo, version)
+        closed = find_closed_folders(layout)
+        present = repo.everything_untracked_under(Path("."))
+        files = record_introduction(repo, layout, version, present, closed)
+        found = dict.fromkeys(mod_entry_of(file, layout) for file in (*present, *closed))
+        entries = [entry for entry in found if entry is not None]
+        problems = {root / entry: problem for entry in entries if (problem := adoption_problem(root, entry))}
+        manageable = [entry for entry in entries if root / entry not in problems]
+        wanted = (manageable if adopt else []) if isinstance(adopt, bool) else adopt
+        mods, steps, not_adopted = _adopt_selected(
+            layout, files, [target for target in wanted if root / target not in problems]
+        )
+        baseline = {file: entry for file, entry in files.items() if mod_entry_of(file, layout) is None}
+        commits = store_steps(
+            repo, "", [Step(f"chore: clean SPT {version}", {SPT_VERSION_TRAILER: version}, baseline), *steps]
+        )
+        adopted = [
+            replace(mod, commit=commit, date=repo.commit_info(commit).date)
+            for mod, commit in zip(mods, commits[1:], strict=True)
+        ]
+        # What a game started meanwhile wrote would be recorded in part only.
+        ensure_game_not_running()
+        repo.move_head(commits[-1])
+    except BaseException:
+        if is_new:
+            _remove_records(root / ".git")
+        if not has_rules:
+            with suppress(OSError):
+                (root / ".gitignore").unlink(missing_ok=True)
+        raise
+    repo.tidy()
+    nameless = [file for file in present if not is_recordable(file) and mod_entry_of(file, layout) is None]
     return InitResult(
-        game_dir=path,
-        commit=commit_hash,
+        game_dir=root,
+        commit=commits[0],
         spt_version=version,
-        warnings=[layout.warning] if layout.warning else [],
-        pre_existing_mods=pre_existing,
+        warnings=[
+            *([layout.warning] if layout.warning else []),
+            *(
+                f"{shown_name(file)} is not part of the recorded state, because sptmod cannot record its name"
+                for file in nameless
+            ),
+        ],
+        pre_existing_mods=manageable,
         adopted=adopted,
+        not_adopted=[
+            *(
+                NotAdoptedMod(path=Path(shown_name(target.relative_to(root))), reason=problem)
+                for target, problem in problems.items()
+            ),
+            *not_adopted,
+        ],
     )
 
 
-def _open_for_init(layout: GameLayout) -> tuple[Repo, bool]:
-    """Return the repository to initialize into and whether this call created it.
+def _adopt_selected(
+    layout: GameLayout, files: Tree, selected: Sequence[Path]
+) -> tuple[list[ModInfo], list[Step], list[NotAdoptedMod]]:
+    """Return the mods ``selected`` become, the steps adopting them and the ones that cannot be."""
+    mods: list[ModInfo] = []
+    steps: list[Step] = []
+    not_adopted: list[NotAdoptedMod] = []
+    left = dict(files)
+    for target in dict.fromkeys(selected):
+        try:
+            relative = adoption_target(layout.root, layout, target)
+            mod = describe_adoption(layout.root, layout, relative, mods)
+            own = {file: entry for file, entry in left.items() if file.is_relative_to(relative)}
+            if not own:
+                raise ConflictError(f"cannot adopt {relative.as_posix()}: it holds no files of its own")
+        except (ConflictError, ModNotFoundError, NotAGameDirError) as error:
+            not_adopted.append(NotAdoptedMod(path=Path(shown_name(target)), reason=str(error)))
+            continue
+        left = {file: entry for file, entry in left.items() if file not in own}
+        mods.append(mod)
+        steps.append(adoption_step(mod, own))
+    return mods, steps, not_adopted
 
-    An interrupted init leaves a repository without any commit behind; that one
-    is reused and completed, while a repository with commits is refused.
+
+def _refuse_other_histories(repo: Repo) -> None:
+    """Make sure the repository in the game directory is an unfinished one of sptmod.
 
     Raises:
-        GitError: the game directory is an initialized repository with commits.
+        AlreadyInitializedError: sptmod is set up already.
+        ConflictError: the repository belongs to somebody else.
     """
-    if not (layout.root / ".git").exists():
-        return Repo.init(layout), True
-    repo = Repo(layout.root)
-    if repo.log():
-        raise AlreadyInitializedError(
-            f"{layout.root} is already an initialized sptmod repository"
+    is_set_up = is_unfinished = False
+    with suppress(GitError):
+        if repo.is_ours():
+            is_set_up = bool(repo.head())
+            is_unfinished = not is_set_up
+        else:
+            is_unfinished = repo.is_unused()
+    if is_set_up:
+        raise AlreadyInitializedError(f"{repo.path} is already set up with sptmod")
+    if not is_unfinished:
+        raise ConflictError(
+            f"{repo.path} already holds a history of its own in the folder .git, "
+            f"which sptmod did not create and will not touch. sptmod needs that "
+            f"place for itself: move the folder .git somewhere else, then set up "
+            f"the game folder again."
         )
-    repo.configure(layout)
-    return repo, False
+
+
+def _remove_records(folder: Path) -> None:
+    """Delete the repository ``folder``, with the files git made read-only."""
+    for entry in folder.rglob("*"):
+        with suppress(OSError):
+            entry.chmod(stat.S_IRWXU)
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def _detect_spt_version(layout: GameLayout) -> str | None:
@@ -384,7 +487,7 @@ def _detect_spt_version(layout: GameLayout) -> str | None:
     The stored answer of an earlier run is only part of the chain once the game
     directory is a repository.
     """
-    if (layout.root / ".git").exists():
+    if (layout.root / ".git" / "HEAD").exists():
         return resolve_spt_version(layout, Repo(layout.root))
     return read_core_json_version(layout) or read_pe_file_version(
         layout.root / layout.server_exe
@@ -415,7 +518,9 @@ def set_spt_version(path: Path, version: str) -> str:
     cleaned = version.strip()
     if not cleaned:
         raise ValueError("the SPT version must not be empty")
-    store_spt_version(Repo(path), cleaned)
+    repo = Repo(path)
+    refuse_other_history(repo)
+    store_spt_version(repo, cleaned)
     return cleaned
 
 
@@ -566,15 +671,3 @@ def stop_game(path: Path) -> StopResult:
     result says in plain words what was closed.
     """
     return _stop_game(path)
-
-
-def _mod_entries(untracked: Sequence[Path], layout: GameLayout) -> list[Path]:
-    entries: list[Path] = []
-    for entry in untracked:
-        prefix = mod_prefix_of(entry, layout)
-        if prefix is None:
-            continue
-        top = prefix / entry.relative_to(prefix).parts[0]
-        if top not in entries:
-            entries.append(top)
-    return entries

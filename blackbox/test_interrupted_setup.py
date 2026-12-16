@@ -21,7 +21,6 @@ from blackbox.game import build_game
 from blackbox.interrupted_scenario import write_protected
 from blackbox.interruption_sweep import Sweep
 from blackbox.isolation import IsolatedEnvironment
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import SPT_41
 from blackbox.scenario_processes import ScenarioProcesses
 from blackbox.stub_git import InterruptingGit
@@ -90,7 +89,6 @@ def setup_sweep(
     )
 
 
-@known_bug("xje", "once something is staged or recorded, setting up again fails or leaves the mod unmanaged")
 def test_killed_before_any_step_of_the_setup(setup_sweep: Sweep) -> None:
     """Kill the setup of a modded game before each step, then set up again.
 

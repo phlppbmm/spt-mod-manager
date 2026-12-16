@@ -217,7 +217,7 @@ describe('updating every outdated mod', () => {
 	it('updates the outdated mods by their install name and reports the result', async () => {
 		const user = userEvent.setup();
 		stubPage({ catalog: [outdated], mods: [installedGamma] });
-		rpc.returns('update_mod', { name: 'gamma-trailer', version: '2.0.0', commit: 'c0ffee' });
+		rpc.returns('update_mod', { name: 'gamma-trailer', version: '2.0.0', commit: 'c0ffee', warnings: [] });
 		render(Page);
 
 		await user.click(await screen.findByRole('button', { name: 'Update all (1)' }));
@@ -256,7 +256,7 @@ describe('updating every outdated mod', () => {
 			screen.getByText(/Updating gamma-trailer \(1 of 1\)\s*— gamma\.zip: 92\.8 MB of 154\.7 MB, 5\.3 MB\/s/)
 		).toBeInTheDocument();
 
-		finish({ name: 'gamma-trailer', version: '2.0.0', commit: 'c0ffee' });
+		finish({ name: 'gamma-trailer', version: '2.0.0', commit: 'c0ffee', warnings: [] });
 		expect(await screen.findByText('Updated 1 mod.')).toBeInTheDocument();
 	});
 

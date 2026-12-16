@@ -32,7 +32,8 @@ import {
 	catalogMod,
 	launchStatus,
 	profileSummary,
-	sptReleaseList
+	sptReleaseList,
+	statusReport
 } from '../support/factories';
 import { setPageUrl } from '../support/pagestate';
 import { rpc } from '../support/rpc';
@@ -78,6 +79,7 @@ function mount(): void {
  */
 function mountModList(): void {
 	rpc.returns('browse_catalog', [catalogEntry({ mod: catalogMod({ id: 1, name: 'Alpha' }) })]);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', []);
 	rpc.returns('list_favorites', { mod_ids: [] });
 	rpc.returns('list_spt_releases', sptReleaseList());

@@ -3,7 +3,7 @@
  *
  * Setup: the page is mounted with a stored game directory, a stubbed Tauri
  * surface (folder picker, file writer, clipboard, updater, process) and canned
- * answers for the three RPCs it issues on mount. Assertions read the rendered
+ * answers for the RPCs it issues on mount. Assertions read the rendered
  * sections and the payloads the real `$lib/api/client` produced. Reason: the
  * page wires ten independent sections to the backend, and only the mounted
  * component shows which request a button sends and which wording it reports.
@@ -29,7 +29,8 @@ import type {
 	ModSet,
 	SptCompatibilityReport,
 	SptReleaseInfo,
-	SptReleaseList
+	SptReleaseList,
+	SptUndoPlan
 } from '$lib/api/client';
 import { setSubNav } from '$lib/shellstate';
 import { invalidate } from '$lib/viewcache';
@@ -43,6 +44,7 @@ import {
 	offeredMod,
 	sptReleaseList
 } from '../support/factories';
+import { restorePlan } from '../support/restore';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -97,6 +99,17 @@ function report(overrides: Partial<SptCompatibilityReport> = {}): SptCompatibili
 	};
 }
 
+function undoPlan(overrides: Partial<SptUndoPlan> = {}): SptUndoPlan {
+	return {
+		available: true,
+		from_version: '4.2.0',
+		to_version: '4.1.0',
+		date: null,
+		reason: '',
+		...overrides
+	};
+}
+
 interface MountStubs {
 	releases?: SptReleaseList;
 	fika?: FikaSettings;
@@ -112,6 +125,8 @@ function stubMount(stubs: MountStubs = {}): void {
 		stubs.fika ?? { role: 'none', host_address: '', base_url: '' }
 	);
 	rpc.returns('list_spt_releases', stubs.releases ?? sptReleaseList());
+	rpc.returns('plan_spt_undo', undoPlan());
+	rpc.returns('plan_restore_setup', restorePlan());
 }
 
 /**
@@ -164,7 +179,7 @@ afterEach(() => {
 });
 
 describe('mounting the page', () => {
-	it('asks the backend for the mod sets, the local mod folders, the Fika settings and the SPT releases only', async () => {
+	it('asks the backend for the mod sets, the local mod folders, the Fika settings, the SPT releases, the undo plan and the plan of the return to setup only', async () => {
 		stubMount();
 		render(Page);
 
@@ -174,9 +189,13 @@ describe('mounting the page', () => {
 				'get_fika_settings',
 				'list_local_sources',
 				'list_mod_sets',
-				'list_spt_releases'
+				'list_spt_releases',
+				'plan_restore_setup',
+				'plan_spt_undo'
 			]);
 		});
+		expect(rpc.payloads('plan_restore_setup')).toEqual([{ path: GAME_DIR }]);
+		expect(rpc.payloads('plan_spt_undo')).toEqual([{ path: GAME_DIR }]);
 	});
 
 	it('marks the section the URL fragment names as the current one', async () => {
@@ -419,6 +438,156 @@ describe('the SPT release list', () => {
 				'SPT is now 4.1.0. Mods built for the other version show up under Updates.'
 			)
 		).toBeInTheDocument();
+	});
+
+	it('names the versions an undo goes between before it is confirmed', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		render(Page);
+
+		await user.click(await screen.findByRole('button', { name: 'Undo the last SPT change' }));
+
+		const dialog = await screen.findByRole('dialog', { name: 'Undo the last SPT change?' });
+		await vi.waitFor(() => {
+			expect(dialog).toHaveTextContent(
+				'Your game folder goes back from SPT 4.2.0 to SPT 4.1.0.'
+			);
+		});
+		expect(rpc.names()).not.toContain('revert_spt_update');
+	});
+
+	it('reads the plan again when the dialog opens, so an update made meanwhile is named', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Undo the last SPT change' });
+		await vi.waitFor(() => expect(rpc.payloads('plan_spt_undo')).toHaveLength(1));
+		rpc.returns('plan_spt_undo', undoPlan({ from_version: '4.3.0', to_version: '4.2.0' }));
+
+		await user.click(button);
+
+		expect(
+			await screen.findByText(/goes back from SPT 4\.3\.0 to SPT 4\.2\.0\./)
+		).toBeInTheDocument();
+	});
+
+	it('disables the undo and says why when there is nothing to undo', async () => {
+		stubMount({ releases });
+		rpc.returns(
+			'plan_spt_undo',
+			undoPlan({ available: false, reason: 'There is no SPT version change to undo.' })
+		);
+		render(Page);
+
+		expect(await screen.findByText('There is no SPT version change to undo.')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Undo the last SPT change' })).toBeDisabled();
+	});
+
+	it('disables the undo once the only change was taken back', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		rpc.handle('revert_spt_update', () => {
+			rpc.returns(
+				'plan_spt_undo',
+				undoPlan({ available: false, reason: 'There is no SPT version change to undo.' })
+			);
+			return { previous_version: '4.2.0', version: '4.1.0', commit: 'abcdef1', files: [] };
+		});
+		render(Page);
+
+		await user.click(await screen.findByRole('button', { name: 'Undo the last SPT change' }));
+		const dialog = await screen.findByRole('dialog', { name: 'Undo the last SPT change?' });
+		await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+
+		expect(await screen.findByText('There is no SPT version change to undo.')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Undo the last SPT change' })).toBeDisabled();
+	});
+
+	/** An answer the test gives whenever it wants to. */
+	function delayed(): { answer: Promise<SptUndoPlan>; give: (plan: SptUndoPlan) => void } {
+		let give: (plan: SptUndoPlan) => void = () => undefined;
+		const answer = new Promise<SptUndoPlan>((resolve) => {
+			give = resolve;
+		});
+		return { answer, give };
+	}
+
+	it('holds the undo back until a fresh plan is there, without showing the old one', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Undo the last SPT change' });
+		await vi.waitFor(() => expect(rpc.payloads('plan_spt_undo')).toHaveLength(1));
+		const fresh = delayed();
+		rpc.handle('plan_spt_undo', () => fresh.answer);
+
+		await user.click(button);
+
+		const dialog = await screen.findByRole('dialog', { name: 'Undo the last SPT change?' });
+		expect(dialog).not.toHaveTextContent('from SPT 4.2.0 to SPT 4.1.0');
+		expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeDisabled();
+
+		fresh.give(undoPlan({ from_version: '4.3.0', to_version: '4.2.0' }));
+
+		await vi.waitFor(() => {
+			expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeEnabled();
+		});
+		expect(dialog).toHaveTextContent('from SPT 4.3.0 to SPT 4.2.0');
+	});
+
+	it('does not take the late answer to an earlier question for the fresh plan', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		const early = delayed();
+		rpc.handle('plan_spt_undo', () => early.answer);
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Undo the last SPT change' });
+		await vi.waitFor(() => expect(rpc.payloads('plan_spt_undo')).toHaveLength(1));
+		const fresh = delayed();
+		rpc.handle('plan_spt_undo', () => fresh.answer);
+		await user.click(button);
+		const dialog = await screen.findByRole('dialog', { name: 'Undo the last SPT change?' });
+
+		fresh.give(undoPlan({ from_version: '4.3.0', to_version: '4.2.0' }));
+		await vi.waitFor(() => expect(dialog).toHaveTextContent('from SPT 4.3.0 to SPT 4.2.0'));
+		early.give(undoPlan());
+		await new Promise((resolve) => setTimeout(resolve));
+
+		expect(dialog).toHaveTextContent('from SPT 4.3.0 to SPT 4.2.0');
+	});
+
+	it('shows why the undo is gone when the fresh plan says so, and keeps it back', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		render(Page);
+		const button = await screen.findByRole('button', { name: 'Undo the last SPT change' });
+		await vi.waitFor(() => expect(rpc.payloads('plan_spt_undo')).toHaveLength(1));
+		const reason = 'These files have changed since then: winhttp.dll';
+		rpc.returns('plan_spt_undo', undoPlan({ available: false, reason }));
+
+		await user.click(button);
+
+		const dialog = await screen.findByRole('dialog', { name: 'Undo the last SPT change?' });
+		await vi.waitFor(() => expect(dialog).toHaveTextContent(reason));
+		expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeDisabled();
+		expect(rpc.names()).not.toContain('revert_spt_update');
+	});
+
+	it('still offers the undo, without versions, when the plan cannot be read', async () => {
+		const user = userEvent.setup();
+		stubMount({ releases });
+		rpc.rejects('plan_spt_undo', apiError('The game folder could not be read.', 'GIT_ERROR'));
+		render(Page);
+
+		const button = await screen.findByRole('button', { name: 'Undo the last SPT change' });
+		await vi.waitFor(() => expect(rpc.payloads('plan_spt_undo')).toHaveLength(1));
+		expect(button).toBeEnabled();
+		await user.click(button);
+
+		const dialog = await screen.findByRole('dialog', { name: 'Undo the last SPT change?' });
+		await vi.waitFor(() => expect(dialog).toHaveTextContent(/could not be looked up/i));
+		expect(dialog).not.toHaveTextContent('from SPT 4.2.0');
+		expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeEnabled();
 	});
 
 	it('keeps the wording vague when the revert reports no version', async () => {

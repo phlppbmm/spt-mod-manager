@@ -12,11 +12,14 @@ from sptmod.core.modmeta import (
     UnsupportedRangeError,
     version_matches,
 )
-from sptmod.core.ownership import read_ledger
+from sptmod.core.ownership import Ledger, read_ledger
+from sptmod.core.records import ensure_reachable
 from sptmod.core.repo import Repo
 
 
-def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Conflict]:
+def check_file_conflicts(
+    repo: Repo, target_files: Sequence[Path], ledger: Ledger | None = None
+) -> list[Conflict]:
     """Report the files of ``target_files`` that already exist in the game dir.
 
     ``target_files`` are game-directory-relative paths the archive wants to
@@ -30,15 +33,17 @@ def check_file_conflicts(repo: Repo, target_files: Sequence[Path]) -> list[Confl
     ``untracked-file``
         The file was put there by hand; the message hints at ``adopt``.
 
-    Both are errors. Findings keep the order of ``target_files``.
+    Both are errors. Findings keep the order of ``target_files``. ``ledger`` is
+    the present one, when the caller has read it already.
 
     Raises:
         GitError: git failed.
     """
+    ensure_reachable(repo.path, target_files)
     present = [target for target in target_files if (repo.path / target).exists()]
     if not present:
         return []
-    ledger = read_ledger(repo, detect_layout(repo.path))
+    ledger = ledger or read_ledger(repo, detect_layout(repo.path))
     findings: list[Conflict] = []
     for target in present:
         if target not in ledger.tree:
@@ -222,6 +227,29 @@ def check_spt_compat(spt_version: str, spt_range: str) -> list[Conflict]:
             message=(
                 f"the mod declares SPT {spt_range}, installed is SPT {spt_version}"
             ),
+        )
+    ]
+
+
+def report_settings_left_out(settings: Sequence[Path]) -> list[Conflict]:
+    """Say which settings files of an archive are not installed, and what to do.
+
+    ``settings`` are the files it ships below ``BepInEx/config``. That folder
+    belongs to the player, so at most one finding results, always a warning.
+    """
+    if not settings:
+        return []
+    return [
+        Conflict(
+            kind="untracked-file",
+            severity="warning",
+            message=(
+                f"The mod comes with settings sptmod does not install: "
+                f"{', '.join(file.as_posix() for file in settings)}. The mod creates "
+                f"its settings when the game starts; to use these ones, copy them "
+                f"into the game folder by hand"
+            ),
+            path=settings[0],
         )
     ]
 

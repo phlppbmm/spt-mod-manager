@@ -28,7 +28,7 @@ import { invalidate } from '$lib/viewcache';
 
 import ModsView from '$lib/components/ModsView.svelte';
 import { apiError } from '../support/errors';
-import { catalogEntry, catalogMod } from '../support/factories';
+import { catalogEntry, catalogMod, statusReport } from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -67,6 +67,7 @@ function serveThumbnails(): void {
 
 function stubView(catalog: CatalogEntry[]): void {
 	rpc.returns('browse_catalog', catalog);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', []);
 	rpc.returns('list_favorites', { mod_ids: [] });
 }

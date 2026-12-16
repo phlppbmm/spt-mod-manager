@@ -1,6 +1,7 @@
 """Mod metadata: package.json, client-mod fallbacks, trailer mapping, semver."""
 
 import json
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -129,6 +130,31 @@ def read_package_json(mod_dir: Path) -> ModMeta:
         guid=_optional_string(data.get(PACKAGE_GUID_FIELD)),
         dependencies=_dependencies(data.get(PACKAGE_DEPENDENCIES_FIELD)),
     )
+
+
+def read_package_leniently(mod_dir: Path) -> ModMeta:
+    """Read what ``package.json`` in ``mod_dir`` says, whatever state it is in.
+
+    Name and version stay empty where the file does not give them as one line
+    of text; so does everything else when it cannot be read at all.
+    """
+    data: Json = None
+    with suppress(OSError, ValueError, RecursionError):
+        data = json.loads((mod_dir / PACKAGE_JSON_NAME).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        return ModMeta(name="", version="")
+    return ModMeta(
+        name=_single_line(data.get(PACKAGE_NAME_FIELD)),
+        version=_single_line(data.get(PACKAGE_VERSION_FIELD)),
+        spt_range=_single_line(data.get(PACKAGE_SPT_VERSION_FIELD)),
+        author=_single_line(data.get(PACKAGE_AUTHOR_FIELD)),
+        guid=_single_line(data.get(PACKAGE_GUID_FIELD)),
+    )
+
+
+def _single_line(value: Json) -> str:
+    text = _optional_string(value).strip()
+    return text if text.isprintable() else ""
 
 
 def meta_from_dll(

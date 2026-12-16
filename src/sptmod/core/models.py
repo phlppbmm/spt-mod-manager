@@ -39,6 +39,8 @@ ACTIVE_STATES: Final[tuple[ModState, ...]] = (
     ModState.ENABLED,
 )
 
+# The trailer of the commit that set a game directory up.
+TRAILER_SPT_VERSION: Final = "Spt-Version"
 TRAILER_MOD: Final = "Mod"
 TRAILER_MOD_VERSION: Final = "Mod-Version"
 TRAILER_MOD_TYPE: Final = "Mod-Type"
@@ -108,10 +110,15 @@ class CommitInfo:
 
 @dataclass(frozen=True)
 class RepoStatus:
-    """Parsed porcelain status of the game repository."""
+    """Parsed porcelain status of the game repository.
+
+    ``unrecordable`` are untracked files whose name cannot be recorded, or that
+    belong to the history of a repository of somebody else.
+    """
 
     modified: list[Path] = field(default_factory=list[Path])
     untracked: list[Path] = field(default_factory=list[Path])
+    unrecordable: list[Path] = field(default_factory=list[Path])
 
 
 type ConflictKind = Literal[

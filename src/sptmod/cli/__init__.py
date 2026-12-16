@@ -16,7 +16,7 @@ from sptmod.cli.base import (
     main,
     spt_app,
 )
-from sptmod.cli.gamedir import init, version
+from sptmod.cli.gamedir import init, restore_setup, version
 from sptmod.cli.local import local_add, local_install, local_list, local_remove
 from sptmod.cli.mods import (
     adopt,
@@ -61,6 +61,7 @@ __all__ = [
     "local_remove",
     "main",
     "remove",
+    "restore_setup",
     "rpc",
     "search",
     "snapshot",

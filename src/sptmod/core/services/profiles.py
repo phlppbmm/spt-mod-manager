@@ -22,7 +22,7 @@ from sptmod.core.errors import (
 )
 from sptmod.core.game_dir import GameLayout, detect_layout
 from sptmod.core.models import ModInfo, ProfileResidue, ProfileSummary
-from sptmod.core.ownership import SNAPSHOT_PREFIX
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger
 from sptmod.core.profile import (
     CheckResult,
     ModIds,
@@ -298,6 +298,8 @@ def apply_with_cleanup(
     steps: Sequence[Step],
     *,
     discard: Sequence[Path] = (),
+    emptied: Sequence[Path] = (),
+    present: Ledger | None = None,
     subject: str = "mod files",
 ) -> tuple[CleanupResult, list[str]]:
     """Clean the profiles and make the changes of ``steps`` as one change.
@@ -326,13 +328,13 @@ def apply_with_cleanup(
             },
         )
         chain.insert(0, cleaned)
-    backups = _back_up(repo.path, list(prepared.documents))
+    backups = back_up_profiles(repo.path, list(prepared.documents))
     try:
         commits = apply_change(
-            repo, operation, chain, discard=discard, subject=subject
+            repo, operation, chain, discard=discard, emptied=emptied, present=present, subject=subject
         )
     except BaseException:
-        _drop_backups(repo.path, backups)
+        drop_backups(repo.path, backups)
         raise
     return (
         replace(
@@ -344,7 +346,7 @@ def apply_with_cleanup(
     )
 
 
-def _back_up(root: Path, profiles: Sequence[Path]) -> list[Path]:
+def back_up_profiles(root: Path, profiles: Sequence[Path]) -> list[Path]:
     """Copy ``profiles`` into the game's own backups folder.
 
     Raises:
@@ -362,7 +364,7 @@ def _back_up(root: Path, profiles: Sequence[Path]) -> list[Path]:
             (root / folder).mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / profile, root / backup)
         except OSError as error:
-            _drop_backups(root, [*backups, backup])
+            drop_backups(root, [*backups, backup])
             raise ModFileWriteError(
                 f"the player profile {profile.name} could not be backed up, so "
                 f"nothing was changed: {error}"
@@ -371,7 +373,8 @@ def _back_up(root: Path, profiles: Sequence[Path]) -> list[Path]:
     return backups
 
 
-def _drop_backups(root: Path, backups: Sequence[Path]) -> None:
+def drop_backups(root: Path, backups: Sequence[Path]) -> None:
+    """Delete the copies ``backups`` of a change that did not happen."""
     for backup in backups:
         with suppress(OSError):
             (root / backup).unlink(missing_ok=True)

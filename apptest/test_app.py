@@ -12,7 +12,6 @@ from blackbox.driver import Sptmod
 from blackbox.forge import FakeForge
 from blackbox.http_server import Fault
 from blackbox.json_values import Json
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import Layout
 
 from apptest.desktop import DesktopApp
@@ -130,7 +129,6 @@ def test_setup_offers_the_mods_already_in_the_folder(app: DesktopApp, sptmod: Sp
     assert not before.differences(game.tree(), exact_modes=True)
 
 
-@known_bug("4f5", "confirming the adoption reports that the folder is already set up and adopts nothing")
 def test_adopting_the_mods_found_during_setup_lists_them_as_installed(app: DesktopApp, sptmod: Sptmod) -> None:
     """Choose a folder with two server mods put in by hand and confirm their adoption.
 
@@ -153,7 +151,6 @@ def test_adopting_the_mods_found_during_setup_lists_them_as_installed(app: Deskt
     sptmod.check(before, [("handmadequests", "2.0.0", "installed"), ("handmadetrader", "1.0.0", "installed")])
 
 
-@known_bug("4f5", "finishing without adopting anything reports that the folder is already set up and setup stays open")
 def test_declining_the_adoption_opens_the_app_with_nothing_adopted(app: DesktopApp, sptmod: Sptmod) -> None:
     """Choose a folder with a server and a client mod put in by hand, untick both and finish.
 

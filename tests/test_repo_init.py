@@ -160,19 +160,37 @@ def test_init_raises_not_a_game_dir_error_when_layout_root_is_missing(
         Repo.init(layout)
 
 
-def test_configure_called_again_restores_the_current_whitelist(
+def test_configure_called_again_renews_an_older_whitelist(
     fake_game_dir: Path,
 ) -> None:
-    """Resuming an init restores the whitelist the current version generates.
+    """Resuming an init brings a whitelist an older version wrote up to date.
 
-    A ``.gitignore`` that differs -- an older whitelist, or a hand-edited one --
-    is replaced, because every path sptmod tracks depends on it.
+    Every path sptmod tracks depends on it. A whitelist of sptmod is known by
+    its first two lines, whatever the rest allows.
     """
     layout = detect_layout(fake_game_dir)
     repo = Repo.init(layout)
-    (repo.path / ".gitignore").write_text("# stale whitelist\n", encoding="utf-8")
+    (repo.path / ".gitignore").write_text("*\n!.gitignore\n!SPT/\n", encoding="utf-8")
 
     repo.configure(layout)
 
     assert (repo.path / ".gitignore").read_text(encoding="utf-8") == gitignore_whitelist("SPT")
     assert _git(repo.path, "config", "--local", "--get", "user.name") == COMMITTER_NAME
+
+
+def test_configure_leaves_a_gitignore_of_the_player_alone(fake_game_dir: Path) -> None:
+    """A .gitignore sptmod did not write keeps every byte, before and after setup.
+
+    It belongs to the player. What sptmod tracks does not depend on it, so the
+    repository is set up all the same.
+    """
+    layout = detect_layout(fake_game_dir)
+    rules = b"# my own rules\r\n*.dll\r\n"
+    (fake_game_dir / ".gitignore").write_bytes(rules)
+
+    repo = Repo.init(layout)
+    repo.configure(layout)
+
+    assert (fake_game_dir / ".gitignore").read_bytes() == rules
+    assert _git(repo.path, "config", "--local", "--get", "user.name") == COMMITTER_NAME
+    assert Path("SPT/user/profiles/abc.json") in repo.status().untracked

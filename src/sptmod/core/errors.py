@@ -2,12 +2,15 @@
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from sptmod.core.models import Conflict, ProfileResidue
 
 if TYPE_CHECKING:
     from sptmod.core.services import InstallResult
+
+
+NOT_SET_UP: Final = "This folder is not set up with sptmod yet."
 
 
 class SptmodError(Exception):

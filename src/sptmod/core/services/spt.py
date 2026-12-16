@@ -1,4 +1,4 @@
-"""Listing, applying and undoing the published SPT releases.
+"""Listing and applying the published SPT releases.
 
 A release is fetched from the release source, unpacked in the staging area and
 written over the SPT program set of the game directory in one commit, so going
@@ -7,7 +7,6 @@ installed mods are never touched: they lie outside the program set.
 """
 
 import tempfile
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,7 +19,6 @@ from sptmod.core.errors import (
     ArchiveError,
     CatalogUnavailableError,
     ClientBuildMismatchError,
-    GitError,
     SptModsIncompatibleError,
     SptReleaseUnavailableError,
     SptReleaseWriteError,
@@ -35,11 +33,10 @@ from sptmod.core.game_dir import (
     resolve_spt_version,
     store_spt_version,
 )
-from sptmod.core.models import CommitInfo, ModFile, ModInfo, Progress
+from sptmod.core.models import ModFile, ModInfo, Progress
 from sptmod.core.records import TreeEntry
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
-    GAME_FILES_SNAPSHOT,
     InstallStep,
     open_catalog,
     prefixed_progress,
@@ -68,8 +65,6 @@ from sptmod.core.workspace import game_lock, staging_dir
 # for it, so it stays free of trailers and of the mod vocabulary.
 SPT_COMMIT_PREFIX: Final = "spt: "
 CACHE_KEY_PREFIX: Final = "spt-"
-# How the subject of a commit that takes another one back starts.
-UNDO_SUBJECT_PREFIX: Final = 'Revert "'
 INSTALLER_URL: Final = "https://sp-mod.com/installer"
 # What the mod check reports instead of an all-clear when the local mod list
 # cannot answer for a single mod.
@@ -327,48 +322,6 @@ def apply_spt_release(
             db_path=db_path,
             allow_incompatible_mods=allow_incompatible_mods,
         )
-
-
-def revert_spt_update(path: Path) -> SptApplyResult:
-    """Undo the last SPT version change in the game directory at ``path``.
-
-    Takes back the youngest change of the SPT program set -- a version put in
-    place by :func:`apply_spt_release` or the securing of files an update
-    outside sptmod rewrote -- and stores the version the installation then
-    reports. Installed mods keep their files, because such a change never
-    contains any.
-
-    Args:
-        path: The tracked game directory.
-
-    Returns:
-        The version before and after with the commit and its files.
-
-    Raises:
-        NotAGameDirError: ``path`` is no SPT game directory.
-        DirtyTreeError: the game folder holds files sptmod does not manage.
-        GameRunningError: the SPT server or client is running.
-        OperationInProgressError: another operation holds the game directory.
-        SptReleaseWriteError: a file could not be written; nothing has changed.
-        GitError: there is no SPT version change to undo, files it wrote have
-            changed since, or git failed.
-    """
-    layout = detect_layout(path)
-    repo = Repo(path)
-    with game_lock(path, "going back to the previous SPT version"):
-        previous = resolve_spt_version(layout, repo) or ""
-        change = _last_version_change(repo)
-        ensure_installable(repo)
-        commit_hash = _take_back(repo, change)
-        version = resolve_spt_version(layout, repo) or ""
-        if version:
-            store_spt_version(repo, version)
-    return SptApplyResult(
-        previous_version=previous,
-        version=version,
-        commit=commit_hash,
-        files=repo.show_files(commit_hash),
-    )
 
 
 def _release_list(
@@ -699,78 +652,3 @@ def _write_release(
     )[-1]
     store_spt_version(repo, resolve_spt_version(layout, repo) or version)
     return commit_hash
-
-
-def _last_version_change(repo: Repo) -> CommitInfo:
-    """Return the youngest change of the SPT program set still in place.
-
-    A change a younger commit already took back is passed over, so undoing
-    twice reaches the change before instead of the same one again.
-
-    Raises:
-        GitError: no such change is left to undo.
-    """
-    undone: Counter[str] = Counter()
-    for commit in repo.log():
-        taken_back = _taken_back_subject(commit.subject)
-        if taken_back is not None:
-            undone[taken_back] += 1
-            continue
-        if not _is_version_change(commit.subject):
-            continue
-        if undone[commit.subject]:
-            undone[commit.subject] -= 1
-            continue
-        return commit
-    raise GitError("There is no SPT version change to undo.")
-
-
-def _taken_back_subject(subject: str) -> str | None:
-    """Return the subject ``subject`` takes back, or ``None`` if it takes none."""
-    if subject.startswith(UNDO_SUBJECT_PREFIX) and subject.endswith('"'):
-        return subject[len(UNDO_SUBJECT_PREFIX) : -1]
-    return None
-
-
-def _take_back(repo: Repo, change: CommitInfo) -> str:
-    """Put the files ``change`` touched back to what they were before it.
-
-    Raises:
-        SptReleaseWriteError: a file could not be written; nothing has changed.
-        GitError: files changed since, or the earlier state is already there.
-    """
-    before = repo.tree(f"{change.hash}^")
-    after = repo.tree(change.hash)
-    current = repo.tree("HEAD")
-    changes: dict[Path, TreeEntry | None] = {}
-    changed_since: list[Path] = []
-    for path in sorted(before.keys() | after.keys()):
-        if before.get(path) in (after.get(path), current.get(path)):
-            continue
-        if current.get(path) == after.get(path):
-            changes[path] = before.get(path)
-        else:
-            changed_since.append(path)
-    if changed_since or not changes:
-        detail = (
-            "these files have changed since then: "
-            + ", ".join(path.as_posix() for path in changed_since)
-            if changed_since
-            else "the game folder no longer matches that state"
-        )
-        raise GitError(
-            f"Going back to the previous SPT version did not work: {detail}",
-            changed_since,
-        )
-    return apply_change(
-        repo,
-        "going back to the previous SPT version",
-        [Step(message=f'{UNDO_SUBJECT_PREFIX}{change.subject}"', changes=changes)],
-        write_error=SptReleaseWriteError,
-        subject="game files",
-    )[-1]
-
-
-def _is_version_change(subject: str) -> bool:
-    """Return whether ``subject`` belongs to a change of the SPT program set."""
-    return subject.startswith(SPT_COMMIT_PREFIX) or subject == GAME_FILES_SNAPSHOT

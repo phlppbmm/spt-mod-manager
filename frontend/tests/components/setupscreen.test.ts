@@ -2,7 +2,7 @@
  * Component tests for the first-run setup card.
  *
  * Setup: `SetupScreen` is mounted with a folder picker and a link opener that
- * are stubbed, and with canned answers for `init_game_dir`. Assertions read the
+ * are stubbed, and with canned answers for `init_game_dir` and `adopt_mod`. Assertions read the
  * rendered card, the payload the real `$lib/api/client` produced and the path
  * the card handed on. Reason: the card turns four different backend failures
  * into four different offers to the player, and only the mounted component
@@ -20,6 +20,7 @@ import type { InitResult } from '$lib/api/client';
 
 import SetupScreen from '$lib/components/SetupScreen.svelte';
 import { apiError } from '../support/errors';
+import { modInfo } from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -44,6 +45,7 @@ function initResult(overrides: Partial<InitResult> = {}): InitResult {
 		warnings: [],
 		pre_existing_mods: [],
 		adopted: [],
+		not_adopted: [],
 		...overrides
 	};
 }
@@ -204,6 +206,7 @@ describe('adopting the mods that are already there', () => {
 			'init_game_dir',
 			initResult({ pre_existing_mods: ['Alpha', 'Beta', 'Gamma'] })
 		);
+		rpc.returns('adopt_mod', { mod: modInfo(), files: [] });
 	}
 
 	it('offers every found mod preselected', async () => {
@@ -219,71 +222,93 @@ describe('adopting the mods that are already there', () => {
 		expect(screen.getByRole('checkbox', { name: 'Beta' })).toBeChecked();
 	});
 
-	it('sends only the mods that are still ticked', async () => {
+	it('adopts each mod that is still ticked, and no other', async () => {
 		const user = userEvent.setup();
 		stubCandidates();
-		mount('/games/SPT');
+		const ready = mount('/games/SPT');
 
 		await user.click(screen.getByRole('button', { name: 'Continue' }));
 		await user.click(await screen.findByRole('checkbox', { name: 'Beta' }));
 
 		expect(screen.getByRole('button', { name: 'Adopt 2 of 3 and finish' })).toBeInTheDocument();
 
-		rpc.returns('init_game_dir', initResult({ game_dir: '/games/SPT' }));
 		await user.click(screen.getByRole('button', { name: 'Adopt 2 of 3 and finish' }));
 
-		expect(rpc.payloads('init_game_dir').at(-1)).toEqual({
-			path: '/games/SPT',
-			adopt: ['Alpha', 'Gamma'],
-			spt_version: null
+		await vi.waitFor(() => {
+			expect(ready).toEqual(['/games/SPT']);
 		});
+		expect(rpc.payloads('adopt_mod')).toEqual([
+			{ path: '/games/SPT', target: 'Alpha' },
+			{ path: '/games/SPT', target: 'Gamma' }
+		]);
+		expect(rpc.payloads('init_game_dir')).toHaveLength(1);
 	});
 
 	it('adopts nothing when every mod was unticked', async () => {
 		const user = userEvent.setup();
 		stubCandidates();
-		mount('/games/SPT');
+		const ready = mount('/games/SPT');
 
 		await user.click(screen.getByRole('button', { name: 'Continue' }));
 		for (const name of ['Alpha', 'Beta', 'Gamma']) {
 			await user.click(await screen.findByRole('checkbox', { name }));
 		}
-
-		rpc.returns('init_game_dir', initResult());
 		await user.click(screen.getByRole('button', { name: 'Adopt 0 of 3 and finish' }));
 
-		expect(rpc.payloads('init_game_dir').at(-1)).toEqual({
-			path: '/games/SPT',
-			adopt: false,
-			spt_version: null
+		await vi.waitFor(() => {
+			expect(ready).toEqual(['/games/SPT']);
 		});
+		expect(rpc.payloads('adopt_mod')).toEqual([]);
+		expect(rpc.payloads('init_game_dir')).toEqual([
+			{ path: '/games/SPT', adopt: false, spt_version: null }
+		]);
 	});
 
-	it('hands on the folder the backend reported, not the typed one', async () => {
+	it('works on and hands on the folder the backend reported, not the typed one', async () => {
 		const user = userEvent.setup();
 		stubCandidates();
 		const ready = mount('/games/spt');
 
 		await user.click(screen.getByRole('button', { name: 'Continue' }));
-		rpc.returns('init_game_dir', initResult({ game_dir: '/games/SPT' }));
 		await user.click(await screen.findByRole('button', { name: 'Adopt 3 of 3 and finish' }));
 
 		await vi.waitFor(() => {
 			expect(ready).toEqual(['/games/SPT']);
 		});
+		expect(rpc.payloads('adopt_mod')).toEqual(
+			['Alpha', 'Beta', 'Gamma'].map((target) => ({ path: '/games/SPT', target }))
+		);
 	});
 
-	it('reports a failed adoption without leaving the list', async () => {
+	it('reports each failed adoption with its reason and lets the player continue', async () => {
 		const user = userEvent.setup();
 		stubCandidates();
-		mount('/games/SPT');
+		const reasons: Record<string, string> = {
+			Alpha: 'The mod folder is read-only.',
+			Gamma: 'The folder is a link.'
+		};
+		rpc.handle('adopt_mod', (payload) => {
+			const { target } = payload as { target: string };
+			if (target in reasons) {
+				throw apiError(reasons[target], 'CONFLICT');
+			}
+			return { mod: modInfo({ name: target }), files: [] };
+		});
+		const ready = mount('/games/SPT');
 
 		await user.click(screen.getByRole('button', { name: 'Continue' }));
-		rpc.rejects('init_game_dir', apiError('The mod folder is read-only.', 'PERMISSION'));
 		await user.click(await screen.findByRole('button', { name: 'Adopt 3 of 3 and finish' }));
 
-		expect(await screen.findByText('The mod folder is read-only.')).toBeInTheDocument();
-		expect(screen.getByRole('button', { name: 'Adopt 3 of 3 and finish' })).toBeInTheDocument();
+		await screen.findByText('The mod folder is read-only.');
+		const entries = screen.getAllByRole('listitem').map((entry) => entry.textContent);
+		expect(entries).toHaveLength(2);
+		expect(entries[0]).toMatch(/Alpha.*The mod folder is read-only\./);
+		expect(entries[1]).toMatch(/Gamma.*The folder is a link\./);
+		expect(ready).toEqual([]);
+
+		await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+		expect(ready).toEqual(['/games/SPT']);
 	});
 
 	it('goes back to the folder input on request', async () => {

@@ -285,7 +285,7 @@ function holdOperations(outcome: Outcome): void {
 		`${pathOf(payload)} ${(payload as { name: string }).name}`;
 	hold('update_mod', outcome, (payload) => {
 		updated.add(keyOf(payload));
-		return { name: 'mod', version: '2.0.0', commit: 'c0ffee' };
+		return { name: 'mod', version: '2.0.0', commit: 'c0ffee', warnings: [] };
 	});
 	hold('disable_mod', outcome, (payload) => {
 		disabled.add(keyOf(payload));
@@ -350,6 +350,7 @@ beforeEach(() => {
 		commit: 'c0ffee',
 		spt_version: '4.1.0',
 		warnings: [],
+		not_adopted: [],
 		pre_existing_mods: [],
 		adopted: []
 	}));
@@ -674,7 +675,7 @@ describe('a catalog answer of the old folder that arrives after the switch', () 
 			await (pathOf(payload) === oldDir ? gate.opened : newCatalog);
 			return catalogOf(payload);
 		});
-		rpc.returns('update_mod', { name: 'mod', version: '2.0.0', commit: 'c0ffee' });
+		rpc.returns('update_mod', { name: 'mod', version: '2.0.0', commit: 'c0ffee', warnings: [] });
 		render(Page);
 		await screen.findByRole('heading', { name: 'Mods' });
 		await settle();

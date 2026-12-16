@@ -9,7 +9,6 @@ from blackbox.conftest import Connect
 from blackbox.driver import Sptmod
 from blackbox.game import GameFolder, build_game
 from blackbox.json_values import as_object
-from blackbox.known_bugs import known_bug
 from blackbox.layouts import SPT_41
 
 
@@ -145,7 +144,6 @@ def _assert_no_leftovers(sptmod: Sptmod) -> None:
         pytest.param(
             _assert_no_leftovers,
             id="leaves-no-bookkeeping",
-            marks=known_bug("xje", "a failed setup leaves its .gitignore in the game folder"),
         ),
     ],
 )

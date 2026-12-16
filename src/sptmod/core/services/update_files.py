@@ -36,8 +36,8 @@ class FileUpdate:
         changes: The files to write and, mapped to ``None``, to delete.
         dropped: Files the new version does not ship that stay in place,
             because they belong to somebody else from now on.
-        carried: Edited settings that replace the default of the new version
-            at their new place.
+        carried: Edited settings that replace the default of the new version,
+            at their new place or under a mod that ships the same default.
         warnings: What the player should know about their settings.
     """
 
@@ -67,14 +67,14 @@ def plan_file_update(
     ]
     lost = [file for file in edited if file in gone and file not in passed_on]
     places = _new_places(lost, [file for file in shipped if file not in owned], layout)
-    # The same default under settings edited for the mod on top.
-    left = [file for file in agreed_files(ledger, mod, shipped) if shipped[file].blob != ledger.tree[file].blob]
+    # Settings edited for a mod on top that came with the same default.
+    joined = [file for file in agreed_files(ledger, mod, shipped) if shipped[file].blob != ledger.tree[file].blob]
 
     changes: dict[Path, TreeEntry | None] = {
         file: layer.entry if (layer := beneath[file]) else None for file in gone
     }
     changes.update({file: owned[file].entry for file in passed_on})
-    changes.update({file: entry for file, entry in shipped.items() if file not in kept and file not in left})
+    changes.update({file: entry for file, entry in shipped.items() if file not in kept})
     return FileUpdate(
         changes=changes,
         dropped=[
@@ -85,7 +85,8 @@ def plan_file_update(
             new: TreeEntry(shipped[new].mode, owned[old].entry.blob)
             for old, new in places.items()
             if shipped[new].blob != owned[old].entry.blob
-        },
+        }
+        | {file: ledger.tree[file] for file in joined},
         warnings=[
             *(
                 _warning(mod, file, "keeps your settings, the new version ships other defaults for it")

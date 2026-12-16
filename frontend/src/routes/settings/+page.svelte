@@ -23,8 +23,11 @@
 		listModSets,
 		listSptReleases,
 		planFikaInstall,
+		planRestoreSetup,
+		planSptUndo,
 		removeLocalSource,
 		renameModSet,
+		restoreSetup,
 		revertSptUpdate,
 		setFikaSettings,
 		type ExportFormat,
@@ -36,6 +39,7 @@
 		type LocalSourceInfo,
 		type ModSet,
 		type OfferedMod,
+		type RestoreSetupPlan,
 		type SptReleaseInfo,
 		type SptReleaseList
 	} from '$lib/api/client';
@@ -56,8 +60,10 @@
 		modCheckView,
 		needsModCheck,
 		releaseState,
+		undoView,
 		type ChangeKind,
-		type ModCheck
+		type ModCheck,
+		type UndoLookup
 	} from '$lib/spt';
 	import {
 		applyTheme,
@@ -66,6 +72,7 @@
 		savePreference,
 		type ThemePreference
 	} from '$lib/theme';
+	import { warningMessages } from '$lib/warnings';
 	import { appVersion, checkForUpdate, installUpdate, restartApp } from '$lib/updater';
 	import {
 		describe,
@@ -165,13 +172,23 @@
 	let sptBusy = $state(false);
 	let sptProgress: ProgressEvent | null = $state(null);
 	let pendingKind: ChangeKind | null = $state(null);
+	let undoLookup = $state<UndoLookup>({ kind: 'pending' });
+	let undoLookups = 0;
 	let pendingRelease: SptReleaseInfo | null = $state(null);
 	let modCheck: ModCheck | null = $state(null);
 	let allowIncompatible = $state(false);
 
+	let setupPlan: RestoreSetupPlan | null = $state(null);
+	let confirmingRestore = $state(false);
+	let restoreBusy = $state(false);
+	let restoreNote = $state('');
+	let restoreError = $state('');
+
 	const currentVersion = $derived(installedVersion());
+	const undoPlan = $derived(undoLookup.kind === 'ready' ? undoLookup.plan : null);
+	const undoCheck = $derived(pendingKind === 'undo' ? undoView(undoLookup) : null);
 	const confirmation = $derived(
-		pendingKind === null ? null : confirmationFor(pendingRelease, currentVersion, pendingKind)
+		pendingKind === null ? null : confirmationFor(pendingRelease, currentVersion, pendingKind, undoPlan)
 	);
 	const modVerdict = $derived(modCheck === null ? null : modCheckView(modCheck));
 
@@ -189,6 +206,8 @@
 		path = loadGameDir();
 		void readVersion();
 		void loadReleases();
+		void loadUndoPlan();
+		void loadSetupPlan();
 		void loadSets();
 		void loadLocalSources();
 		void loadFika();
@@ -331,7 +350,10 @@
 		});
 		try {
 			const result = await installLocalSource(path, folder, mod, operationId);
-			localNote = `${result.mod.name} ${result.mod.version} is installed.`;
+			localNote = [
+				`${result.mod.name} ${result.mod.version} is installed.`,
+				...warningMessages([result])
+			].join(' ');
 			localSources = await listLocalSources(path);
 		} catch (cause) {
 			localError = cause instanceof Error ? cause.message : String(cause);
@@ -512,9 +534,12 @@
 			fikaProgress = event;
 		});
 		try {
-			await installMod(path, target.server_mod_id, null, false, operationId);
-			await installMod(path, target.client_mod_id, null, false, operationId);
-			fikaNote = 'Fika is installed: the server mod and the client plugin.';
+			const server = await installMod(path, target.server_mod_id, null, false, operationId);
+			const plugin = await installMod(path, target.client_mod_id, null, false, operationId);
+			fikaNote = [
+				'Fika is installed: the server mod and the client plugin.',
+				...warningMessages([...server.installed, ...plugin.installed])
+			].join(' ');
 		} catch (cause) {
 			fikaError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -611,9 +636,10 @@
 		hostBusy = true;
 		hostError = '';
 		const failed: string[] = [];
+		const warnings: string[] = [];
 		for (const { name, target } of installTargets(set, hostMissing)) {
 			try {
-				await installMod(path, target);
+				warnings.push(...warningMessages((await installMod(path, target)).installed));
 			} catch (cause) {
 				failed.push(`${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
 			}
@@ -625,6 +651,7 @@
 		}
 		hostMissing = [];
 		await applyHostSet(set.name, false);
+		hostNote = [hostNote, ...warnings].join(' ').trim();
 	}
 
 	async function runRename(): Promise<void> {
@@ -724,11 +751,84 @@
 		}
 	}
 
+	/**
+	 * Look up what an undo would take back, dropping what was known before.
+	 * Only the answer to the newest lookup counts.
+	 */
+	async function loadUndoPlan(): Promise<void> {
+		if (path === null) {
+			return;
+		}
+		undoLookups += 1;
+		const current = undoLookups;
+		undoLookup = { kind: 'pending' };
+		let answer: UndoLookup;
+		try {
+			answer = { kind: 'ready', plan: await planSptUndo(path) };
+		} catch {
+			answer = { kind: 'failed' };
+		}
+		if (current === undoLookups) {
+			undoLookup = answer;
+		}
+	}
+
+	/** Look up what going back to the setup would change; false when that failed. */
+	async function loadSetupPlan(): Promise<boolean> {
+		if (path === null) {
+			return false;
+		}
+		try {
+			setupPlan = await planRestoreSetup(path);
+			return true;
+		} catch (cause) {
+			restoreError = cause instanceof Error ? cause.message : String(cause);
+			return false;
+		}
+	}
+
+	/** The dialog only ever shows a plan that was looked up for it. */
+	async function askRestore(): Promise<void> {
+		restoreBusy = true;
+		restoreNote = '';
+		restoreError = '';
+		confirmingRestore = (await loadSetupPlan()) && setupPlan?.available === true;
+		restoreBusy = false;
+	}
+
+	async function runRestore(): Promise<void> {
+		confirmingRestore = false;
+		if (path === null) {
+			return;
+		}
+		restoreBusy = true;
+		try {
+			const result = await restoreSetup(path);
+			invalidate(path);
+			restoreNote =
+				result.notice === '' ? 'The game folder is as it was at setup.' : result.notice;
+			void loadReleases();
+			void loadUndoPlan();
+			await loadSetupPlan();
+		} catch (cause) {
+			restoreError = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			restoreBusy = false;
+		}
+	}
+
+	function profileName(file: string): string {
+		return (file.split(/[\\/]/).at(-1) ?? file).replace(/\.json$/, '');
+	}
+
 	function ask(release: SptReleaseInfo | null, kind: ChangeKind): void {
 		pendingRelease = release;
 		pendingKind = kind;
 		modCheck = null;
 		allowIncompatible = false;
+		if (kind === 'undo') {
+			void loadUndoPlan();
+		}
 		if (needsModCheck(release, kind)) {
 			void checkInstalledMods(release.version);
 		}
@@ -787,6 +887,7 @@
 		} finally {
 			sptBusy = false;
 			sptProgress = null;
+			void loadUndoPlan();
 		}
 	}
 
@@ -969,6 +1070,32 @@
 					<div class="row">
 						<button type="button" onclick={changePath}>Change path</button>
 					</div>
+					{#if setupPlan?.available}
+						<p class="note">
+							sptmod recorded this folder when it was set up. You can go back to exactly
+							that state; nothing earlier can be restored.
+						</p>
+					{/if}
+					<div class="row">
+						<button
+							type="button"
+							disabled={restoreBusy || sptBusy || setupPlan?.available === false}
+							onclick={() => void askRestore()}
+						>
+							Go back to the state at setup
+						</button>
+						{#if restoreBusy}
+							<span class="note">Working…</span>
+						{:else if setupPlan?.available === false}
+							<span class="note">{setupPlan.reason}</span>
+						{/if}
+					</div>
+					{#if restoreNote !== ''}
+						<p class="note">{restoreNote}</p>
+					{/if}
+					{#if restoreError !== ''}
+						<p class="error-text">{restoreError}</p>
+					{/if}
 				{/if}
 			</section>
 
@@ -1081,9 +1208,16 @@
 					{/if}
 
 					<div class="row">
-						<button type="button" disabled={sptBusy} onclick={() => ask(null, 'undo')}>
+						<button
+							type="button"
+							disabled={sptBusy || undoPlan?.available === false}
+							onclick={() => ask(null, 'undo')}
+						>
 							Undo the last SPT change
 						</button>
+						{#if undoPlan?.available === false}
+							<span class="note">{undoPlan.reason}</span>
+						{/if}
 					</div>
 				{/if}
 			</section>
@@ -1586,6 +1720,9 @@
 {#if confirmation !== null}
 	<Dialog title={confirmation.title} onclose={closeConfirmation}>
 		<p>{confirmation.body}</p>
+		{#if undoCheck !== null && undoCheck.message !== ''}
+			<p class={undoLookup.kind === 'pending' ? 'note' : 'warn-text'}>{undoCheck.message}</p>
+		{/if}
 		{#if modVerdict !== null}
 			<p class={modVerdict.tone === 'warn' ? 'warn-text' : 'note'}>{modVerdict.message}</p>
 			{#if modVerdict.incompatible.length > 0}
@@ -1609,7 +1746,7 @@
 			<button
 				type="button"
 				class="btn-primary"
-				disabled={confirmBlocked(modVerdict, allowIncompatible)}
+				disabled={undoCheck?.blocked || confirmBlocked(modVerdict, allowIncompatible)}
 				onclick={() => void runPending()}
 			>
 				Continue
@@ -1617,6 +1754,43 @@
 		{/snippet}
 	</Dialog>
 {/if}
+
+{#if confirmingRestore && setupPlan !== null}
+	<Dialog title="Go back to the state at setup?" onclose={() => (confirmingRestore = false)}>
+		<p>
+			Mods, settings, profiles and SPT itself become what they were
+			{setupPlan.date == null
+				? 'when you set up this folder'
+				: `on ${formatReleaseDate(setupPlan.date)}`}. Changes made since then are taken back.
+		</p>
+		{@render changes('These mods go:', setupPlan.mods_removed)}
+		{@render changes('These mods come back as they were:', setupPlan.mods_restored)}
+		{@render changes(
+			'These profiles change. A copy of each is put into the backups folder of the game first:',
+			setupPlan.profiles.map(profileName)
+		)}
+		{@render changes(
+			'These profiles were not there at setup and go. A copy of each is kept in the same folder:',
+			setupPlan.profiles_removed.map(profileName)
+		)}
+		{#snippet actions()}
+			<button type="button" class="btn-primary" onclick={() => void runRestore()}>
+				Go back
+			</button>
+		{/snippet}
+	</Dialog>
+{/if}
+
+{#snippet changes(title: string, names: string[])}
+	{#if names.length > 0}
+		<p>{title}</p>
+		<ul class="mod-verdict">
+			{#each names as name (name)}
+				<li>{name}</li>
+			{/each}
+		</ul>
+	{/if}
+{/snippet}
 
 {#if prompt !== null}
 	<Dialog

@@ -5,6 +5,7 @@
 	import ModTable from './ModTable.svelte';
 	import QuickTabs from './QuickTabs.svelte';
 	import SelectionBar from './SelectionBar.svelte';
+	import UnmanagedMods from './UnmanagedMods.svelte';
 	import {
 		browseCatalog,
 		disableMod,
@@ -14,10 +15,13 @@
 		listModSets,
 		listSptReleases,
 		saveModSet,
+		status,
 		updateMod,
 		type CatalogEntry,
+		type ManualMod,
 		type ModInfo,
-		type ModType
+		type ModType,
+		type UpdateModResponse
 	} from '$lib/api/client';
 	import {
 		categoriesOf,
@@ -60,17 +64,28 @@
 	import { setCommandMods, setSearchEnabled, setSubNav } from '$lib/shellstate';
 	import { updatableFromCatalog, type UpdateTarget } from '$lib/updateall';
 	import { cached, invalidate } from '$lib/viewcache';
+	import { warningMessages } from '$lib/warnings';
 
 	interface Props {
 		path: string;
 		refreshKey: number;
 		locked: boolean;
 		sptVersion: string | null;
+		/** What the last operations that worked still have to say. */
+		warnings?: string[];
 		onbusy: (busy: boolean) => void;
 		onupdatable: (targets: UpdateTarget[]) => void;
 	}
 
-	let { path, refreshKey, locked, sptVersion, onbusy, onupdatable }: Props = $props();
+	let {
+		path,
+		refreshKey,
+		locked,
+		sptVersion,
+		warnings = $bindable([]),
+		onbusy,
+		onupdatable
+	}: Props = $props();
 
 	const restored = getFilter();
 
@@ -82,6 +97,8 @@
 	let favorites: number[] = $state([]);
 	let entries: CatalogEntry[] = $state([]);
 	let mods: ModInfo[] = $state([]);
+	let unmanaged: ManualMod[] = $state([]);
+	let unmanagedError = $state('');
 	let loading = $state(false);
 	let error = $state('');
 	let bulkError = $state('');
@@ -97,6 +114,7 @@
 	let reportedBusy = false;
 	let requestId = 0;
 	let releaseRequestId = 0;
+	let unmanagedRequestId = 0;
 	let seenRefreshKey: number | null = null;
 	let now = $state(Date.now());
 
@@ -140,6 +158,12 @@
 		setSubNav([], null);
 		const unsubscribeFilter = subscribeFilter(adopt);
 		const stopOperations = subscribeOperations((next) => {
+			if (
+				(next.running && !operations.running) ||
+				next.rows.length > operations.rows.length
+			) {
+				warnings = [];
+			}
 			operations = next;
 			if (changesMods(next) !== reportedBusy) {
 				reportedBusy = !reportedBusy;
@@ -150,6 +174,7 @@
 			stopOperations();
 			requestId += 1;
 			releaseRequestId += 1;
+			unmanagedRequestId += 1;
 			setSearchEnabled(false);
 			setSubNav([], null);
 			setCommandMods([]);
@@ -226,10 +251,47 @@
 		void load(path, judgedVersion);
 	});
 
+	// Runs after the effect above, which drops the cached status once it is stale.
+	$effect(() => {
+		void loadUnmanaged(path, refreshKey);
+	});
+
 	$effect(() => {
 		const gameDir = path;
 		untrack(() => void loadInstallable(gameDir));
 	});
+
+	async function loadUnmanaged(gameDir: string, _refreshKey: number): Promise<void> {
+		const request = ++unmanagedRequestId;
+		const view = cached(gameDir, 'status', [], () => status(gameDir));
+		if (view.value !== undefined) {
+			unmanaged = view.value.manual_mods;
+		}
+		unmanagedError = '';
+		try {
+			const report = await view.refresh();
+			if (request === unmanagedRequestId) {
+				unmanaged = report.manual_mods;
+			}
+		} catch (cause) {
+			if (request === unmanagedRequestId) {
+				unmanagedError = cause instanceof Error ? cause.message : String(cause);
+			}
+		}
+	}
+
+	function onAdopted(gameDir: string, target: string): void {
+		if (path === gameDir) {
+			unmanaged = unmanaged.filter((mod) => mod.path !== target);
+		}
+	}
+
+	/** Operations on different mods overlap, so each adds to what the others said. */
+	function addWarnings(gameDir: string, messages: string[]): void {
+		if (path === gameDir) {
+			warnings = [...new Set([...warnings, ...messages])];
+		}
+	}
 
 	/**
 	 * The versions the compatibility pill can offer. A release source that
@@ -321,14 +383,19 @@
 		void cached(path, 'list_favorites', [], () => Promise.resolve(ids)).refresh();
 	}
 
-	function runOne(gameDir: string, id: BulkActionId, name: string): Promise<unknown> {
+	async function runOne(
+		gameDir: string,
+		id: BulkActionId,
+		name: string,
+		updated: UpdateModResponse[]
+	): Promise<void> {
 		if (id === 'enable') {
-			return enableMod(gameDir, name);
+			await enableMod(gameDir, name);
+		} else if (id === 'disable') {
+			await disableMod(gameDir, name);
+		} else {
+			updated.push(await updateMod(gameDir, name));
 		}
-		if (id === 'disable') {
-			return disableMod(gameDir, name);
-		}
-		return updateMod(gameDir, name);
 	}
 
 	async function saveAsSet(): Promise<void> {
@@ -367,16 +434,18 @@
 		}
 		const gameDir = path;
 		bulkError = '';
+		const updated: UpdateModResponse[] = [];
 		try {
 			const result = await runBulk(
 				action.names,
-				(name) => runOne(gameDir, id, name),
+				(name) => runOne(gameDir, id, name, updated),
 				(progress) => (bulkProgress = progress)
 			);
 			if (path === gameDir) {
 				bulkError = result.failed
 					.map((failure) => `${failure.name}: ${failure.message}`)
 					.join(' · ');
+				warnings = warningMessages(updated);
 				selected = new Set();
 			}
 			reportChange(gameDir);
@@ -416,6 +485,28 @@
 		<p class="error-text">Some mods could not be changed. {bulkError}</p>
 	{/if}
 
+	{#if warnings.length > 0}
+		<div class="warnings">
+			{#each warnings as warning, index (index)}
+				<p class="warn-text">{warning}</p>
+			{/each}
+			<button type="button" class="btn-sm" onclick={() => (warnings = [])}>Got it</button>
+		</div>
+	{/if}
+
+	{#if unmanagedError !== ''}
+		<p class="error-text">Mods that are not managed yet cannot be listed. {unmanagedError}</p>
+	{/if}
+
+	{#if unmanaged.length > 0}
+		<UnmanagedMods
+			{path}
+			mods={unmanaged}
+			locked={locked || changesMods(operations)}
+			onadopted={onAdopted}
+		/>
+	{/if}
+
 	{#if selected.size > 0}
 		<SelectionBar
 			count={selected.size}
@@ -442,6 +533,7 @@
 		onselect={(next) => (selected = next)}
 		onfavorite={onFavorites}
 		{busyIds}
+		onwarnings={addWarnings}
 	/>
 </section>
 
@@ -484,6 +576,11 @@
 		flex-direction: column;
 		gap: var(--space-3);
 		margin-bottom: var(--space-4);
+	}
+
+	.warnings {
+		margin-bottom: var(--space-4);
+		overflow-wrap: anywhere;
 	}
 
 	.sets {

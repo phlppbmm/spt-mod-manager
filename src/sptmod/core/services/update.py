@@ -23,6 +23,7 @@ from sptmod.core.conflicts import (
     check_dll_duplicates,
     check_file_conflicts,
     check_spt_compat,
+    report_settings_left_out,
 )
 from sptmod.core.errors import (
     ConflictError,
@@ -31,7 +32,6 @@ from sptmod.core.errors import (
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
 from sptmod.core.forge.download import dropping_unusable_download
 from sptmod.core.game_dir import (
-    GameLayout,
     detect_layout,
     resolve_spt_version,
 )
@@ -48,15 +48,15 @@ from sptmod.core.modmeta import (
     ModMeta,
     build_trailers,
 )
-from sptmod.core.ownership import SNAPSHOT_PREFIX, handover_trailers, read_ledger
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, handover_trailers, present_ledger
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
     InstallStep,
     blocked_message,
-    current_mods,
     for_game_layout,
     layout_sources,
+    mods_in,
     prefixed_progress,
     report_step,
     required_spt_version,
@@ -68,10 +68,12 @@ from sptmod.core.services.install_archive import (
 from sptmod.core.services.install_forge import (
     download_entry,
 )
+from sptmod.core.services.removal import secure_unmanaged
 from sptmod.core.services.state import (
     check_installable,
     ensure_installable,
     list_mods,
+    read_history,
 )
 from sptmod.core.services.update_files import agreed_files, plan_file_update
 from sptmod.core.workspace import (
@@ -176,7 +178,8 @@ def check_updates(
     mod, identified by its ``Mod-Forge-Id``. Active mods without one are
     reported as ``skipped`` instead of being queried, also when a Forge mod has
     the same name: that may be a fork of the player's own. ``names`` restricts
-    the query to those mods, matched case-insensitively.
+    the report to those mods, matched case-insensitively; the query still covers
+    all of them, because any active mod can block an update.
 
     The report keeps the four answers of the endpoint apart, so a caller can
     show blocked updates and mods without a version for the installed SPT
@@ -281,10 +284,12 @@ def _query_updates(
     client: ForgeClient,
 ) -> UpdatesReport:
     version = required_spt_version(path)
-    active = list_mods(path)
-    if names is not None:
-        tracked = list_mods(path, include_all=True)
-        active = [resolve_active_mod(tracked, name) for name in names]
+    tracked = list_mods(path, include_all=True)
+    active = [mod for mod in tracked if mod.state in ACTIVE_STATES]
+    named = active if names is None else [resolve_active_mod(tracked, name) for name in names]
+    wanted = {mod.name for mod in named}
+    # Should two mods share a Forge ID, the answer is about the one asked for.
+    active.sort(key=lambda mod: mod.name in wanted)
 
     identified: dict[str, ModInfo] = {}
     skipped: list[str] = []
@@ -294,12 +299,20 @@ def _query_updates(
         else:
             skipped.append(mod.name)
 
-    if not identified:
+    skipped = [name for name in skipped if name in wanted]
+    if wanted <= set(skipped):
         return UpdatesReport(spt_version=version, skipped=skipped)
     result = client.updates(
         [(forge_id, mod.version) for forge_id, mod in identified.items()], version
     )
-    return _updates_report(result, identified, skipped)
+    report = _updates_report(result, identified, skipped)
+    return replace(
+        report,
+        available=[entry for entry in report.available if entry.name in wanted],
+        blocked=[entry for entry in report.blocked if entry.name in wanted],
+        up_to_date=[name for name in report.up_to_date if name in wanted],
+        incompatible=[entry for entry in report.incompatible if entry.name in wanted],
+    )
 
 
 def _updates_report(
@@ -366,7 +379,7 @@ def _apply_update(
 ) -> UpdateResult:
     game_layout = detect_layout(path)
     repo = Repo(path)
-    mod = resolve_active_mod(current_mods(repo), name)
+    mod = resolve_active_mod(mods_in(read_history(repo)), name)
     check_installable(repo)
 
     report = _query_updates(path, [mod.name], client)
@@ -408,17 +421,17 @@ def _apply_update(
         )
 
         with game_lock(path, f"updating {mod.name}", reporter):
-            ensure_installable(repo)
-            same = [known for known in current_mods(repo) if known.name == mod.name]
-            mod = resolve_active_mod(same, mod.name)
+            ledger = present_ledger(repo, game_layout, ensure_installable(repo))
+            mod = resolve_active_mod(
+                [known for known in mods_in(ledger.commits) if known.name == mod.name], mod.name
+            )
 
             report_step(
                 reporter, InstallStep.CONFLICTS, "checking conflicts and dependencies"
             )
-            ledger = read_ledger(repo, game_layout)
             shipped = record_files(repo, layout_sources(layout))
             warnings = _check_update_conflicts(
-                repo, game_layout, layout, meta, mod, force, agreed_files(ledger, mod.name, shipped)
+                repo, ledger, layout, meta, mod, force, agreed_files(ledger, mod.name, shipped)
             )
 
             files = plan_file_update(
@@ -426,9 +439,9 @@ def _apply_update(
                 game_layout,
                 mod.name,
                 shipped,
-                {other.name for other in list_mods(path)} - {mod.name},
+                {other.name for other in mods_in(ledger.commits) if other.state in ACTIVE_STATES} - {mod.name},
             )
-            warnings.extend(files.warnings)
+            warnings.extend([*files.warnings, *report_settings_left_out(layout.settings)])
             report_step(
                 reporter, InstallStep.COPY, f"copying {len(layout.files)} files"
             )
@@ -448,13 +461,20 @@ def _apply_update(
                 guid=meta.guid,
                 source=candidate.link,
             )
+            secured = secure_unmanaged(repo, game_layout, ledger, mod.name, shipped)
             steps = [
                 Step(
                     message=f"mod: {mod.name} {mod.version} → {candidate.new_version}",
                     trailers={
                         **build_trailers(draft),
                         TRAILER_MOD_PREVIOUS_VERSION: mod.version,
-                        **handover_trailers(ledger, mod.name, files.changes, dropped=files.dropped),
+                        **handover_trailers(
+                            ledger,
+                            mod.name,
+                            files.changes,
+                            leaving=secured.changes if secured else None,
+                            dropped=files.dropped,
+                        ),
                     },
                     changes=files.changes,
                 )
@@ -463,11 +483,12 @@ def _apply_update(
                 # On their own, so the new defaults stay known as such.
                 steps.append(
                     Step(
-                        message=f"{SNAPSHOT_PREFIX}settings of {mod.name} moved",
+                        message=f"{SNAPSHOT_PREFIX}settings of {mod.name} carried over",
                         changes=files.carried,
                     )
                 )
-            commit_hash = apply_change(repo, f"updating {mod.name}", steps)[0]
+            before = [secured] if secured else []
+            commit_hash = apply_change(repo, f"updating {mod.name}", [*before, *steps], present=ledger)[len(before)]
 
     report_step(
         reporter,
@@ -487,7 +508,7 @@ def _apply_update(
 
 def _check_update_conflicts(
     repo: Repo,
-    game_layout: GameLayout,
+    ledger: Ledger,
     layout: ArchiveLayout,
     meta: ModMeta,
     mod: ModInfo,
@@ -502,20 +523,20 @@ def _check_update_conflicts(
     """
     active = [
         other
-        for other in current_mods(repo)
+        for other in mods_in(ledger.commits)
         if other.state in ACTIVE_STATES and other.name != mod.name
     ]
     findings = apply_force(
         [
             *[
                 finding
-                for finding in check_file_conflicts(repo, layout.files)
+                for finding in check_file_conflicts(repo, layout.files, ledger)
                 if finding.mod != mod.name and finding.path not in agreed
             ],
             *check_dll_duplicates(repo.path, layout.files),
             *check_dependencies(active, meta),
             *check_spt_compat(
-                resolve_spt_version(game_layout, repo) or "", meta.spt_range
+                resolve_spt_version(detect_layout(repo.path), repo) or "", meta.spt_range
             ),
         ],
         force,

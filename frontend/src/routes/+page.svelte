@@ -14,7 +14,8 @@
 		updateMod,
 		type LaunchStatus,
 		type StatusReport,
-		type SyncCatalogResponse
+		type SyncCatalogResponse,
+		type UpdateModResponse
 	} from '$lib/api/client';
 	import { ApiError, subscribe, type ProgressEvent } from '$lib/api/transport';
 	import { forgetGameDir, loadGameDir, saveGameDir } from '$lib/gamedir';
@@ -31,6 +32,7 @@
 	import { setGameDir } from '$lib/shellstate';
 	import { runUpdates, summarize, type UpdateTarget } from '$lib/updateall';
 	import { cached } from '$lib/viewcache';
+	import { warningMessages } from '$lib/warnings';
 
 	type Phase = 'checking' | 'setup' | 'ready' | 'unreachable';
 
@@ -57,6 +59,7 @@
 		return updateProgress === null ? label : `${label} — ${updateProgress.message}`;
 	});
 	let rowsBusy = $state(false);
+	let warnings: string[] = $state([]);
 	let gameStatus: LaunchStatus | null = $state(null);
 
 	onMount(() => {
@@ -194,6 +197,7 @@
 		updatesChecked = false;
 		rowsBusy = false;
 		syncNote = '';
+		warnings = [];
 		path = gameDir;
 		phase = 'ready';
 		autoSync(gameDir);
@@ -262,12 +266,14 @@
 		}
 		const gameDir = path;
 		const targets = candidates;
+		const updated: UpdateModResponse[] = [];
 		updatingAll = true;
 		syncNote = '';
 		syncNoteSuccess = false;
 		try {
 			const result = await runUpdates(targets, {
-				update: (name, operationId) => updateOne(gameDir, name, operationId),
+				update: async (name, operationId) =>
+					updated.push(await updateOne(gameDir, name, operationId)),
 				onProgress: (index, total, name) => {
 					updateIndex = index;
 					updateTotal = total;
@@ -280,6 +286,7 @@
 					result.failed.some((failure) => failure.name === target.name)
 				);
 				syncNote = summarize(result);
+				warnings = warningMessages(updated);
 			}
 			reportChange(gameDir);
 		} finally {
@@ -289,12 +296,16 @@
 		}
 	}
 
-	async function updateOne(gameDir: string, name: string, operationId: string): Promise<void> {
+	async function updateOne(
+		gameDir: string,
+		name: string,
+		operationId: string
+	): Promise<UpdateModResponse> {
 		const unsubscribe = await subscribe(operationId, (event) => {
 			updateProgress = event;
 		});
 		try {
-			await updateMod(gameDir, name, false, operationId);
+			return await updateMod(gameDir, name, false, operationId);
 		} finally {
 			unsubscribe();
 			updateProgress = null;
@@ -369,6 +380,7 @@
 			{refreshKey}
 			{sptVersion}
 			locked={updatingAll || isGameUp(gameStatus)}
+			bind:warnings
 			onbusy={(busy) => (rowsBusy = busy)}
 			onupdatable={(targets) => {
 				candidates = targets;

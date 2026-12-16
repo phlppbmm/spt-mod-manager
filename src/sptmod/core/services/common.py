@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import Final
 
@@ -90,6 +91,10 @@ UNSET_DATE: Final = datetime.min
 # The subject of the snapshot securing game files an SPT update rewrote; both
 # the snapshot and the undo of a version change go by it.
 GAME_FILES_SNAPSHOT: Final = f"{SNAPSHOT_PREFIX}game files updated"
+# The subject of the snapshot that records the program files of a repository
+# from before they were tracked. They were there all along, so it is no
+# version change and nothing to undo.
+PROGRAM_FILES_SNAPSHOT: Final = f"{SNAPSHOT_PREFIX}program files recorded"
 
 
 def current_mods(repo: Repo) -> list[ModInfo]:
@@ -100,9 +105,14 @@ def current_mods(repo: Repo) -> list[ModInfo]:
     described by its youngest full mod commit while state, commit
     hash and date come from its youngest commit of any kind.
     """
+    return mods_in(repo.log())
+
+
+def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
+    """Return what :func:`current_mods` does for the history ``commits``, newest first."""
     heads: dict[str, CommitInfo] = {}
     described: dict[str, ModInfo] = {}
-    for commit in repo.log():
+    for commit in commits:
         name = commit.trailers.get(TRAILER_MOD, "")
         if not name:
             continue
@@ -200,12 +210,12 @@ def resolve_active_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
 
 def mod_prefixes(layout: GameLayout) -> tuple[Path, ...]:
     """Return the game-dir-relative paths mod content lives under."""
-    return (layout.mods_dir, PLUGINS_DIR)
+    return (layout.mods_dir, PLUGINS_DIR, CLIENT_PATCHERS_TARGET)
 
 
-def owned_prefixes(layout: GameLayout) -> tuple[Path, ...]:
-    """Return every game-dir-relative path a mod may own a directory under."""
-    return (*mod_prefixes(layout), CLIENT_PATCHERS_TARGET)
+# How many names it takes to tell which mod a file belongs to: the deepest mod
+# path, ``<runtime>/user/mods``, and the entry in it.
+_MOD_ENTRY_DEPTH: Final = 4
 
 
 def owning_mod_dir(entry: Path, layout: GameLayout) -> Path | None:
@@ -214,22 +224,37 @@ def owning_mod_dir(entry: Path, layout: GameLayout) -> Path | None:
     A file directly below a mod path -- a loose DLL in ``BepInEx/plugins/`` --
     belongs to no directory and yields ``None``.
     """
-    for prefix in owned_prefixes(layout):
-        if not entry.is_relative_to(prefix):
-            continue
-        top = prefix / entry.relative_to(prefix).parts[0]
-        return top if top != entry else None
-    return None
+    depth, top, _ = _place_of(entry, layout)
+    return top if len(entry.parts) > depth else None
 
 
-def mod_prefix_of(entry: Path, layout: GameLayout) -> Path | None:
-    """Return the mod path ``entry`` lies under, or ``None`` if SPT owns it."""
-    if is_spt_own_path(entry):
-        return None
-    return next(
-        (prefix for prefix in mod_prefixes(layout) if entry.is_relative_to(prefix)),
-        None,
-    )
+def mod_entry_of(file: Path, layout: GameLayout) -> Path | None:
+    """Return the mod folder or loose mod file ``file`` belongs to, if any.
+
+    SPT's own client files belong to none.
+    """
+    _, top, is_spt_own = _place_of(file, layout)
+    return None if is_spt_own else top
+
+
+def _place_of(file: Path, layout: GameLayout) -> tuple[int, Path | None, bool]:
+    """Return the entry right below a mod path ``file`` is or lies in.
+
+    With it come its depth and whether it is SPT's own. Asked for every file of
+    an installation, so the answer is remembered by the names that decide it.
+    """
+    return _place_of_names(file.parts[:_MOD_ENTRY_DEPTH], layout)
+
+
+@lru_cache(maxsize=16384)
+def _place_of_names(names: tuple[str, ...], layout: GameLayout) -> tuple[int, Path | None, bool]:
+    start = Path(*names)
+    for prefix in mod_prefixes(layout):
+        if start != prefix and start.is_relative_to(prefix):
+            depth = len(prefix.parts) + 1
+            entry = Path(*names[:depth])
+            return depth, entry, is_spt_own_path(entry)
+    return 0, None, False
 
 
 def layout_sources(layout: ArchiveLayout) -> dict[Path, Path]:

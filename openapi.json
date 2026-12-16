@@ -1984,6 +1984,44 @@
         }
       }
     },
+    "/api/plan_spt_undo": {
+      "post": {
+        "summary": "Plan Spt Undo",
+        "operationId": "plan_spt_undo_api_plan_spt_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanSptUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SptUndoPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/revert_spt_update": {
       "post": {
         "summary": "Revert Spt Update",
@@ -2005,6 +2043,82 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SptApplyResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plan_restore_setup": {
+      "post": {
+        "summary": "Plan Restore Setup",
+        "operationId": "plan_restore_setup_api_plan_restore_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRestoreSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreSetupPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/restore_setup": {
+      "post": {
+        "summary": "Restore Setup",
+        "operationId": "restore_setup_api_restore_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreSetupResult"
                 }
               }
             }
@@ -4254,6 +4368,14 @@
             },
             "title": "Adopted",
             "type": "array"
+          },
+          "not_adopted": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/NotAdoptedMod"
+            },
+            "title": "Not Adopted",
+            "type": "array"
           }
         },
         "required": [
@@ -5412,6 +5534,26 @@
         "title": "ModType",
         "type": "string"
       },
+      "NotAdoptedMod": {
+        "description": "A mod that was there at setup and cannot be managed, and why.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "title": "NotAdoptedMod",
+        "type": "object"
+      },
       "OfferedMod": {
         "description": "One mod a project folder offers, in its newest build.",
         "properties": {
@@ -5650,6 +5792,36 @@
           "mod_name"
         ],
         "title": "PlanProfileCleanupRequest",
+        "type": "object"
+      },
+      "PlanRestoreSetupRequest": {
+        "description": "Parameters of ``plan_restore_setup``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "PlanRestoreSetupRequest",
+        "type": "object"
+      },
+      "PlanSptUndoRequest": {
+        "description": "Parameters of ``plan_spt_undo``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "PlanSptUndoRequest",
         "type": "object"
       },
       "ProfileBinding": {
@@ -5959,6 +6131,112 @@
         ],
         "title": "ResidueCategory",
         "type": "string"
+      },
+      "RestoreSetupPlan": {
+        "description": "What going back to the state at setup would change.\n\n``available`` is false when the folder has no recorded state to go back\nto, and ``reason`` says why.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "mods_removed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Mods Removed",
+            "type": "array"
+          },
+          "mods_restored": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Mods Restored",
+            "type": "array"
+          },
+          "profiles": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "profiles_removed": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Profiles Removed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "RestoreSetupPlan",
+        "type": "object"
+      },
+      "RestoreSetupRequest": {
+        "description": "Parameters of ``restore_setup``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "RestoreSetupRequest",
+        "type": "object"
+      },
+      "RestoreSetupResult": {
+        "description": "Outcome of ``restore_setup``.",
+        "properties": {
+          "notice": {
+            "default": "",
+            "title": "Notice",
+            "type": "string"
+          },
+          "version": {
+            "default": "",
+            "title": "Version",
+            "type": "string"
+          },
+          "backups": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Backups",
+            "type": "array"
+          }
+        },
+        "title": "RestoreSetupResult",
+        "type": "object"
       },
       "RevertSptUpdateRequest": {
         "description": "Parameters of ``revert_spt_update``.",
@@ -6406,6 +6684,47 @@
           }
         },
         "title": "SptReleaseList",
+        "type": "object"
+      },
+      "SptUndoPlan": {
+        "description": "What undoing the last SPT change would take back.\n\n``available`` is false when there is nothing to undo, and ``reason`` says\nwhy. ``date`` is missing for an update made outside sptmod that is not\nsecured yet.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "from_version": {
+            "default": "",
+            "title": "From Version",
+            "type": "string"
+          },
+          "to_version": {
+            "default": "",
+            "title": "To Version",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "SptUndoPlan",
         "type": "object"
       },
       "StatusReport": {

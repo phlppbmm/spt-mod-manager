@@ -15,7 +15,7 @@ export interface RowOperation {
 
 export interface Operations {
 	syncing: boolean;
-	/** An "Update all" or a bulk run is going. */
+	/** An "Update all", a bulk run or an adoption is going. */
 	running: boolean;
 	rows: readonly RowOperation[];
 }

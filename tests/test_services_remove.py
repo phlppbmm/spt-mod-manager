@@ -13,12 +13,14 @@ from pathlib import Path
 import pytest
 
 from fixture_types import InstallCommit
+from game_sequences import capture
 from sptmod.core import game_dir, services
 from sptmod.core.errors import (
     AmbiguousModError,
     ConflictError,
     DirtyTreeError,
     GameRunningError,
+    ModFileWriteError,
     ModNotFoundError,
 )
 from sptmod.core.repo import Repo
@@ -224,3 +226,31 @@ def test_remove_mod_waits_for_a_lock_held_by_another_operation_then_succeeds(
     assert elapsed >= release_after * 0.5
     with game_lock(clean_repo.path, "the next operation", timeout=0.0):
         assert not services.list_mods(clean_repo.path)
+
+
+def test_remove_mod_from_a_read_only_folder_is_refused_with_everything_in_place(
+    clean_repo: Repo, install_commit: InstallCommit
+) -> None:
+    """remove_mod names the file it could not delete and leaves the mod installed.
+
+    One of the two folders of the mod takes no change, so the files of the
+    other one have to come back. Once it does, the removal works.
+    """
+    install_commit(
+        clean_repo,
+        "ModA",
+        files={"BepInEx/plugins/ModA/a.dll": "a", "SPT/user/mods/ModA/locked/b.js": "b"},
+    )
+    before = capture(clean_repo.path)
+    folder = clean_repo.path / "SPT/user/mods/ModA/locked"
+    folder.chmod(0o555)
+
+    try:
+        with pytest.raises(ModFileWriteError, match="SPT/user/mods/ModA/locked/b.js"):
+            services.remove_mod(clean_repo.path, "ModA")
+    finally:
+        folder.chmod(0o755)
+
+    assert not capture(clean_repo.path).differences(before)
+    services.remove_mod(clean_repo.path, "ModA")
+    assert not folder.exists()

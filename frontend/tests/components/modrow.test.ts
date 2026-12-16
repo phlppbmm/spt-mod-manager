@@ -22,7 +22,16 @@ import { invalidate } from '$lib/viewcache';
 
 import ModsView from '$lib/components/ModsView.svelte';
 import { apiError } from '../support/errors';
-import { catalogEntry, catalogMod, catalogVersion, modInfo } from '../support/factories';
+import {
+	catalogEntry,
+	catalogMod,
+	catalogVersion,
+	installResult,
+	modInfo,
+	statusReport,
+	updateResult,
+	warning
+} from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -53,6 +62,7 @@ const installedAlpha = modInfo({
 
 function stubView(catalog: CatalogEntry[], mods: ModInfo[]): void {
 	rpc.returns('browse_catalog', catalog);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', mods);
 	rpc.returns('list_favorites', { mod_ids: [] });
 }
@@ -236,6 +246,33 @@ describe('installing a mod', () => {
 		expect(payload.force).toBe(false);
 	});
 
+	it('shows what a successful install warns about, each warning once', async () => {
+		const user = userEvent.setup();
+		stubView([alpha], []);
+		rpc.returns('plan_mod_install', { spt_version: '4.1.0', entries: [] });
+		const shared = warning('Two mods ship common.dll.');
+		rpc.returns('install_mod', {
+			plan: { spt_version: '4.1.0', entries: [] },
+			installed: [
+				installResult({ warnings: [shared] }),
+				installResult({ warnings: [shared, warning('Alpha replaced files of Beta.')] })
+			],
+			operation_id: 'op'
+		});
+		mount();
+
+		await user.click(await screen.findByRole('button', { name: 'Install' }));
+		await user.click(
+			within(await screen.findByRole('dialog', { name: 'Install Alpha' })).getByRole('button', {
+				name: 'Install'
+			})
+		);
+
+		expect(await screen.findByText('Alpha replaced files of Beta.')).toBeInTheDocument();
+		expect(screen.getAllByText('Two mods ship common.dll.')).toHaveLength(1);
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
 	it('shows the failure message when the plan cannot be made', async () => {
 		const user = userEvent.setup();
 		stubView([alpha], []);
@@ -330,7 +367,7 @@ describe('updating a mod', () => {
 	it('updates by the install trailer name, not the Forge name', async () => {
 		const user = userEvent.setup();
 		stubView([outdated], [installedAlpha]);
-		rpc.returns('update_mod', { name: 'alpha-trailer', version: '1.0.0' });
+		rpc.returns('update_mod', updateResult({ name: 'alpha-trailer' }));
 		mount();
 
 		await user.click(await screen.findByRole('button', { name: 'Update' }));
@@ -338,6 +375,22 @@ describe('updating a mod', () => {
 		const [payload] = rpc.payloads('update_mod') as { name: string; force: boolean }[];
 		expect(payload.name).toBe('alpha-trailer');
 		expect(payload.force).toBe(false);
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('shows what a successful update warns about', async () => {
+		const user = userEvent.setup();
+		stubView([outdated], [installedAlpha]);
+		rpc.returns(
+			'update_mod',
+			updateResult({ warnings: [warning('Your edited settings were kept.')] })
+		);
+		mount();
+
+		await user.click(await screen.findByRole('button', { name: 'Update' }));
+
+		expect(await screen.findByText('Your edited settings were kept.')).toBeInTheDocument();
+		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
 	it('offers to update anyway after a refused update', async () => {
@@ -659,6 +712,7 @@ describe('favorites', () => {
 	it('takes a mod off the favorites again', async () => {
 		const user = userEvent.setup();
 		rpc.returns('browse_catalog', [alpha]);
+		rpc.returns('status', statusReport());
 		rpc.returns('list_mods', []);
 		rpc.returns('list_favorites', { mod_ids: [47] });
 		rpc.returns('set_favorite', { mod_ids: [] });

@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from conftest import clean_repo_at
 from fixture_types import InstallCommit
+from pe_builder import build_synthetic_exe
 from sptmod.cli import app
 from sptmod.core import services
 from sptmod.core.errors import (
@@ -26,7 +27,6 @@ from sptmod.core.errors import (
     NotAGameDirError,
 )
 from sptmod.core.game_dir import SPT_VERSION_CONFIG_KEY
-from sptmod.core.modmeta import InvalidMetadataError
 from sptmod.core.repo import Repo
 
 runner = CliRunner()
@@ -337,17 +337,24 @@ def test_adopt_bare_dll_needs_name_and_version_overrides(clean_repo: Repo) -> No
     assert "LooseMod" in {mod.name for mod in services.list_mods(clean_repo.path)}
 
 
-def test_adopt_bare_dll_without_version_override_raises_invalid_metadata(
-    clean_repo: Repo,
+@pytest.mark.parametrize(
+    ("content", "version"),
+    [(build_synthetic_exe("3.1.4"), "3.1.4"), (b"dll-bytes", "0.0.0")],
+    ids=["version-in-the-dll", "dll-without-a-version"],
+)
+def test_adopt_bare_dll_without_version_override_takes_the_version_of_the_dll(
+    clean_repo: Repo, content: bytes, version: str
 ) -> None:
-    """adopt_mod on a bare DLL without version_override raises InvalidMetadataError.
+    """A loose DLL is adopted under its file name without asking for a version.
 
-    Adopting BepInEx/plugins/LooseMod.dll without version_override raises InvalidMetadataError.
+    The version comes from the DLL itself, and 0.0.0 stands in where it names
+    none, so a player never has to look one up.
     """
-    (clean_repo.path / "BepInEx/plugins/LooseMod.dll").write_bytes(b"dll-bytes")
+    (clean_repo.path / "BepInEx/plugins/LooseMod.dll").write_bytes(content)
 
-    with pytest.raises(InvalidMetadataError):
-        services.adopt_mod(clean_repo.path, Path("BepInEx/plugins/LooseMod.dll"))
+    services.adopt_mod(clean_repo.path, Path("BepInEx/plugins/LooseMod.dll"))
+
+    assert [(mod.name, mod.version) for mod in services.list_mods(clean_repo.path)] == [("LooseMod", version)]
 
 
 def test_adopt_mod_works_on_a_dirty_tree(clean_repo: Repo) -> None:
@@ -395,25 +402,39 @@ def test_adopt_mod_raises_conflict_error_for_a_path_that_is_part_of_spt_itself(
     assert "part of SPT itself" in str(exc_info.value)
 
 
-def test_adopt_mod_raises_conflict_error_when_the_target_holds_no_untracked_files(
-    clean_repo: Repo,
-) -> None:
-    """A target that is already fully tracked but owned by no active mod
-    (a plain commit carrying no ``Mod`` trailer, unlike an install commit)
-    must be reported through the 'holds no untracked files' ConflictError,
-    distinct from the 'already provided by <mod>' one above."""
-    mod_dir = clean_repo.path / "BepInEx" / "plugins" / "TrackedMod"
-    mod_dir.mkdir(parents=True)
-    (mod_dir / "TrackedMod.dll").write_bytes(b"already-tracked-bytes")
-    clean_repo.commit(
-        "chore: track TrackedMod manually",
-        paths=[Path("BepInEx/plugins/TrackedMod/TrackedMod.dll")],
-    )
+def test_adopt_mod_takes_recorded_files_that_belong_to_no_mod(clean_repo: Repo) -> None:
+    """Files that were recorded without an owner can be adopted like any others.
 
-    with pytest.raises(ConflictError) as exc_info:
-        services.adopt_mod(clean_repo.path, mod_dir)
+    A forced install records what it replaces that way. The mod then owns them
+    completely: disabling takes them out, enabling brings them back. With an
+    owner the same folder is refused, as it is once the mod was adopted.
+    """
+    library = clean_repo.path / "BepInEx/plugins/TrackedMod/TrackedMod.dll"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"already-tracked-bytes")
+    clean_repo.commit("chore: track TrackedMod manually", paths=[library.relative_to(clean_repo.path)])
 
-    assert "no untracked files" in str(exc_info.value)
+    adopted = services.adopt_mod(clean_repo.path, library.parent)
+
+    assert adopted.files == [Path("BepInEx/plugins/TrackedMod/TrackedMod.dll")]
+    with pytest.raises(ConflictError, match="already provided by TrackedMod"):
+        services.adopt_mod(clean_repo.path, library.parent)
+    services.disable_mod(clean_repo.path, "TrackedMod")
+    assert not library.exists()
+    services.enable_mod(clean_repo.path, "TrackedMod")
+    assert library.read_bytes() == b"already-tracked-bytes"
+    assert clean_repo.is_clean()
+
+
+def test_adopt_mod_refuses_a_folder_without_any_file(clean_repo: Repo) -> None:
+    """An empty folder is no mod, and the message names it and adds no step."""
+    (clean_repo.path / "BepInEx/plugins/Hollow").mkdir(parents=True)
+    history = [commit.hash for commit in clean_repo.log()]
+
+    with pytest.raises(ConflictError, match="BepInEx/plugins/Hollow: it holds no files"):
+        services.adopt_mod(clean_repo.path, Path("BepInEx/plugins/Hollow"))
+
+    assert [commit.hash for commit in clean_repo.log()] == history
 
 
 def test_adopt_mod_raises_not_a_game_dir_error_for_a_target_outside_mod_paths(

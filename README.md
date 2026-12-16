@@ -9,6 +9,11 @@ sptmod is an early prototype. It writes into your SPT installation, creates comm
 and deletes files. **Make a full backup of the game directory before you point sptmod at it**, and
 do not run it against an installation you cannot afford to lose.
 
+Setup itself changes none of your files. It records the folder as it is at that moment, and you can
+go back to exactly that state later: mods, settings, player profiles and SPT itself. Nothing earlier
+can be restored, and files sptmod does not look after, such as the game client and logs, are not
+part of it. This does not replace your own backup.
+
 ## What it is
 
 - **Git-based.** `sptmod init` turns the SPT installation into a repository with a whitelist
@@ -87,7 +92,7 @@ directory:
 
 ```sh
 cd /path/to/SPT
-sptmod init            # detect SPT, write .gitignore, create the first commit
+sptmod init            # detect SPT and record the folder as it is now
 sptmod sync            # fill the local Forge catalog cache
 sptmod browse --compatible
 sptmod install SAIN                            # from the Forge catalog
@@ -116,10 +121,10 @@ cargo tauri build --debug -c src-tauri/tauri.bundle.conf.json   # drop --debug t
 ```
 
 The app uses native dialogs (folder picking, file operations) and communicates with `sptmod rpc`
-commands. The UI asks for the game directory once, runs `init` (with a list of pre-existing mods
-to adopt), then shows the mod list with the tabs *All*, *Installed*, *Not installed*, plus the
-side views *History*, *Profiles* and *Settings*. The import section of *Settings* takes a
-pasted mod list as well as a local file path.
+commands. The UI asks for the game directory once, runs `init`, offers the mods that are already
+there for adoption and names those it cannot manage, then shows the mod list with the tabs *All*,
+*Installed*, *Not installed*, plus the side views *History*, *Profiles* and *Settings*. The import
+section of *Settings* takes a pasted mod list as well as a local file path.
 
 From the *Profiles* tab, you can launch the game with any readable profile. sptmod starts the SPT
 server, waits until it is ready, signs you in, and launches the game client. The *Mods* view shows
@@ -128,8 +133,8 @@ has a checkbox to control whether the server shuts down when the game closes (de
 
 ## Migrating an existing modded installation
 
-`sptmod init` finds mods that are already installed and offers to adopt each one, so they
-become regular install commits:
+`sptmod init` records the whole folder, finds the mods that are already installed and offers to
+adopt each one, so sptmod can list, disable and remove them:
 
 ```sh
 cd /path/to/SPT
@@ -137,17 +142,31 @@ sptmod init          # asks per pre-existing mod
 sptmod init --yes    # adopts all of them without asking
 ```
 
-Mods that were not picked up — a loose DLL, an unusual folder layout — can be added later.
-`sptmod status` groups untracked files under the mod paths as "manually installed" and names
-them:
+A mod that cannot be managed is named with the reason and stays as it is: a developer copy with its
+own `.git` folder, a link, or a mod with unreadable files. Mods you do not adopt stay as they are and
+do not get in the way. You can adopt them later; `sptmod status` lists them as "manually installed":
 
 ```sh
-sptmod adopt BepInEx/plugins/SomePlugin.dll --name SomePlugin --version 1.0.0
-sptmod adopt SPT/user/mods/some-server-mod
+sptmod adopt BepInEx/plugins/SomePlugin.dll
+sptmod adopt SPT/user/mods/some-server-mod --name SomeMod --version 1.0.0
 ```
 
-Metadata comes from `package.json` where the mod has one; otherwise pass `--name` and
-`--version`.
+Name and version come from the mod's `package.json`, otherwise from the folder or file name and its
+main DLL. `--name` and `--version` override them. A version nobody knows is recorded as `0.0.0`.
+
+A mod you copy in by hand after the setup stops further mod changes until you adopt it or move it
+away.
+
+### Going back to the state at setup
+
+```sh
+sptmod restore-setup
+```
+
+It names the mods and profiles that go, change or come back, and asks first. The present state is
+recorded before anything changes, and profiles that change or go are copied into the game's own
+backups folder. In the app the same action is in *Settings → Game directory*. A folder that was set
+up by an older sptmod version has no recorded state and cannot go back this way.
 
 ## Forge
 
@@ -166,7 +185,8 @@ cache resets and game directory switches.
 
 | Command | What it does |
 |---|---|
-| `sptmod init [PATH] [--yes] [--spt-version]` | Validate the SPT directory, write the whitelist `.gitignore`, create the initial commit, adopt pre-existing mods. |
+| `sptmod init [PATH] [--yes] [--spt-version]` | Validate the SPT directory, record it as it is, and adopt pre-existing mods. |
+| `sptmod restore-setup [--yes]` | Go back to the state the game directory had at setup. |
 | `sptmod install MOD [--version] [--force] [--yes]` | Install a mod from the Forge catalog with its missing dependencies, one commit each. |
 | `sptmod install --file ARCHIVE [--name] [--version] [--force]` | Install mods from local `.7z`/`.zip`/`.rar` archives. |
 | `sptmod update [NAME...] [--check] [--force] [--yes]` | Update installed mods to the versions Forge recommends; `--check` only reports them. |
@@ -174,7 +194,7 @@ cache resets and game directory switches.
 | `sptmod files NAME` | Files belonging to a mod. |
 | `sptmod remove NAME [--force] [--yes]` | Delete the mod's files after the profile check. |
 | `sptmod disable NAME` / `sptmod enable NAME` | Take a mod out of the game directory and bring it back. |
-| `sptmod adopt PATH [--name] [--version]` | Take a manually installed mod folder or DLL into the repository. |
+| `sptmod adopt PATH [--name] [--version]` | Let sptmod manage a mod folder or DLL that was installed by hand. |
 | `sptmod status` | Interpret the working tree: changed profiles, changed configs, manually installed mods. |
 | `sptmod snapshot [-m MSG]` | Commit the player profiles and BepInEx configs. |
 | `sptmod check` | Report mod content that the player profiles still reference. |
@@ -186,7 +206,7 @@ cache resets and game directory switches.
 | `sptmod browse [--installed\|--available\|--all] [--compatible]` | List the cached catalog with the installed state. |
 | `sptmod spt list` | List the SPT versions the game directory can change to, with the installed Escape from Tarkov build. |
 | `sptmod spt update VERSION [--yes]` | Change the game directory to a newer SPT version. |
-| `sptmod spt downgrade [VERSION] [--yes]` | Go back to an older SPT version, or undo the last SPT change when VERSION is omitted. |
+| `sptmod spt downgrade [VERSION] [--yes]` | Go back to an older SPT version, or undo the last SPT change when VERSION is omitted. The undo says what it takes back and is refused when it would not leave a complete SPT. |
 | `sptmod version` | Print the version. |
 
 ## Known limitation

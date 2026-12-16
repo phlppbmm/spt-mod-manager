@@ -45,12 +45,12 @@ from sptmod.core.services.fika import (
     set_fika_settings,
 )
 from sptmod.core.services.gamedir import (
-    SPT_VERSION_TRAILER,
     UNKNOWN_SPT_VERSION,
     DirectoryEntry,
     DirectoryListing,
     InitResult,
     LocatedDirectory,
+    NotAdoptedMod,
     init_game_dir,
     launch_profile,
     launch_status,
@@ -69,6 +69,9 @@ from sptmod.core.services.install_forge import (
     install_mod,
     plan_fika_install,
     plan_mod_install,
+)
+from sptmod.core.services.introduction import (
+    SPT_VERSION_TRAILER,
 )
 from sptmod.core.services.lifecycle import (
     AdoptResult,
@@ -116,6 +119,12 @@ from sptmod.core.services.profiles import (
     list_profiles,
     plan_profile_cleanup,
 )
+from sptmod.core.services.restore import (
+    RestoreSetupPlan,
+    RestoreSetupResult,
+    plan_restore_setup,
+    restore_setup,
+)
 from sptmod.core.services.spt import (
     SptApplyResult,
     SptCompatibilityReport,
@@ -124,6 +133,10 @@ from sptmod.core.services.spt import (
     apply_spt_release,
     check_spt_compatibility,
     list_spt_releases,
+)
+from sptmod.core.services.spt_undo import (
+    SptUndoPlan,
+    plan_spt_undo,
     revert_spt_update,
 )
 from sptmod.core.services.state import (
@@ -201,15 +214,19 @@ __all__ = [
     "ModSetOverview",
     "ModSetPlan",
     "ModSetStep",
+    "NotAdoptedMod",
     "OfferedMod",
     "ProfileBinding",
     "RemoveResult",
+    "RestoreSetupPlan",
+    "RestoreSetupResult",
     "SPT_VERSION_TRAILER",
     "SnapshotResult",
     "SptApplyResult",
     "SptCompatibilityReport",
     "SptReleaseInfo",
     "SptReleaseList",
+    "SptUndoPlan",
     "StatusReport",
     "StopResult",
     "ToggleResult",
@@ -260,9 +277,12 @@ __all__ = [
     "plan_mod_install",
     "plan_mod_set",
     "plan_profile_cleanup",
+    "plan_restore_setup",
+    "plan_spt_undo",
     "remove_local_source",
     "remove_mod",
     "rename_mod_set",
+    "restore_setup",
     "revert_spt_update",
     "save_mod_set",
     "search_catalog",

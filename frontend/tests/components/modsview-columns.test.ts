@@ -20,7 +20,7 @@ import { setSubNav } from '$lib/shellstate';
 import { invalidate } from '$lib/viewcache';
 
 import ModsView from '$lib/components/ModsView.svelte';
-import { catalogEntry, catalogMod, catalogVersion, modInfo } from '../support/factories';
+import { catalogEntry, catalogMod, catalogVersion, modInfo, statusReport } from '../support/factories';
 import { rpc } from '../support/rpc';
 
 vi.mock('$lib/api/transport', async (importOriginal) => {
@@ -65,6 +65,7 @@ const zeta = catalogEntry({
 
 function stubView(): void {
 	rpc.returns('browse_catalog', [gamma, delta, epsilon]);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', [
 		modInfo({ name: 'gamma-trailer', forge_id: '3', state: 'installed', mod_type: 'client' }),
 		modInfo({ name: 'delta-trailer', forge_id: '4', state: 'installed', mod_type: 'server' }),
@@ -75,6 +76,7 @@ function stubView(): void {
 
 function stubDisabledOnly(): void {
 	rpc.returns('browse_catalog', [zeta]);
+	rpc.returns('status', statusReport());
 	rpc.returns('list_mods', [
 		modInfo({ name: 'Zeta', forge_id: '', state: 'disabled', mod_type: 'server' })
 	]);

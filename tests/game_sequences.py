@@ -253,13 +253,17 @@ class ForgeShelf:
         return result
 
     def _updates(self, request: httpx.Request) -> httpx.Response:
-        """Recommend the newest release to every mod of the query that is older."""
+        """Recommend the newest release to every mod of the query that is older.
+
+        A mod nothing was published for is in none of the lists.
+        """
         updates: list[object] = []
         for pair in request.url.params["mods"].split(","):
             mod_id, _, installed = pair.partition(":")
-            version, version_id, link, size = self._newest[int(mod_id)]
-            if version == installed:
+            newest = self._newest.get(int(mod_id))
+            if newest is None or newest[0] == installed:
                 continue
+            version, version_id, link, size = newest
             updates.append(
                 {
                     "current_version": current_version_json(

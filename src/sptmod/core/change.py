@@ -10,6 +10,7 @@ anything takes the lock of the game directory.
 import json
 import os
 import shutil
+import stat
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
@@ -30,6 +31,7 @@ from sptmod.core.game_dir import (
     detect_layout,
     ensure_game_not_running,
 )
+from sptmod.core.ownership import Ledger
 from sptmod.core.records import (
     MODE_FILE,
     MODE_LINKED_FOLDER,
@@ -37,9 +39,11 @@ from sptmod.core.records import (
     Tree,
     TreeChanges,
     TreeEntry,
+    ensure_reachable,
     ensure_recordable,
+    is_readable,
 )
-from sptmod.core.repo import COMMITTER_EMAIL, Repo, is_readable
+from sptmod.core.repo import Repo
 
 _MARKER_NAME: Final = "operation.json"
 _STAGED_DIR_NAME: Final = "staged"
@@ -105,6 +109,7 @@ def record_files(repo: Repo, sources: Mapping[Path, Path]) -> Tree:
     """
     for target in sources:
         ensure_recordable(target)
+    ensure_reachable(repo.path, sources)
     blobs = repo.hash_files([source.absolute() for source in sources.values()])
     return {
         target: TreeEntry(
@@ -126,12 +131,31 @@ def _is_executable(file: Path) -> bool:
     return file.is_file() and bool(file.stat().st_mode & _EXECUTE_BITS)
 
 
+def store_steps(repo: Repo, head: str, steps: Sequence[Step]) -> list[str]:
+    """Store ``steps`` on top of the commit ``head``, empty for none, and return them.
+
+    Nothing points at them yet, so nobody sees them.
+
+    Raises:
+        GitError: git failed.
+    """
+    commits: list[str] = []
+    for step in steps:
+        parent = commits[-1] if commits else head
+        tree = repo.write_tree(parent, step.changes)
+        commits.append(repo.commit_tree(tree, parent, step.message, step.trailers))
+    return commits
+
+
 def apply_change(
     repo: Repo,
     operation: str,
     steps: Sequence[Step],
     *,
     discard: Sequence[Path] = (),
+    unrecorded: Tree | None = None,
+    emptied: Sequence[Path] = (),
+    present: Ledger | None = None,
     write_error: type[ModFileWriteError | SptReleaseWriteError] = ModFileWriteError,
     subject: str = "mod files",
 ) -> list[str]:
@@ -146,6 +170,10 @@ def apply_change(
         operation: The plain-language description of the work.
         steps: The commits to make, each on top of the one before.
         discard: Files that were never recorded and go with this change.
+        unrecorded: Files to put in place without recording them.
+        emptied: Folders that go with this change, as far as they are empty.
+        present: The newest recorded state, when the caller has read it since
+            it took the lock and nothing was recorded after that.
         write_error: The error a file that cannot be written is reported as.
         subject: What the files are called in that error.
 
@@ -157,38 +185,37 @@ def apply_change(
             ``write_error`` says so.
         GitError: git failed; the previous files are in place.
     """
-    head = repo.head()
-    before = repo.tree(head)
-    after = dict(before)
-    commits: list[str] = []
-    tree = head
-    for step in steps:
-        tree = repo.write_tree(tree, step.changes)
-        parent = commits[-1] if commits else head
-        commits.append(repo.commit_tree(tree, parent, step.message, step.trailers))
-        for path, entry in step.changes.items():
-            if entry is None:
-                after.pop(path, None)
-            else:
-                after[path] = entry
-    touched = _differences(before, after)
+    head = present.commit if present else repo.head()
+    before = present.tree if present else repo.tree(head)
+    after = _state_after(before, steps)
+    commits = store_steps(repo, head, steps)
+    tree = commits[-1]
+    if unrecorded:
+        after.update(unrecorded)
+        tree = repo.write_tree(tree, unrecorded)
+    changed_since = set(repo.modified())
+    touched = sorted(
+        {*_differences(before, after), *(path for step in steps for path in step.changes if path in changed_since)}
+    )
     _refuse_linked_folders(touched, before, after)
 
-    changed_since = set(repo.status().modified)
-    unrecorded = [path for path in dict.fromkeys([*touched, *discard]) if path not in before or path in changed_since]
-    unreadable = [path for path in unrecorded if path not in touched and not is_readable(repo.path / path)]
-    unrecorded = [path for path in unrecorded if path not in unreadable]
-    on_disk = repo.store_files(unrecorded)
+    unreadable = [path for path in sorted({*discard}.difference(touched)) if not is_readable(repo.path / path)]
+    coming_back = sorted({*touched, *discard}.difference(unreadable))
+    unsaved = [path for path in coming_back if path not in before or path in changed_since]
+    on_disk = repo.store_files(unsaved)
     switch = _Switch(
         operation=operation,
         before_commit=head,
         after_commit=commits[-1],
-        before_tree=repo.write_tree(head, {path: on_disk.get(path) for path in unrecorded}),
+        before_tree=_secured(
+            repo, head, {path: on_disk.get(path) for path in unsaved if path in before or path in on_disk}
+        ),
         after_tree=tree,
         moved=[path.as_posix() for path in unreadable],
     )
-    written = [path for path in touched if path in after]
-    deleted = [path for path in dict.fromkeys([*touched, *on_disk]) if path not in after]
+    written = [path for path in touched if path in after and on_disk.get(path) != after[path]]
+    # Sorted, a link goes before anything that is reached through it.
+    deleted = sorted({path for path in (*touched, *on_disk) if path not in after})
     try:
         staged = _stage(repo, switch.after_tree, written)
         _write_marker(repo, switch)
@@ -205,9 +232,23 @@ def apply_change(
         if isinstance(error, (OSError, _StoppedError)):
             raise write_error(_stopped_message(subject, error, restored)) from error
         raise
+    _remove_empty(repo.path, emptied)
     _clear(repo)
     repo.tidy()
     return commits
+
+
+def _secured(repo: Repo, head: str, unsaved: TreeChanges) -> str:
+    """Return the state ``head`` with ``unsaved``, which is ``head`` itself without any."""
+    return repo.write_tree(head, unsaved) if unsaved else head
+
+
+def _state_after(before: Tree, steps: Sequence[Step]) -> Tree:
+    """Return the files there are once ``steps`` changed the ones of ``before``."""
+    after: dict[Path, TreeEntry | None] = dict(before)
+    for step in steps:
+        after.update(step.changes)
+    return {path: entry for path, entry in after.items() if entry is not None}
 
 
 def interrupted(root: Path) -> bool:
@@ -231,7 +272,7 @@ def recover(repo: Repo) -> None:
     switch = _read_marker(repo)
     if switch is not None:
         ensure_game_not_running()
-    elif repo.config_get("user.email") != COMMITTER_EMAIL:
+    elif not repo.is_ours():
         # Somebody else's repository; setup refuses it and must not touch it.
         return
     repo.clear_stale_locks()
@@ -302,6 +343,14 @@ def _prune(root: Path, paths: Sequence[Path]) -> None:
             _prune_empty(root, parent, kept)
 
 
+def _remove_empty(root: Path, folders: Sequence[Path]) -> None:
+    """Remove ``folders`` and every folder in them without a file, as far as the system lets."""
+    for folder in folders:
+        for place, _, _ in os.walk(root / folder, topdown=False):
+            with suppress(OSError):
+                os.rmdir(place)
+
+
 def _kept_folders(layout: GameLayout) -> frozenset[Path]:
     """Return the folders that stay even when they are empty."""
     return frozenset(
@@ -338,14 +387,28 @@ def _place(root: Path, staged: Path, paths: Sequence[Path]) -> None:
         _move(path, staged, root)
 
 
+def _keep_permissions(present: Path, coming: Path) -> None:
+    if present.is_symlink() or coming.is_symlink() or not present.is_file():
+        return
+    old, new = (stat.S_IMODE(file.stat().st_mode) for file in (present, coming))
+    readers = old & (stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    wanted = (old & ~_EXECUTE_BITS) | (readers >> 2 if new & stat.S_IXUSR else 0)
+    if wanted != new:
+        coming.chmod(wanted)
+
+
 def _move(path: Path, source: Path, target: Path) -> None:
     """Move the file ``path`` from below ``source`` to below ``target``.
+
+    Where it replaces another one it gets the permissions of that; whether it
+    may be run is decided by what was recorded.
 
     Raises:
         _StoppedError: the file could not be moved.
     """
     try:
         (target / path).parent.mkdir(parents=True, exist_ok=True)
+        _keep_permissions(target / path, source / path)
         os.replace(source / path, target / path)
     except OSError as error:
         raise _StoppedError(path, _reason(error)) from error
@@ -360,8 +423,8 @@ def _roll_back(repo: Repo, switch: _Switch) -> None:
 
     A file the switch wrote is only touched while it holds what the switch put
     there, so progress made since stays. A file the switch deleted comes back
-    in any case. Calling this again after it stopped halfway continues where it
-    left off.
+    in any case, except for a profile the game has written anew. Calling this
+    again after it stopped halfway continues where it left off.
     """
     if repo.head() == switch.after_commit:
         return
@@ -369,7 +432,13 @@ def _roll_back(repo: Repo, switch: _Switch) -> None:
     after = repo.tree(switch.after_tree)
     touched = _differences(before, after)
     on_disk = repo.store_files(touched, store=False)
-    switched = {path for path in touched if path not in after or _content(on_disk, path) == _content(after, path)}
+    profiles = detect_layout(repo.path).profiles_dir
+    switched = {
+        path
+        for path in touched
+        if _content(on_disk, path) == _content(after, path)
+        or (path not in after and path.parent != profiles)
+    }
     added = [path for path in touched if path not in before]
     _delete(repo.path, [path for path in added if path in switched])
     _prune(repo.path, added)

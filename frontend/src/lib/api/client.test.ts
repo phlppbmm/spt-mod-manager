@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import {
 	addLocalSource,
+	adoptMod,
 	applyModSet,
 	applySptRelease,
 	bindProfileSet,
@@ -41,9 +42,12 @@ import {
 	planModInstall,
 	planModSet,
 	planProfileCleanup,
+	planRestoreSetup,
+	planSptUndo,
 	removeLocalSource,
 	removeMod,
 	renameModSet,
+	restoreSetup,
 	revertSptUpdate,
 	saveModSet,
 	searchCatalog,
@@ -184,6 +188,12 @@ const wrapperCases: Array<{
 		call: () => enableMod('/game', 'mod-a'),
 		command: 'enable_mod',
 		payload: { path: '/game', name: 'mod-a' }
+	},
+	{
+		id: 'adoptMod forwards path and target',
+		call: () => adoptMod('/game', 'BepInEx/plugins/Plugin.dll'),
+		command: 'adopt_mod',
+		payload: { path: '/game', target: 'BepInEx/plugins/Plugin.dll' }
 	},
 	{
 		id: 'listProfiles forwards path',
@@ -481,6 +491,24 @@ const wrapperCases: Array<{
 			allow_incompatible_mods: true,
 			operation_id: 'op-5'
 		}
+	},
+	{
+		id: 'planSptUndo forwards path',
+		call: () => planSptUndo('/game'),
+		command: 'plan_spt_undo',
+		payload: { path: '/game' }
+	},
+	{
+		id: 'planRestoreSetup forwards path',
+		call: () => planRestoreSetup('/game'),
+		command: 'plan_restore_setup',
+		payload: { path: '/game' }
+	},
+	{
+		id: 'restoreSetup forwards path',
+		call: () => restoreSetup('/game'),
+		command: 'restore_setup',
+		payload: { path: '/game' }
 	},
 	{
 		id: 'revertSptUpdate forwards path',

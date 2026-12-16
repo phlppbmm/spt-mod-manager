@@ -29,6 +29,7 @@
 		onselect: (next: Set<number>) => void;
 		onfavorite: (ids: number[]) => void;
 		busyIds: ReadonlySet<number>;
+		onwarnings: (gameDir: string, messages: string[]) => void;
 		loading: boolean;
 		showInstalledColumns: boolean;
 	}
@@ -46,6 +47,7 @@
 		onselect,
 		onfavorite,
 		busyIds,
+		onwarnings,
 		loading,
 		showInstalledColumns
 	}: Props = $props();
@@ -331,6 +333,7 @@
 					onselect={() => onselect(toggleSelection(selected, item.entry.mod.id))}
 					{onfavorite}
 					working={busyIds.has(item.entry.mod.id)}
+					{onwarnings}
 					{showInstalledColumns}
 				/>
 			</div>

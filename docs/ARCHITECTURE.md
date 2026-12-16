@@ -1609,8 +1609,9 @@ missing or unreadable, Linux only). "Game already running" reuses the existing
 `FikaHostUnreachableError` (`FIKA_HOST_UNREACHABLE`), see "Fika co-op".
 
 **Frontend:** Three new routes in the Profiles tab (Launch/Stop buttons per
-readable profile with phase-progress display; when only a server sptmod can stop is
-left, every profile offers Launch and one line offers "Stop server") and the Mods view (running-game
+readable profile with phase-progress display; Launch is refused only while the game
+itself runs, Stop is offered only for a game sptmod can close, and when only a server
+sptmod can stop is left, one line offers "Stop server") and the Mods view (running-game
 banner, mod-row lock while the game or only the server is up, the banner naming
 which). A launch refused with
 `MOD_SET_INCOMPLETE` opens `ModSetDialog`, whose two answers install the named

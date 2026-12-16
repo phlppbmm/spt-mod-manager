@@ -883,7 +883,10 @@ describe('the profiles page during "Update all"', () => {
 
 	it('still lets the player stop the game', async () => {
 		const user = userEvent.setup();
-		rpc.returns('launch_status', launchStatus({ client_running: true, profile_id: 'aaa' }));
+		rpc.returns(
+			'launch_status',
+			launchStatus({ client_running: true, client_stoppable: true, profile_id: 'aaa' })
+		);
 		rpc.returns('stop_game', { server_stopped: false, client_stopped: true, message: 'Closed.' });
 		await mountBeside(ProfilesPage);
 		await startRun(user);

@@ -25,15 +25,19 @@ def read_vanilla_ids(layout: GameLayout) -> set[str] | None:
     """Return the IDs in SPT's own database, or ``None`` when it is not whole.
 
     An ID that is missing here would be taken for one of the mod, so the files
-    that name SPT's items, quests, achievements, recipes and settings have to
-    be there and intact, and at least one trader. They hold tens of megabytes,
-    so callers read them once, and only for a mod that has any content ID.
+    that name SPT's items, quests, achievements and recipes have to be there and
+    intact, and at least one trader. ``globals.json`` names none of those, so it
+    may be missing, but not damaged. The files hold tens of megabytes, so
+    callers read them once, and only for a mod that has any content ID.
     """
     database = layout.root / layout.spt_data_dir / DATABASE_DIR_NAME
     traders = database / _TRADERS_DIR_NAME
+    settings = database / "globals.json"
+    ids: set[str] = set()
     try:
-        _ensure_json(database / "globals.json")
-        ids = _ids_in(database / "globals.json")
+        if settings.exists():
+            _ensure_json(settings)
+            ids |= _ids_in(settings)
         for name in _ID_FILE_NAMES:
             _ensure_json(database / name)
             found = _ids_in(database / name)

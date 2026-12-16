@@ -624,9 +624,10 @@ ID from `templates/`, `traders/`, `hideout/` and `globals.json` below
 `<runtime>/SPT_Data/database/` plus the folder names below `traders/`, and they
 are taken out of the mod's IDs for the cleanup, its plan, the residue check and
 `check_profiles`. The database counts as readable only when
-`templates/items.json`, `templates/quests.json`, `templates/achievements.json`,
-`hideout/production.json` and `globals.json` parse, the first four hold at least
-one ID, and at least one trader has a `base.json` that parses. Otherwise the
+`templates/items.json`, `templates/quests.json`, `templates/achievements.json`
+and `hideout/production.json` parse and hold at least one ID, at least one trader
+has a `base.json` that parses, and `globals.json` is not damaged; it may be missing,
+because it holds no ID a cleanup looks for. Otherwise the
 plan, the cleanup and `remove_mod(clean_profiles=True)` refuse with
 `NotAGameDirError` and change nothing, while the checks without a cleanup work
 with the unfiltered IDs. The database is read only for a mod that has any content

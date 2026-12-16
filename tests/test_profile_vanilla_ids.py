@@ -428,9 +428,10 @@ def _traders_missing(database: Path) -> None:
     _remove_tree(database / "traders")
 
 
-# The files that have to name content, and the one that only has to be whole.
+# The files that have to name content, and with them the one that may be missing
+# but has to be whole where it is there.
 NAMING = ("templates/items.json", "templates/quests.json", "templates/achievements.json", "hideout/production.json")
-REQUIRED = (*NAMING, "globals.json")
+WHOLE = (*NAMING, "globals.json")
 TRADERS = tuple(f"traders/{trader}/base.json" for trader in (VANILLA_TRADER, FOLDER_ONLY_TRADER))
 # Cut off in the middle, with an ID still readable in it.
 CUT_OFF = f'{{"{VANILLA_ITEM}": {{"_id": "{VANILLA_ITEM}"'
@@ -443,9 +444,9 @@ DAMAGES = pytest.mark.parametrize(
         pytest.param(_traders_missing, id="no-traders"),
         pytest.param(_without(*TRADERS), id="traders-without-base"),
         pytest.param(_holding(CUT_OFF, *TRADERS), id="cut-off-traders"),
-        *(pytest.param(_without(path), id=f"no-{Path(path).stem}") for path in REQUIRED),
-        *(pytest.param(_holding("", path), id=f"empty-{Path(path).stem}") for path in REQUIRED),
-        *(pytest.param(_holding(CUT_OFF, path), id=f"cut-off-{Path(path).stem}") for path in REQUIRED),
+        *(pytest.param(_without(path), id=f"no-{Path(path).stem}") for path in NAMING),
+        *(pytest.param(_holding("", path), id=f"empty-{Path(path).stem}") for path in WHOLE),
+        *(pytest.param(_holding(CUT_OFF, path), id=f"cut-off-{Path(path).stem}") for path in WHOLE),
         *(pytest.param(_holding("{}", path), id=f"{Path(path).stem}-without-ids") for path in NAMING),
     ],
 )
@@ -489,6 +490,27 @@ def test_without_knowing_the_vanilla_content_no_profile_is_cleaned(
     assert game.backups() == []
     assert message
     assert not any(word in message.lower() for word in ("git", "commit", "repository", "traceback"))
+
+
+@CLEANUPS
+@LAYOUTS
+def test_the_cleanup_needs_no_globals_file(game: Game, clean: Callable[[Path], None], runtime: str) -> None:
+    """Without ``globals.json`` the mod's content goes and all of SPT's own stays.
+
+    The file holds settings and presets, and no ID a cleanup takes out of a
+    profile, so its absence is no reason to refuse. The mod here changes every
+    kind of vanilla content, the presets of that file included.
+    """
+    profile = game.build(
+        {**EVERY_OVERRIDE, **ADDITIONS}, runtime=runtime, modded=True, damage=_without("globals.json")
+    )
+    plan = services.plan_profile_cleanup(game.root, MOD)
+    assert {found for removal in plan.removals for found in removal.ids} == MOD_IDS | {"gadget"}
+
+    clean(game.root)
+
+    assert json.loads(profile.read_bytes()) == _profile(modded=False)
+    assert [backup.name for backup in game.backups()] == ["player.json"]
 
 
 def test_one_damaged_trader_among_others_does_not_stop_the_cleanup(game: Game) -> None:

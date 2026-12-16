@@ -314,7 +314,7 @@ def recover(repo: Repo) -> None:
         repo.drop_staged_changes()
         return
     change = f"The last change ({switch.operation})" if switch.operation else "The last change"
-    is_finished = marked is None or marked.before_commit not in ("", switch.before_commit)
+    is_finished = marked is None or marked.before_commit not in ("", repo.head(), switch.before_commit)
     found = _Findings()
     try:
         _roll_back(
@@ -366,7 +366,7 @@ def _to_undo(repo: Repo, marked: _Switch | None, *, is_lost: bool) -> _Switch | 
         head = repo.head()
     else:
         return None
-    if marked is None or marked.before_commit not in ("", head):
+    if marked is None or marked.before_commit not in ("", repo.head(), head):
         return _Switch("", head, "", head, repo.index_tree()) if is_lost else None
     return replace(
         marked,

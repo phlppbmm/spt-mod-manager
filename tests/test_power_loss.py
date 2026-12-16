@@ -240,6 +240,31 @@ def test_a_content_that_is_lost_is_named_and_the_rest_comes_back(
     assert problems_after_every_step(scenario, Fault.KILLED, judge) == []
 
 
+def test_losing_the_commit_an_interrupted_operation_started_from_keeps_the_files(
+    game: Path, operations: dict[str, Operation], tmp_path: Path
+) -> None:
+    """Interrupt a disabling, then lose the newest commit, which it had not replaced yet.
+
+    The note still knows every file from before, also the ones nobody had
+    recorded, so all of them come back. A message that the mods are back while
+    files are missing would be the worst outcome.
+    """
+    preset = f"{MODS}/CoolMod/presets/mine.json"
+    write_files(game, {preset: "hours of tuning"})
+    before = managed_files(game)
+    scenario = _scenario(game, operations["disable"], tmp_path / "scratch")
+    interrupt_halfway(scenario)
+    assert managed_files(game) != before
+    lose(game, noted(game)["before_commit"])
+
+    with pytest.raises(ModFileWriteError) as told:
+        disable_neighbour(game)
+
+    assert is_plain(str(told.value))
+    assert managed_files(game) == before
+    assert (game / preset).read_text(encoding="utf-8") == "hours of tuning"
+
+
 def _lose_nothing(root: Path) -> None:
     """Leave every record as it is."""
     assert marker(root).exists()

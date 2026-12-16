@@ -21,6 +21,7 @@ import py7zr
 import pytest
 import respx
 
+from after_a_crash import settle
 from conftest import clean_repo_at
 from fault_injection import Scenario, interrupt_halfway
 from fixture_types import ClientFactory
@@ -334,7 +335,8 @@ def test_a_file_in_the_place_of_a_deleted_folder_is_moved_aside(
     """Recovering rebuilds the folder and keeps the file somebody put in its place.
 
     As long as the file stands there the folder cannot come back, and every
-    operation from then on would fail over it.
+    operation from then on would fail over it. The player is told once where
+    the file is now.
     """
     scenario = _interrupted_disabling(game, shelf, tmp_path / "scratch")
     folder = game / MODS / "CoolMod/a"
@@ -344,8 +346,10 @@ def test_a_file_in_the_place_of_a_deleted_folder_is_moved_aside(
     folder.parent.mkdir(parents=True, exist_ok=True)
     folder.write_text("somebody's", encoding="utf-8")
 
-    scenario.follow_up(game)
+    told, problems = settle(game, scenario.follow_up)
 
+    assert not problems
+    assert f"{MODS}/CoolMod/a.kept" in told
     found = {path: entry[0].decode() for path, entry in managed_files(game).items() if "CoolMod" in path}
     assert found == {
         f"{MODS}/CoolMod/package.json": package_json("CoolMod", "1.0.0"),
@@ -545,7 +549,8 @@ def test_a_folder_in_the_way_never_replaces_what_was_kept_before(
     """An empty folder just goes; one with content finds a name that is still free.
 
     The name a kept folder usually gets is taken by an earlier one, which must
-    survive as well.
+    survive as well. The player is told once which name it is, and nothing
+    where nothing was kept.
     """
     scenario = _interrupted_disabling(game, shelf, tmp_path / "scratch")
     one = f"{MODS}/CoolMod/a/one.txt"
@@ -554,8 +559,10 @@ def test_a_folder_in_the_way_never_replaces_what_was_kept_before(
     write_files(game, {f"{one}/{name}": "somebody's" for name in content})
     write_files(game, {f"{one}.kept/earlier.txt": "kept before"})
 
-    scenario.follow_up(game)
+    told, problems = settle(game, scenario.follow_up)
 
+    assert not problems
+    assert f"{one}.kept2" in told if content else not told
     assert files_below(game, "CoolMod") == {
         f"{MODS}/CoolMod/package.json",
         *FIRST,

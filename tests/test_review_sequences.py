@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import respx
 
+from after_a_crash import settle
 from conftest import clean_repo_at
 from fault_injection import Scenario, interrupt_halfway
 from fixture_types import ClientFactory
@@ -407,13 +408,15 @@ def test_a_folder_in_the_place_of_a_deleted_file_is_moved_aside(
 
     A folder of that name with foreign content appeared after the crash. Both
     matter: the mod needs its file, and the content is nobody's to delete, so
-    the folder stays under another name.
+    the folder stays under another name, which the player is told once.
     """
     scenario, deleted = _interrupted_disabling(game, shelf, tmp_path / "scratch")
     write_files(game, {f"{deleted}/foreign.txt": "somebody's"})
 
-    scenario.follow_up(game)
+    told, problems = settle(game, scenario.follow_up)
 
+    assert not problems
+    assert f"{deleted}.kept" in told
     found = _contents(game)
     assert found.pop(f"{deleted}.kept/foreign.txt") == "somebody's"
     assert {path: content for path, content in found.items() if "CoolMod" in path} == INSTALLED_FIRST
@@ -428,18 +431,23 @@ def test_a_deleted_file_that_reappears_differently_is_restored(
 ) -> None:
     """Recovering returns to the state before, also where a file was made anew.
 
-    The mod started without its file and wrote a fresh default. That is no
-    progress of the player, so the file from before the crash wins, and the
-    default is not recorded as a change of settings.
+    The mod started without its file and wrote a fresh default. The file from
+    before the crash gets its place back. The new one is kept next to it,
+    because nobody knows who wrote it; the player is told once, and it is not
+    recorded as a change of settings.
     """
     scenario, deleted = _interrupted_disabling(game, shelf, tmp_path / "scratch")
     write_files(game, {deleted: "made anew"})
     history = capture(game).history
 
-    scenario.follow_up(game)
+    told, problems = settle(game, scenario.follow_up)
 
+    assert not problems
+    assert f"{deleted}.kept" in told
     after = capture(game)
-    assert {path: content for path, content in _contents(game).items() if "CoolMod" in path} == INSTALLED_FIRST
+    found = _contents(game)
+    assert found.pop(f"{deleted}.kept") == "made anew"
+    assert {path: content for path, content in found.items() if "CoolMod" in path} == INSTALLED_FIRST
     assert len(after.history) == len(history) + 1
     assert not after.unrecorded
 

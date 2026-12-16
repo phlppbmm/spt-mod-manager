@@ -15,7 +15,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.change import Step, apply_change, interrupted
+from sptmod.core.change import Step, apply_change, interrupted, is_kept_aside
 from sptmod.core.errors import GitError, SptReleaseWriteError
 from sptmod.core.game_dir import (
     LOADER_CONFIG_FILE,
@@ -277,7 +277,8 @@ def _pending_change(repo: Repo, layout: GameLayout) -> _Change | None:
     if interrupted(repo.path):
         return None
     status = repo.status()
-    changed = [path for path in (*status.modified, *status.untracked) if is_game_program_path(path, layout)]
+    untracked = [path for path in status.untracked if not is_kept_aside(path)]
+    changed = [path for path in (*status.modified, *untracked) if is_game_program_path(path, layout)]
     if not changed:
         return None
     before = repo.tree("HEAD")

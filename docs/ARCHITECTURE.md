@@ -486,8 +486,15 @@ before. The operation is refused with `GameRunningError` while the game runs.
 - A file that is in both states and holds a third content was changed since and
   stays. A file the switch had deleted comes back in any case, except a player
   profile that exists again with other content: that is the player's progress.
-- A foreign file or folder that stands in the way is renamed to `<name>.kept`,
-  never deleted.
+- What somebody put where a deleted file comes back, or where one of its folders
+  has to be, is renamed to `<name>.kept` (`.kept2`, ...), never deleted. The
+  recovery is completed and the marker cleared; then one `ModFileWriteError`
+  names the interrupted operation and the kept files. The requested operation is
+  not run, and the next call works. Putting files back at once after a failure
+  names them in its error too. An interruption that kept nothing aside is silent.
+- `status` leaves untracked files with such a name, or in a folder of such a
+  name, out of the report (`is_kept_aside`), so they neither block an operation
+  nor are recorded by a snapshot.
 - A marker that cannot be opened stops the operation with a message to try again
   and changes nothing. A damaged marker, or one naming states the repository does
   not have, counts as none.

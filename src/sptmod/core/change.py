@@ -9,6 +9,7 @@ anything takes the lock of the game directory.
 
 import json
 import os
+import re
 import shutil
 import stat
 from collections.abc import Callable, Mapping, Sequence
@@ -47,6 +48,7 @@ from sptmod.core.repo import Repo
 _MARKER_NAME: Final = "operation.json"
 _STAGED_DIR_NAME: Final = "staged"
 _MOVED_DIR_NAME: Final = "moved"
+_KEPT_NAME: Final = re.compile(r".+\.kept\d*")
 
 # Leading bytes of the files Linux runs or maps as program code: a native
 # binary or shared library (ELF) and a script naming its interpreter (shebang).
@@ -222,9 +224,12 @@ def apply_change(
         _prune(repo.path, deleted)
         repo.move_head(switch.after_commit)
     except BaseException as error:
-        restored = _try_roll_back(repo, switch)
+        kept: list[Path] = []
+        restored = _try_roll_back(repo, switch, kept)
         if isinstance(error, (OSError, _StoppedError)):
-            raise write_error(_stopped_message(subject, error, restored)) from error
+            raise write_error(_stopped_message(subject, error, restored) + _kept_message(kept)) from error
+        if kept:
+            raise write_error(f"The change ({operation}) was interrupted.{_kept_message(kept)}") from error
         raise
     _remove_empty(repo.path, emptied)
     _clear(repo)
@@ -254,13 +259,15 @@ def recover(repo: Repo) -> None:
     """Finish or undo a change that was killed halfway and clean up after it.
 
     Runs with the lock of the game directory held, before anything else looks
-    at its files. A file somebody changed since is left as it is.
+    at its files. A file somebody wrote since stays, or is kept under another
+    name where the old one comes back.
 
     Raises:
         GameRunningError: a change is unfinished while the server or the game
             is running; nothing is touched then.
         ModFileWriteError: a file could not be put back, or what was under way
-            cannot be read; the next call tries again.
+            cannot be read; the next call tries again. Also when everything is
+            settled but files written since were renamed; the next call works.
         GitError: git failed.
     """
     switch = _read_marker(repo)
@@ -271,20 +278,32 @@ def recover(repo: Repo) -> None:
         return
     repo.clear_stale_locks()
     repo.write_attributes()
+    kept: list[Path] = []
     if switch is not None:
         try:
-            _roll_back(repo, switch)
+            _roll_back(repo, switch, kept)
         except (OSError, _StoppedError) as error:
-            raise _not_undone_yet(f"The last change ({switch.operation})", error) from error
+            raise _not_undone_yet(f"The last change ({switch.operation})", error, kept) from error
     _clear(repo)
     repo.drop_staged_changes()
+    if switch is not None and kept:
+        raise ModFileWriteError(
+            f"The last change ({switch.operation}) was interrupted and has been undone."
+            f"{_kept_message(kept)} What you wanted to do now was not started; try it again."
+        )
 
 
-def _not_undone_yet(change: str, error: OSError | _StoppedError) -> ModFileWriteError:
+def _not_undone_yet(change: str, error: OSError | _StoppedError, kept: Sequence[Path] = ()) -> ModFileWriteError:
     return ModFileWriteError(
         f"{change} was interrupted and could not be undone yet: {_reason(error)}. "
-        f"Close every program that uses the game folder and try again."
+        f"Close every program that uses the game folder and try again.{_kept_message(kept)}"
     )
+
+
+def _kept_message(kept: Sequence[Path]) -> str:
+    if not kept:
+        return ""
+    return f" What was written there since is kept as: {', '.join(path.as_posix() for path in kept)}."
 
 
 def _differences(before: Tree, after: Tree) -> list[Path]:
@@ -412,20 +431,22 @@ def _moved_dir(repo: Repo) -> Path:
     return repo.scratch_dir() / _MOVED_DIR_NAME
 
 
-def _roll_back(repo: Repo, switch: _Switch) -> None:
+def _roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> None:
     """Undo ``switch``, or finish it when its commit is already in place.
 
     A file the switch wrote is only touched while it holds what the switch put
     there, so progress made since stays. A file the switch deleted comes back
-    in any case, except for a profile the game has written anew. Calling this
-    again after it stopped halfway continues where it left off.
+    in any case, except for a profile the game has written anew. What somebody
+    else put in its place is renamed, and ``kept`` gets the new names, also
+    when this stops halfway. Calling it again then continues where it left off.
     """
     if repo.head() == switch.after_commit:
         return
     before = repo.tree(switch.before_tree)
     after = repo.tree(switch.after_tree)
     touched = _differences(before, after)
-    on_disk = repo.store_files(touched, store=False)
+    moved = [path for path in map(Path, switch.moved) if os.path.lexists(_moved_dir(repo) / path)]
+    on_disk = repo.store_files([*touched, *moved], store=False)
     profiles = detect_layout(repo.path).profiles_dir
     switched = {
         path
@@ -438,21 +459,22 @@ def _roll_back(repo: Repo, switch: _Switch) -> None:
     _prune(repo.path, added)
     restored = [path for path in touched if path in switched and path in before and on_disk.get(path) != before[path]]
     staged = _stage(repo, switch.before_tree, restored)
-    moved = [path for path in map(Path, switch.moved) if os.path.lexists(_moved_dir(repo) / path)]
-    for path in (*restored, *moved):
-        _make_room(repo.path, path)
+    for path in sorted({*restored, *moved}):
+        if path in on_disk and _content(on_disk, path) not in (_content(before, path), _content(after, path)):
+            _move_aside(repo.path, path, kept)
+        _make_room(repo.path, path, kept)
     _place(repo.path, staged, restored)
     _place(repo.path, _moved_dir(repo), moved)
     _prune(repo.path, added)
 
 
-def _try_roll_back(repo: Repo, switch: _Switch) -> bool:
+def _try_roll_back(repo: Repo, switch: _Switch, kept: list[Path]) -> bool:
     """Undo ``switch`` and report whether that worked.
 
     When it did not, the marker stays and the next operation tries again.
     """
     try:
-        _roll_back(repo, switch)
+        _roll_back(repo, switch, kept)
         _clear(repo)
         repo.drop_staged_changes()
     except (OSError, SptmodError, _StoppedError):
@@ -465,7 +487,7 @@ def _content(tree: Tree, path: Path) -> str:
     return tree[path].blob if path in tree else ""
 
 
-def _make_room(root: Path, path: Path) -> None:
+def _make_room(root: Path, path: Path, kept: list[Path]) -> None:
     """Move aside what keeps the file ``path`` from coming back below ``root``.
 
     That is a file where one of its folders has to be, or a folder where the
@@ -473,17 +495,19 @@ def _make_room(root: Path, path: Path) -> None:
     """
     for folder in reversed(path.parents):
         if os.path.lexists(root / folder) and not (root / folder).is_dir():
-            _move_aside(root / folder)
+            _move_aside(root, folder, kept)
     if (root / path).is_dir() and not (root / path).is_symlink():
         with suppress(OSError):
             (root / path).rmdir()
             return
-        _move_aside(root / path)
+        _move_aside(root, path, kept)
 
 
-def _move_aside(path: Path) -> None:
-    """Rename ``path``, which is nobody's to delete, to a free name next to it."""
-    path.rename(free_name(path, os.path.lexists))
+def _move_aside(root: Path, path: Path, kept: list[Path]) -> None:
+    """Rename ``path``, which is nobody's to delete, to a free name next to it and add that to ``kept``."""
+    name = free_name(path, lambda place: os.path.lexists(root / place))
+    (root / path).rename(root / name)
+    kept.append(name)
 
 
 def free_name(path: Path, is_taken: Callable[[Path], bool]) -> Path:
@@ -494,6 +518,11 @@ def free_name(path: Path, is_taken: Callable[[Path], bool]) -> Path:
         name = path.with_name(f"{path.name}.kept{number}")
         number += 1
     return name
+
+
+def is_kept_aside(path: Path) -> bool:
+    """Return whether ``path`` has a name :func:`free_name` gives, or lies in such a folder."""
+    return any(_KEPT_NAME.fullmatch(part) for part in path.parts)
 
 
 def _write_marker(repo: Repo, switch: _Switch) -> None:

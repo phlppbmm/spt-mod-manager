@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+from sptmod.core.change import is_kept_aside
 from sptmod.core.errors import (
     NOT_SET_UP,
     DirtyTreeError,
@@ -177,7 +178,7 @@ def status(path: Path) -> StatusReport:
     profile and config paths join the modified ones there, because a
     :func:`snapshot` commits them together. Untracked files an active mod
     writes inside its own directory are runtime data and are left out of the
-    report entirely.
+    report entirely, and so are files sptmod itself put aside as ``<name>.kept``.
 
     Raises:
         NotAGameDirError: ``path`` is no SPT game directory.
@@ -235,7 +236,7 @@ def _interpret(repo: Repo, layout: GameLayout, raw: RepoStatus, commits: list[Co
             game_files_changed.append(entry)
 
     for entry in raw.untracked:
-        if owning_mod_dir(entry, layout) in active:
+        if owning_mod_dir(entry, layout) in active or is_kept_aside(entry):
             continue
         top = mod_entry_of(entry, layout)
         if top is not None:

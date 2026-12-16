@@ -68,7 +68,8 @@ def test_progress_made_after_an_interrupted_return_stays(game: Path, tmp_path: P
     """A profile the return had deleted and the game wrote again is the player's.
 
     The return is killed at each step, then the player plays on. Any other
-    deleted file that reappears is no progress: there the state before wins.
+    deleted file that reappears is no progress: there the state before wins,
+    and the new file is kept next to it, which the player is told once.
     """
     profile, library = f"{PROFILES}/new.json", f"{PLUGINS}/Newcomer/new.dll"
     set_up_partly(game)
@@ -80,14 +81,24 @@ def test_progress_made_after_an_interrupted_return_stays(game: Path, tmp_path: P
             return []
         is_gone = not (root / library).exists()
         write_files(root, {profile: '{"level": 2}', **({library: "somebody else's"} if is_gone else {})})
+        told = ""
         with contextlib.suppress(DirtyTreeError):  # the return was finished, the library is a hand-copied one
-            services.disable_mod(root, "Good")
+            try:
+                services.disable_mod(root, "Good")
+            except ModFileWriteError as error:
+                told = str(error)
+                services.disable_mod(root, "Good")
         found: list[str] = []
         if (root / profile).read_text(encoding="utf-8") != '{"level": 2}':
             found.append("the progress is lost")
         names = [name for name, _ in active_mods(root).values()]
         if "Newcomer" in names and (root / library).read_text(encoding="utf-8") != "MZ installed":
             found.append("the library of the mod was not restored")
+        is_undone = is_gone and "Newcomer" in names
+        if bool(told) != is_undone or (is_undone and f"{library}.kept" not in told):
+            found.append(f"the player was told {told!r}")
+        if told and (root / f"{library}.kept").read_text(encoding="utf-8") != "somebody else's":
+            found.append("the other library is lost")
         return found
 
     scenario = Scenario(

@@ -132,6 +132,7 @@ afterEach(() => {
 describe('closing a running game', () => {
 	const running = launchStatus({
 		client_running: true,
+		client_stoppable: true,
 		profile_id: 'aaa',
 		server_stoppable: true
 	});
@@ -174,7 +175,12 @@ describe('closing a running game', () => {
 	it('makes no promise about the server when the server is not stoppable', async () => {
 		const user = userEvent.setup();
 		stubMount({
-			status: launchStatus({ client_running: true, profile_id: 'aaa', server_stoppable: false })
+			status: launchStatus({
+				client_running: true,
+				client_stoppable: true,
+				profile_id: 'aaa',
+				server_stoppable: false
+			})
 		});
 		render(Page);
 
@@ -323,7 +329,7 @@ describe('an SPT server that outlived its game', () => {
 		expect(await screen.findByText('The game is starting for Boris.')).toBeInTheDocument();
 		expect(screen.queryByText(line)).toBeNull();
 
-		answer({ ...leftover, client_running: true, profile_id: 'bbb' });
+		answer({ ...leftover, client_running: true, client_stoppable: true, profile_id: 'bbb' });
 		expect(
 			await within(await card('Boris')).findByRole('button', { name: 'Stop' })
 		).toBeInTheDocument();
@@ -331,11 +337,11 @@ describe('an SPT server that outlived its game', () => {
 		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
 	});
 
-	it.each([
-		{ id: 'the game is running too', status: { ...leftover, client_running: true } },
-		{ id: 'sptmod did not start it', status: { ...leftover, server_stoppable: false } }
-	])('is not named when $id, and the cards keep refusing a launch', async ({ status }) => {
-		stubMount({ profiles, status });
+	it('is not named when the game is running too, and the cards keep refusing a launch', async () => {
+		stubMount({
+			profiles,
+			status: { ...leftover, client_running: true, client_stoppable: true }
+		});
 		render(Page);
 
 		expect(
@@ -344,6 +350,26 @@ describe('an SPT server that outlived its game', () => {
 		expect(within(await card('Boris')).getByRole('button', { name: 'Launch' })).toBeDisabled();
 		expect(screen.queryByText(line)).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
+	});
+
+	it('lets the player launch beside a server sptmod did not start, without a stop', async () => {
+		const user = userEvent.setup();
+		stubMount({ profiles, status: { ...leftover, server_stoppable: false } });
+		rpc.returns('launch_profile', launchResponse('Nikita'));
+		render(Page);
+		await vi.waitFor(() => {
+			expect(rpc.payloads('launch_status')).toHaveLength(1);
+		});
+
+		const launch = await within(await card('Nikita')).findByRole('button', { name: 'Launch' });
+		expect(within(await card('Boris')).getByRole('button', { name: 'Launch' })).toBeEnabled();
+		expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
+		await user.click(launch);
+
+		expect(await screen.findByText('The game is starting for Nikita.')).toBeInTheDocument();
+		expect(rpc.payloads('launch_profile')).toEqual([
+			expect.objectContaining({ path: GAME_DIR, profile_id: 'aaa' })
+		]);
 	});
 });
 
@@ -944,7 +970,12 @@ describe('as a Fika client', () => {
 		const user = userEvent.setup();
 		stubMount({
 			fika: client,
-			status: launchStatus({ client_running: true, profile_id: 'hhh', server_stoppable: true })
+			status: launchStatus({
+				client_running: true,
+				client_stoppable: true,
+				profile_id: 'hhh',
+				server_stoppable: true
+			})
 		});
 		rpc.returns('list_host_profiles', [hostProfile()]);
 		render(Page);

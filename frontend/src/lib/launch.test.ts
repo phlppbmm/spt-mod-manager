@@ -3,6 +3,7 @@ import {
 	STOP_SERVER_KEY,
 	bannerText,
 	isGameUp,
+	isServerLeft,
 	launchAction,
 	loadStopServerOnExit,
 	nextPollDelay,
@@ -134,6 +135,20 @@ describe('bannerText', () => {
 	});
 });
 
+describe('isServerLeft', () => {
+	const stoppable = { server_running: true, server_stoppable: true };
+
+	it.each([
+		{ id: 'null-status', running: null, expected: false },
+		{ id: 'nothing-running', running: {}, expected: false },
+		{ id: 'server-sptmod-started', running: stoppable, expected: true },
+		{ id: 'server-started-elsewhere', running: { server_running: true }, expected: false },
+		{ id: 'game-running-too', running: { ...stoppable, client_running: true }, expected: false }
+	])('$id is $expected', ({ running, expected }) => {
+		expect(isServerLeft(running === null ? null : status(running))).toBe(expected);
+	});
+});
+
 describe('launchAction', () => {
 	const cases: Array<{
 		name: string;
@@ -163,7 +178,7 @@ describe('launchAction', () => {
 		},
 		{
 			name: 'this profile running, not busy: enabled stop',
-			status: status({ client_running: true, profile_id: 'p1' }),
+			status: status({ client_running: true, client_stoppable: true, profile_id: 'p1' }),
 			profileId: 'p1',
 			busy: false,
 			expected: {
@@ -175,7 +190,7 @@ describe('launchAction', () => {
 		},
 		{
 			name: 'this profile running, busy: disabled stop (busy overrides only "disabled")',
-			status: status({ client_running: true, profile_id: 'p1' }),
+			status: status({ client_running: true, client_stoppable: true, profile_id: 'p1' }),
 			profileId: 'p1',
 			busy: true,
 			expected: {
@@ -268,7 +283,7 @@ describe('launchAction with a Fika host', () => {
 		},
 		{
 			name: 'this profile running: the stop button keeps its label and spares the host',
-			status: status({ server_running: true, profile_id: 'p1' }),
+			status: status({ client_running: true, client_stoppable: true, profile_id: 'p1' }),
 			profileId: 'p1',
 			busy: false,
 			hostLabel: 'pc.local',
@@ -343,19 +358,49 @@ describe('launchAction beside a server that outlived its game', () => {
 		});
 	});
 
-	it.each([
-		{ id: 'the game is running too', running: { ...leftover, client_running: true } },
-		{ id: 'sptmod did not start the server', running: { ...leftover, server_stoppable: false } }
-	])('keeps offering the stop and refusing other profiles when $id', ({ running }) => {
-		expect(launchAction(status(running), 'p1', false)).toMatchObject({
+	it('offers the stop and refuses other profiles while the game is running too', () => {
+		const running = status({ ...leftover, client_running: true, client_stoppable: true });
+
+		expect(launchAction(running, 'p1', false)).toMatchObject({
 			label: 'Stop',
 			disabled: false,
 			mode: 'stop'
 		});
-		expect(launchAction(status(running), 'p2', false)).toMatchObject({
+		expect(launchAction(running, 'p2', false)).toMatchObject({
 			label: 'Launch',
 			disabled: true,
 			mode: 'launch'
+		});
+	});
+});
+
+describe('launchAction beside programs sptmod cannot stop', () => {
+	it.each([
+		{ id: 'the profile played last', profileId: 'p1' },
+		{ id: 'another profile', profileId: 'p2' }
+	])("offers an enabled launch beside the player's own server for $id", ({ profileId }) => {
+		const ownServer = status({ server_running: true, profile_id: 'p1' });
+
+		expect(launchAction(ownServer, profileId, false)).toEqual({
+			label: 'Launch',
+			disabled: false,
+			mode: 'launch',
+			hint: ''
+		});
+	});
+
+	it.each([
+		{ id: 'no server', server: {} },
+		{ id: "the player's own server", server: { server_running: true } },
+		{ id: 'a server sptmod left', server: { server_running: true, server_stoppable: true } }
+	])('refuses a launch but offers no stop for a foreign game beside $id', ({ server }) => {
+		const foreignGame = status({ client_running: true, profile_id: 'p1', ...server });
+
+		expect(launchAction(foreignGame, 'p1', false)).toEqual({
+			label: 'Launch',
+			disabled: true,
+			mode: 'launch',
+			hint: 'The game is already running.'
 		});
 	});
 });

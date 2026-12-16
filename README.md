@@ -47,6 +47,7 @@ Download the package for your system from this repository's releases page:
 
 Requirements:
 
+- On Linux, glibc 2.38 or newer, as in Ubuntu 24.04 or Debian 13.
 - `git` on the `PATH`. On Windows, install [Git for Windows](https://git-scm.com/download/win) and
   keep the setup option *"Git from the command line and also from 3rd-party software"*. The `.deb`
   package declares `git` as a dependency.
@@ -59,7 +60,7 @@ The Windows installers are not code-signed. SmartScreen shows *"Windows protecte
 *More info* → *Run anyway*), and some antivirus products flag the download; both are the expected
 reaction to an unsigned installer.
 
-Every push is also built: the CI run's `bundle-ubuntu-latest` and `bundle-windows-latest` artifacts
+Every push is also built: the CI run's `bundle-ubuntu-24.04` and `bundle-windows-latest` artifacts
 hold the packages of that commit, kept for seven days. They are unsigned test builds and cannot
 update themselves.
 

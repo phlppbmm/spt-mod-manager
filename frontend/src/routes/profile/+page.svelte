@@ -26,7 +26,7 @@
 	} from '$lib/api/client';
 	import { subscribe, type ProgressEvent } from '$lib/api/transport';
 	import { hostLabel } from '$lib/fika';
-	import { launchAction, loadStopServerOnExit } from '$lib/launch';
+	import { isServerLeft, launchAction, loadStopServerOnExit, nextPollDelay } from '$lib/launch';
 	import { boundSetName, findSet, installTargets, missingFromError } from '$lib/modsets';
 	import Dialog from '$lib/components/Dialog.svelte';
 	import ModSetDialog from '$lib/components/ModSetDialog.svelte';
@@ -57,6 +57,8 @@
 
 	let saving = $state(false);
 	let gameStatus: LaunchStatus | null = $state(null);
+	let statusReads = $state(0);
+	let statusRequest = 0;
 	let launching = $state('');
 	let launchProgress: ProgressEvent | null = $state(null);
 	let launchNote = $state('');
@@ -134,6 +136,17 @@
 		);
 	});
 
+	// The next poll is planned once an answer arrived, so polls never overlap. A launch or a stop
+	// reads the status itself when it ends.
+	$effect(() => {
+		const gameDir = path;
+		if (gameDir === null || statusReads === 0 || launching !== '' || stopping) {
+			return;
+		}
+		const timer = setTimeout(() => void refreshGameStatus(gameDir), nextPollDelay(gameStatus));
+		return () => clearTimeout(timer);
+	});
+
 	function showProfile(profileId: string): void {
 		activeProfile = profileId;
 		document
@@ -142,10 +155,11 @@
 	}
 
 	async function refreshGameStatus(gameDir: string): Promise<void> {
-		try {
-			gameStatus = await launchStatus(gameDir);
-		} catch {
-			gameStatus = null;
+		const request = ++statusRequest;
+		const answer = await launchStatus(gameDir).catch(() => null);
+		if (request === statusRequest) {
+			gameStatus = answer;
+			statusReads += 1;
 		}
 	}
 
@@ -153,6 +167,7 @@
 		if (path === null) {
 			return;
 		}
+		statusRequest += 1;
 		launching = profileId;
 		launchNote = '';
 		launchProgress = null;
@@ -181,9 +196,9 @@
 		} finally {
 			unsubscribe();
 			launchProgress = null;
-			launching = '';
 			invalidate(path);
 			await refreshGameStatus(path);
+			launching = '';
 		}
 	}
 
@@ -224,6 +239,7 @@
 		if (path === null) {
 			return;
 		}
+		statusRequest += 1;
 		stopping = true;
 		launchNote = '';
 		try {
@@ -232,10 +248,10 @@
 		} catch (cause) {
 			launchNote = cause instanceof Error ? cause.message : String(cause);
 		} finally {
-			stopping = false;
 			stopTarget = '';
 			invalidate(path);
 			await refreshGameStatus(path);
+			stopping = false;
 		}
 	}
 
@@ -388,6 +404,15 @@
 			<p class="note">{launchNote}</p>
 		{/if}
 
+		{#if isServerLeft(gameStatus) && launching === ''}
+			<p class="note">
+				The SPT server is still running.
+				<button type="button" disabled={stopping} onclick={() => void stop()}>
+					{stopping ? 'Stopping…' : 'Stop server'}
+				</button>
+			</p>
+		{/if}
+
 		{#if isClient}
 			{#if hostError !== ''}
 				<p class="error-text">
@@ -420,7 +445,7 @@
 							<button
 								type="button"
 								class={action.mode === 'stop' ? '' : 'btn-primary'}
-								disabled={action.disabled || lockNote !== ''}
+								disabled={action.disabled || stopping || lockNote !== ''}
 								onclick={() =>
 									action.mode === 'stop'
 										? (stopTarget = profile.profile_id)
@@ -484,7 +509,7 @@
 								<button
 									type="button"
 									class={action.mode === 'stop' ? '' : 'btn-primary'}
-									disabled={action.disabled}
+									disabled={action.disabled || stopping}
 									onclick={() =>
 										action.mode === 'stop'
 											? (stopTarget = group.profile.profile_id)

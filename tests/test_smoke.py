@@ -43,7 +43,8 @@ def test_cli_help_lists_the_commands_in_the_intended_order() -> None:
     The registration order is an implicit consequence of the alphabetical import
     order of the command modules, so renaming one of them silently reorders the
     help screen; this pins the order a reader of the help is meant to see. The
-    hidden ``rpc`` command must stay out of it, since it is machine-facing.
+    hidden ``rpc`` and ``watch`` commands must stay out of it, since only
+    programs call them.
     """
     result = runner.invoke(app, ["--help"])
 

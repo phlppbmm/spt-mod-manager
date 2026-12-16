@@ -15,7 +15,7 @@ from typing import Final
 from sptmod.core.child_environment import child_environment
 from sptmod.core.errors import LaunchError, LauncherSettingsError
 from sptmod.core.game_dir import GameLayout
-from sptmod.core.launch.process import process_ref, spawn_detached
+from sptmod.core.launch.process import process_ref, spawn_detached, terminate
 from sptmod.core.launch.state import LAUNCH_LOG_FILE_NAME, ProcessRef, log, log_stream
 from sptmod.core.models import Json
 
@@ -139,8 +139,13 @@ def spawn_client(layout: GameLayout, profile_id: str, base_url: str) -> ProcessR
         process = spawn_detached(
             argv, layout.root, child_environment() | assigned, stderr=stderr
         )
-    _refuse_failed_client(process, layout.root)
-    return process_ref(process)
+    client = process_ref(process)
+    try:
+        _refuse_failed_client(process, layout.root)
+    except BaseException:
+        terminate(client)
+        raise
+    return client
 
 
 def _refuse_failed_client(process: subprocess.Popen[bytes], path: Path) -> None:
@@ -232,9 +237,16 @@ def _setting(linux: dict[str, Json], key: str) -> str:
 
 
 def spawn_watcher(path: Path) -> ProcessRef:
-    """Start the process that waits for the game to close."""
+    """Start the process that waits for the game to close.
+
+    The packaged program cannot run a Python module, so it is asked through its
+    hidden ``watch`` command. An AppImage stays mounted only while a process
+    holds the descriptor its launcher left open; the watcher runs from that
+    mount and outlives the app, so it inherits the descriptors of this process.
+    """
+    command = ["watch"] if getattr(sys, "frozen", False) else ["-m", "sptmod.watch"]
     return process_ref(
         spawn_detached(
-            [sys.executable, "-m", "sptmod.watch", str(path)], path, child_environment()
+            [sys.executable, *command, str(path)], path, child_environment(), inherit_descriptors=True
         )
     )

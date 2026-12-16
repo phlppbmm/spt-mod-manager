@@ -2,6 +2,7 @@
 
 Started as ``python -m sptmod.watch <game directory>`` by
 :func:`sptmod.core.launch.launch_profile` and lives as long as the game does.
+The packaged program is started as ``sptmod watch <game directory>`` instead.
 """
 
 import sys

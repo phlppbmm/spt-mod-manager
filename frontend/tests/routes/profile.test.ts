@@ -185,6 +185,331 @@ describe('closing a running game', () => {
 	});
 });
 
+describe('an SPT server that outlived its game', () => {
+	const leftover = launchStatus({
+		server_running: true,
+		server_pid: 4711,
+		server_stoppable: true,
+		profile_id: 'aaa'
+	});
+	const profiles = [
+		profileSummary({ profile_id: 'aaa', file: 'aaa.json', nickname: 'Nikita' }),
+		profileSummary({ profile_id: 'bbb', file: 'bbb.json', nickname: 'Boris' })
+	];
+	const client: FikaSettings = {
+		role: 'client',
+		host_address: '192.168.1.20',
+		base_url: 'https://192.168.1.20:6969'
+	};
+	const line = /SPT server is still running/;
+
+	/** The card of the profile with that nickname. */
+	async function card(nickname: string): Promise<HTMLElement> {
+		const heading = await screen.findByRole('heading', { name: new RegExp(nickname) });
+		const article = heading.closest('article');
+		if (article === null) {
+			throw new Error(`no card for ${nickname}`);
+		}
+		return article;
+	}
+
+	it.each([
+		{ id: 'the profile played last', nickname: 'Nikita', profileId: 'aaa' },
+		{ id: 'another profile', nickname: 'Boris', profileId: 'bbb' }
+	])('lets the player launch $id', async ({ nickname, profileId }) => {
+		const user = userEvent.setup();
+		stubMount({ profiles, status: leftover });
+		rpc.returns('launch_profile', launchResponse(nickname));
+		render(Page);
+		await screen.findByText(line);
+
+		const launch = within(await card(nickname)).getByRole('button', { name: 'Launch' });
+		expect(launch).toBeEnabled();
+		await user.click(launch);
+
+		expect(await screen.findByText(`The game is starting for ${nickname}.`)).toBeInTheDocument();
+		expect(rpc.payloads('launch_profile')).toEqual([
+			expect.objectContaining({ path: GAME_DIR, profile_id: profileId })
+		]);
+	});
+
+	it.each([
+		{ id: 'the host profile', profileId: 'hhh' },
+		{ id: 'a local profile', profileId: 'aaa' },
+		{ id: 'no profile', profileId: '' }
+	])('lets a Fika client connect when $id was played last', async ({ profileId }) => {
+		const user = userEvent.setup();
+		stubMount({ fika: client, status: { ...leftover, profile_id: profileId } });
+		rpc.returns('list_host_profiles', [hostProfile()]);
+		rpc.returns('launch_profile', launchResponse('Guest'));
+		render(Page);
+		await screen.findByText(line);
+
+		const connect = within(await card('Guest')).getByRole('button', {
+			name: 'Connect to 192.168.1.20'
+		});
+		expect(connect).toBeEnabled();
+		await user.click(connect);
+
+		expect(await screen.findByText('The game is starting for Guest.')).toBeInTheDocument();
+		expect(rpc.payloads('launch_profile')).toEqual([
+			expect.objectContaining({ path: GAME_DIR, profile_id: 'hhh' })
+		]);
+	});
+
+	it('is named once outside the cards and stopped from there', async () => {
+		const user = userEvent.setup();
+		stubMount({ profiles, status: leftover });
+		rpc.handle('stop_game', () => {
+			rpc.returns('launch_status', launchStatus());
+			return stopResult('Backend worded this itself.');
+		});
+		render(Page);
+
+		expect((await screen.findByText(line)).closest('article')).toBeNull();
+		const stop = screen.getByRole('button', { name: 'Stop server' });
+		expect(stop.closest('article')).toBeNull();
+		await user.click(stop);
+
+		expect(await screen.findByText('Backend worded this itself.')).toBeInTheDocument();
+		expect(rpc.payloads('stop_game')).toEqual([{ path: GAME_DIR }]);
+		await vi.waitFor(() => {
+			expect(screen.queryByText(line)).toBeNull();
+		});
+		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
+	});
+
+	it('stays named with the failure message when it cannot be stopped', async () => {
+		const user = userEvent.setup();
+		stubMount({ profiles, status: leftover });
+		rpc.rejects('stop_game', apiError('The server does not answer.', 'STOP_FAILED'));
+		render(Page);
+
+		await user.click(await screen.findByRole('button', { name: 'Stop server' }));
+
+		expect(await screen.findByText('The server does not answer.')).toBeInTheDocument();
+		expect(screen.getByText(line)).toBeInTheDocument();
+		await vi.waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Stop server' })).toBeEnabled();
+		});
+	});
+
+	it('is not named while a launch is going, nor once the game runs', async () => {
+		const user = userEvent.setup();
+		stubMount({ profiles, status: leftover });
+		let finish: (value: LaunchProfileResponse) => void = () => undefined;
+		rpc.handle('launch_profile', () => {
+			return new Promise<LaunchProfileResponse>((resolve) => {
+				finish = resolve;
+			});
+		});
+		render(Page);
+		await screen.findByText(line);
+
+		await user.click(within(await card('Boris')).getByRole('button', { name: 'Launch' }));
+		await vi.waitFor(() => {
+			expect(rpc.payloads('launch_profile')).toHaveLength(1);
+		});
+		expect(screen.queryByText(line)).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
+
+		let answer: (value: LaunchStatus) => void = () => undefined;
+		rpc.handle('launch_status', () => {
+			return new Promise<LaunchStatus>((resolve) => {
+				answer = resolve;
+			});
+		});
+		finish(launchResponse('Boris'));
+		expect(await screen.findByText('The game is starting for Boris.')).toBeInTheDocument();
+		expect(screen.queryByText(line)).toBeNull();
+
+		answer({ ...leftover, client_running: true, profile_id: 'bbb' });
+		expect(
+			await within(await card('Boris')).findByRole('button', { name: 'Stop' })
+		).toBeInTheDocument();
+		expect(screen.queryByText(line)).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
+	});
+
+	it.each([
+		{ id: 'the game is running too', status: { ...leftover, client_running: true } },
+		{ id: 'sptmod did not start it', status: { ...leftover, server_stoppable: false } }
+	])('is not named when $id, and the cards keep refusing a launch', async ({ status }) => {
+		stubMount({ profiles, status });
+		render(Page);
+
+		expect(
+			await within(await card('Nikita')).findByRole('button', { name: 'Stop' })
+		).toBeEnabled();
+		expect(within(await card('Boris')).getByRole('button', { name: 'Launch' })).toBeDisabled();
+		expect(screen.queryByText(line)).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
+	});
+});
+
+describe('following the game status while the page is open', () => {
+	const POLL_MS = 3000;
+	const running = launchStatus({
+		server_running: true,
+		client_running: true,
+		server_stoppable: true,
+		client_stoppable: true,
+		profile_id: 'aaa'
+	});
+	const leftover = { ...running, client_running: false, client_stoppable: false };
+	const idle = launchStatus();
+	const profiles = [
+		profileSummary({ profile_id: 'aaa', file: 'aaa.json', nickname: 'Nikita' }),
+		profileSummary({ profile_id: 'bbb', file: 'bbb.json', nickname: 'Boris' })
+	];
+	const line = /SPT server is still running/;
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Lets `ms` pass, and everything that is due by then finish. */
+	async function pass(ms: number): Promise<void> {
+		await vi.advanceTimersByTimeAsync(ms);
+		for (let turn = 0; turn < 10; turn += 1) {
+			await vi.advanceTimersByTimeAsync(0);
+		}
+	}
+
+	/** Holds every status request from here on, and returns how to answer the last one. */
+	function holdStatus(): (value: LaunchStatus) => void {
+		let answer: (value: LaunchStatus) => void = () => undefined;
+		rpc.handle('launch_status', () => {
+			return new Promise<LaunchStatus>((resolve) => {
+				answer = resolve;
+			});
+		});
+		return (value) => answer(value);
+	}
+
+	function polls(): number {
+		return rpc.payloads('launch_status').length;
+	}
+
+	it('names the server once the game is closed, and nothing once the server is gone', async () => {
+		stubMount({ profiles, status: running });
+		render(Page);
+		await pass(0);
+		expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+		expect(screen.queryByText(line)).toBeNull();
+
+		rpc.returns('launch_status', leftover);
+		await pass(POLL_MS);
+		expect(screen.getByText(line)).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Stop server' })).toBeEnabled();
+		const launches = screen.getAllByRole('button', { name: 'Launch' });
+		expect(launches).toHaveLength(2);
+		for (const launch of launches) {
+			expect(launch).toBeEnabled();
+		}
+
+		rpc.returns('launch_status', idle);
+		await pass(POLL_MS);
+		expect(screen.queryByText(line)).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Stop server' })).toBeNull();
+		expect(screen.getAllByRole('button', { name: 'Launch' })).toHaveLength(2);
+	});
+
+	it('stops asking when the page is left between two requests', async () => {
+		stubMount({ profiles, status: running });
+		const { unmount } = render(Page);
+		await pass(POLL_MS);
+		expect(polls()).toBe(2);
+
+		unmount();
+		await pass(POLL_MS * 20);
+
+		expect(polls()).toBe(2);
+	});
+
+	it('stops asking when the page is left before a request was answered', async () => {
+		stubMount({ profiles, status: running });
+		const { unmount } = render(Page);
+		await pass(0);
+		const answer = holdStatus();
+		await pass(POLL_MS);
+		expect(polls()).toBe(2);
+
+		unmount();
+		answer(running);
+		await pass(POLL_MS * 20);
+
+		expect(polls()).toBe(2);
+	});
+
+	it.each([
+		{ id: 'only the server is left', polled: leftover },
+		{ id: 'nothing runs', polled: idle }
+	])('keeps showing the launch when a request answers that $id', async ({ polled }) => {
+		const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTimeAsync(ms) });
+		stubMount({ profiles, status: leftover });
+		let finish: (value: LaunchProfileResponse) => void = () => undefined;
+		rpc.handle('launch_profile', () => {
+			return new Promise<LaunchProfileResponse>((resolve) => {
+				finish = resolve;
+			});
+		});
+		render(Page);
+		await pass(0);
+		const answer = holdStatus();
+		await pass(POLL_MS);
+		expect(polls()).toBe(2);
+		await user.click(screen.getAllByRole('button', { name: 'Launch' })[1]);
+		await pass(0);
+		const [launch] = rpc.payloads('launch_profile') as { operation_id: string }[];
+		rpc.progress({
+			operation_id: launch.operation_id,
+			step: 'client',
+			percent: 60,
+			message: 'Starting the game…'
+		});
+
+		answer(polled);
+		await pass(0);
+
+		expect(screen.getByText('Starting the game…')).toBeInTheDocument();
+		const buttons = screen.getAllByRole('button', { name: 'Starting…' });
+		expect(buttons).toHaveLength(2);
+		for (const button of buttons) {
+			expect(button).toBeDisabled();
+		}
+		expect(screen.queryByText(line)).toBeNull();
+
+		rpc.returns('launch_status', { ...running, profile_id: 'bbb' });
+		finish(launchResponse('Boris'));
+		await pass(0);
+		expect(screen.getByText('The game is starting for Boris.')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+		expect(screen.queryByText(line)).toBeNull();
+	});
+
+	it('asks no more often after a launch than before it', async () => {
+		const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTimeAsync(ms) });
+		stubMount({ profiles, status: leftover });
+		rpc.returns('launch_profile', launchResponse('Nikita'));
+		render(Page);
+		await pass(0);
+		rpc.returns('launch_status', running);
+		await user.click(screen.getAllByRole('button', { name: 'Launch' })[0]);
+		await pass(0);
+		expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+		const before = polls();
+
+		await pass(POLL_MS * 3);
+
+		expect(polls() - before).toBe(3);
+	});
+});
+
 describe('snapshots', () => {
 	it('reports the message, the file count and the short commit the backend returned', async () => {
 		const user = userEvent.setup();

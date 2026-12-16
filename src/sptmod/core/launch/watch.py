@@ -1,5 +1,6 @@
 """Waiting for the game of one launch to close, and cleaning up after it."""
 
+import math
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -10,6 +11,7 @@ from typing import Final
 import psutil
 
 from sptmod.core import game_dir
+from sptmod.core.launch.launcher import LAUNCH_LOCK_FILE_NAME
 from sptmod.core.launch.process import TERMINATE_TIMEOUT, live_ref, running_ref, terminate
 from sptmod.core.launch.state import (
     CLIENT_MODE,
@@ -20,6 +22,7 @@ from sptmod.core.launch.state import (
     read_state,
     write_state,
 )
+from sptmod.core.workspace import acquire_lock, release_lock
 
 WATCH_POLL_SECONDS: Final = 3.0
 WATCH_GRACE_SECONDS: Final = 120.0
@@ -44,8 +47,13 @@ def watch_game(
     fail: the server is closed as it would be after a game, and the reason is
     written to the state file. Otherwise the server is closed once both the
     started process and every game process are gone, if the launch asked for
-    it and sptmod started that server; the remembered state is dropped either
-    way.
+    it and sptmod started that server. After a game on another player's server
+    it always stays up. A server sptmod started that stays up remains
+    remembered, so it can still be closed; everything else is forgotten.
+
+    A newer launch may have taken over the server and the remembered state in
+    the meantime. Then both are left alone: a launch in progress is waited for,
+    and the state is only acted on while it still names the watched game.
 
     Args:
         path: The game directory.
@@ -60,30 +68,54 @@ def watch_game(
     client = state.client
     if client is None:
         return
-    if not _await_client(
+    appeared = _await_client(
         client,
         poll_seconds=poll_seconds,
         grace_seconds=grace_seconds,
         sleep=sleep,
         clock=clock,
-    ):
+    )
+    if appeared:
+        log(path, "The game is running.")
+        while _client_running(client):
+            state = _adopt(path, state, client)
+            sleep(poll_seconds)
+        log(path, "The game and the process the launch started are both gone.")
+    else:
         log(
             path,
             f"{CLIENT_NEVER_STARTED} The process the launch started is gone "
             f"and no game appeared within {int(grace_seconds)} seconds.",
         )
         _log_process_table(path)
+    handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, "cleaning up after the game", None, math.inf, poll_seconds)
+    try:
+        if _superseded(path, client):
+            log(path, "A newer launch has taken over; nothing to close here.")
+            return
         _stop_watched_server(path, state, terminate_timeout)
-        with suppress(OSError):
-            write_state(path, replace(state, failure=CLIENT_NEVER_STARTED))
+        _note_the_end(path, state, appeared)
+    finally:
+        release_lock(handle)
+
+
+def _superseded(path: Path, client: ProcessRef) -> bool:
+    """Return whether the remembered state is no longer the one of ``client``."""
+    return read_state(path).client != client
+
+
+def _note_the_end(path: Path, state: LaunchState, appeared: bool) -> None:
+    """Keep what is still of use once the launch is over, and forget the rest."""
+    stays_up = state.mode == CLIENT_MODE or not state.stop_server_on_exit
+    if state.server_started_by_sptmod and stays_up:
+        state = replace(state, client=None, adopted_client=None, watcher=None, mode="")
+    elif appeared:
+        clear_state(path)
         return
-    log(path, "The game is running.")
-    while _client_running(client):
-        state = _adopt(path, state, client)
-        sleep(poll_seconds)
-    log(path, "The game and the process the launch started are both gone.")
-    _stop_watched_server(path, state, terminate_timeout)
-    clear_state(path)
+    if not appeared:
+        state = replace(state, failure=CLIENT_NEVER_STARTED)
+    with suppress(OSError):
+        write_state(path, state)
 
 
 def _await_client(
@@ -134,9 +166,9 @@ def _adopt(path: Path, state: LaunchState, client: ProcessRef) -> LaunchState:
     launch started may well still be alive -- that process often dies between
     two polls. From then on the game is remembered under its own number, so it
     can still be closed when the process that started it is gone and the game
-    hangs off nothing.
+    hangs off nothing. Nothing is noted over the state of a newer launch.
     """
-    if state.adopted_client is not None:
+    if state.adopted_client is not None or _superseded(path, client):
         return state
     adopted = _adopted_client(client)
     if adopted is None:

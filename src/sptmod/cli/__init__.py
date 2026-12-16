@@ -33,6 +33,7 @@ from sptmod.cli.reports import check, history
 from sptmod.cli.rpc import rpc
 from sptmod.cli.sources import browse, search, sync
 from sptmod.cli.spt import spt_downgrade, spt_list, spt_update
+from sptmod.cli.watch import watch
 
 __all__ = [
     "EXIT_CODES",
@@ -71,4 +72,5 @@ __all__ = [
     "sync",
     "update",
     "version",
+    "watch",
 ]

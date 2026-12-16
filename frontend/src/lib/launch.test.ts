@@ -292,6 +292,59 @@ describe('launchAction with a Fika host', () => {
 	});
 });
 
+describe('launchAction beside a server that outlived its game', () => {
+	const leftover = { server_running: true, server_stoppable: true, profile_id: 'p1' };
+
+	it.each([
+		{ id: 'the profile played last', profileId: 'p1', hostLabel: '', label: 'Launch' },
+		{ id: 'another profile', profileId: 'p2', hostLabel: '', label: 'Launch' },
+		{
+			id: 'the host profile played last',
+			profileId: 'p1',
+			hostLabel: 'pc.local',
+			label: 'Connect to pc.local'
+		},
+		{
+			id: 'another host profile',
+			profileId: 'p2',
+			hostLabel: 'pc.local',
+			label: 'Connect to pc.local'
+		}
+	])('offers an enabled launch for $id', ({ profileId, hostLabel, label }) => {
+		expect(launchAction(status(leftover), profileId, false, hostLabel)).toEqual({
+			label,
+			disabled: false,
+			mode: 'launch',
+			hint: ''
+		});
+	});
+
+	it('reports the launch that is going instead of a stop for the profile played last', () => {
+		expect(launchAction(status(leftover), 'p1', true)).toEqual({
+			label: 'Starting…',
+			disabled: true,
+			mode: 'launch',
+			hint: 'A launch is running.'
+		});
+	});
+
+	it.each([
+		{ id: 'the game is running too', running: { ...leftover, client_running: true } },
+		{ id: 'sptmod did not start the server', running: { ...leftover, server_stoppable: false } }
+	])('keeps offering the stop and refusing other profiles when $id', ({ running }) => {
+		expect(launchAction(status(running), 'p1', false)).toMatchObject({
+			label: 'Stop',
+			disabled: false,
+			mode: 'stop'
+		});
+		expect(launchAction(status(running), 'p2', false)).toMatchObject({
+			label: 'Launch',
+			disabled: true,
+			mode: 'launch'
+		});
+	});
+});
+
 describe('nextPollDelay', () => {
 	it.each([
 		{ id: 'null-status-slow', running: null, expected: 10000 },

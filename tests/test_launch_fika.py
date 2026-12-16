@@ -9,6 +9,7 @@ signals anything but the throwaway processes it created itself.
 import json
 import subprocess
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ import respx
 
 from fixture_types import SpawnSleeper
 from fixtures_launch import LaunchableGameDir, kill_launchable_processes, process_ref, stub_dump, write_launch_state
+from launch_helpers import running_in, while_the_game_starts
 from sptmod.core import game_dir, services
 from sptmod.core.errors import FikaHostUnreachableError, LaunchError, LoginFailedError
 from sptmod.core.fika import FikaSettings, save_settings
@@ -311,6 +313,29 @@ def test_a_host_refusing_the_sign_in_names_the_profile_and_the_password(
     assert not Path(f"{d.umu_path}.dump.json").exists()
 
 
+def test_a_game_on_a_host_that_cannot_be_noted_is_closed_again(fake_launchable_dir: LaunchableGameDir) -> None:
+    """A launch on a host that cannot write its notes does not leave the game running.
+
+    The notes are replaced by a folder while the game starts, so the game runs
+    by the time noting it fails. Without a note the app could never close it.
+    """
+    d = fake_launchable_dir
+
+    def _block_notes() -> None:
+        state_file = d.root / LAUNCH_STATE_FILE_NAME
+        state_file.unlink(missing_ok=True)
+        state_file.mkdir()
+
+    with respx.mock(base_url=HOST, assert_all_called=False) as router:
+        _host_answers(router)
+
+        with pytest.raises(LaunchError):
+            launch_profile(d.root, HOST_PROFILE_ID, True, while_the_game_starts(d.root, _block_notes), fika_host=HOST)
+
+    assert "Starting the game: " in _log_text(d.root)
+    assert not running_in(d.root)
+
+
 @pytest.mark.parametrize(
     "mode,server_is_ours",
     [
@@ -407,22 +432,170 @@ def test_stopping_a_game_played_here_still_closes_the_local_server(
     client.wait(timeout=4)
 
 
-def test_the_watcher_of_a_game_played_on_a_host_closes_no_server(
+# --- a server of this machine while a game is played on a host ---------------
+
+
+def _launch_on_the_host(root: Path, *, stop_server_on_exit: bool = True, progress: Progress | None = None) -> int:
+    """Launch on the host and return the number of the started game."""
+    with respx.mock(base_url=HOST, assert_all_called=False) as router:
+        _host_answers(router)
+        result = launch_profile(root, HOST_PROFILE_ID, stop_server_on_exit, progress, fika_host=HOST)
+    return result.client_pid
+
+
+def _keep_server(root: Path, server: subprocess.Popen[bytes]) -> None:
+    """Note ``server`` as one sptmod started and left running after its game."""
+    started_at = psutil.Process(server.pid).create_time()
+    write_launch_state(
+        root, stop_server_on_exit=False, server=process_ref(server.pid, started_at, started_by_sptmod=True)
+    )
+
+
+def _assert_the_server_can_be_closed(root: Path, server: subprocess.Popen[bytes]) -> None:
+    """Assert that ``server`` alone is reported as running and that stopping closes it."""
+    assert server.poll() is None
+    status = launch_status(root)
+    assert (status.server_running, status.server_pid, status.server_stoppable) == (True, server.pid, True)
+    assert (status.client_running, status.client_stoppable) == (False, False)
+    assert stop_game(root) == StopResult(True, False, "Closed the SPT server.")
+    server.wait(timeout=4)
+
+
+def test_a_kept_server_is_not_shown_during_a_game_on_a_host_but_closed_with_it(
+    fake_launchable_dir: LaunchableGameDir, spawn_sleeper: SpawnSleeper
+) -> None:
+    """Join a host while a server sptmod left running on purpose is still up.
+
+    The game does not play on that server, so it is neither reported nor
+    offered for closing. It still is sptmod's, so closing everything sptmod
+    started includes it; otherwise nothing could close it any more.
+    """
+    root = fake_launchable_dir.root
+    server = spawn_sleeper()
+    _keep_server(root, server)
+
+    client_pid = _launch_on_the_host(root)
+
+    assert launch_status(root) == LaunchStatus(
+        False, True, 0, client_pid, HOST_PROFILE_ID, server_stoppable=False, client_stoppable=True
+    )
+    assert server.poll() is None
+    assert stop_game(root) == StopResult(True, True, "Closed the game and the SPT server.")
+    server.wait(timeout=4)
+
+
+@pytest.mark.parametrize("stop_server_on_exit", [True, False], ids=["closing-the-server", "keeping-the-server"])
+@pytest.mark.parametrize("game_was_seen", [True, False], ids=["game-closed", "game-never-appeared"])
+def test_a_kept_server_can_be_closed_after_a_game_on_a_host(
+    fake_launchable_dir: LaunchableGameDir, spawn_sleeper: SpawnSleeper, stop_server_on_exit: bool, game_was_seen: bool
+) -> None:
+    """A game on a host that ends by itself leaves the kept server to the player.
+
+    Closing the server with the game is about the server the game plays on, so
+    the setting does not matter here. Afterwards the server is reported again
+    and can be closed. The watcher runs in this process on a fake clock; the
+    one the launch started is ended first.
+    """
+    root = fake_launchable_dir.root
+    server = spawn_sleeper()
+    _keep_server(root, server)
+    game = psutil.Process(_launch_on_the_host(root, stop_server_on_exit=stop_server_on_exit))
+    watcher = psutil.Process(_state_payload(root)["watcher"]["pid"])
+    watcher.kill()
+    watcher.wait(timeout=4)
+
+    def _end_game(_seconds: float = 0.0) -> None:
+        game.kill()
+        game.wait(timeout=4)
+
+    if not game_was_seen:
+        _end_game()
+    watch_game(root, poll_seconds=0.0, grace_seconds=0.0, sleep=_end_game, clock=lambda: 0.0)
+
+    log = _log_text(root)
+    assert ("The game is running." in log) is game_was_seen
+    assert "The SPT server was closed." not in log
+    _assert_the_server_can_be_closed(root, server)
+
+
+def test_a_failed_launch_on_a_host_keeps_the_kept_server_closable(
+    fake_launchable_dir: LaunchableGameDir, spawn_sleeper: SpawnSleeper
+) -> None:
+    """A launch on a host that breaks off at its last step changes nothing about the server.
+
+    The game has been noted by then and is closed again. The server sptmod
+    left running before is reported and can be closed as if nothing happened.
+    """
+    root = fake_launchable_dir.root
+    server = spawn_sleeper()
+    _keep_server(root, server)
+
+    def _fail(step: str, percent: int, message: str) -> None:
+        del percent, message
+        if step == "done":
+            raise RuntimeError("the caller is gone")
+
+    with pytest.raises(RuntimeError, match="the caller is gone"):
+        _launch_on_the_host(root, progress=_fail)
+
+    assert not running_in(root)
+    _assert_the_server_can_be_closed(root, server)
+
+
+def _note_nothing(root: Path, _server: subprocess.Popen[bytes]) -> None:
+    """Leave the folder without any note of an earlier launch."""
+    assert not (root / LAUNCH_STATE_FILE_NAME).exists()
+
+
+def _note_as_found(root: Path, server: subprocess.Popen[bytes]) -> None:
+    """Note ``server`` as one an earlier launch used but did not start."""
+    started_at = psutil.Process(server.pid).create_time()
+    write_launch_state(root, server=process_ref(server.pid, started_at, started_by_sptmod=False))
+
+
+def _note_under_a_reused_number(root: Path, server: subprocess.Popen[bytes]) -> None:
+    """Note a server sptmod started whose process number now belongs to ``server``."""
+    write_launch_state(root, server=process_ref(server.pid, 1.0, started_by_sptmod=True))
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        pytest.param(_note_nothing, id="no-earlier-launch"),
+        pytest.param(_note_as_found, id="server-of-somebody-else"),
+        pytest.param(_note_under_a_reused_number, id="own-server-ended-since"),
+    ],
+)
+def test_a_launch_on_a_host_notes_no_server_that_is_not_sptmods(
+    fake_launchable_dir: LaunchableGameDir,
+    spawn_sleeper: SpawnSleeper,
+    note: Callable[[Path, subprocess.Popen[bytes]], None],
+) -> None:
+    """A game on a host takes over only a running server sptmod started itself.
+
+    Stopping closes the game and does not mention a server, not even as one
+    that stays up, and the process that is not sptmod's keeps running.
+    """
+    root = fake_launchable_dir.root
+    server = spawn_sleeper()
+    note(root, server)
+
+    _launch_on_the_host(root)
+
+    assert stop_game(root) == StopResult(False, True, "Closed the game.")
+    assert server.poll() is None
+
+
+def test_the_watcher_of_a_game_played_on_a_host_forgets_it_afterwards(
     tmp_path: Path, spawn_sleeper: SpawnSleeper
 ) -> None:
-    """If the mode guard were dropped, this fails: the watcher would close the
-    server named in the state although it belongs to another player, and the
-    log would claim it closed 'the SPT server' instead of saying there was
-    nothing here to close."""
-    server = spawn_sleeper()
+    """Without a server of sptmod's own nothing is left to note once the game ended.
+
+    The log says why no server was closed although the launch asked for it.
+    """
     client = spawn_sleeper()
     write_launch_state(
-        tmp_path,
-        profile_id=HOST_PROFILE_ID,
-        stop_server_on_exit=True,
-        server=process_ref(server.pid, psutil.Process(server.pid).create_time(), started_by_sptmod=True),
-        client=_live_ref(client),
-        mode="client",
+        tmp_path, profile_id=HOST_PROFILE_ID, stop_server_on_exit=True, client=_live_ref(client), mode="client"
     )
 
     def _sleep(_seconds: float) -> None:
@@ -432,8 +605,6 @@ def test_the_watcher_of_a_game_played_on_a_host_closes_no_server(
     watch_game(tmp_path, poll_seconds=0.0, grace_seconds=0.0, sleep=_sleep, clock=lambda: 0.0)
 
     assert "The game was played on another player's server; nothing to close here." in _log_text(tmp_path)
-    assert "The SPT server was closed." not in _log_text(tmp_path)
-    assert server.poll() is None
     assert not (tmp_path / LAUNCH_STATE_FILE_NAME).exists()
 
 

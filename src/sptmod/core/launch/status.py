@@ -16,8 +16,7 @@ class LaunchStatus:
     profile the last launch used and is empty when that is unknown. The
     ``_stoppable`` flags say that sptmod can close this process: it started it
     and it is still that same process. A process found only by its name, and a
-    server that was already running when the launch began, are reported but
-    never closed.
+    server sptmod did not start, are reported but never closed.
     """
 
     server_running: bool
@@ -41,11 +40,11 @@ def launch_status(path: Path) -> LaunchStatus:
 
     Reads the remembered processes and the process table, so a server or game
     started outside sptmod is reported as well. A game played on another
-    player's server reports no server of its own: the one on this machine, if
-    any, belongs to somebody else. Never fails: an installation nothing is
+    player's server reports no server of its own: one running on this machine
+    is not the one being played on. Never fails: an installation nothing is
     known about simply reports nothing running. Only a process sptmod started
-    here is stoppable; one found by its name alone, and a server that was
-    already running, are reported and left alone.
+    here is stoppable; one found by its name alone, and a server sptmod did
+    not start, are reported and left alone.
     """
     state = read_state(path)
     running = game_dir.game_processes()
@@ -61,7 +60,8 @@ def launch_status(path: Path) -> LaunchStatus:
         server_pid=server,
         client_pid=client,
         profile_id=state.profile_id,
-        server_stoppable=state.server_started_by_sptmod
+        server_stoppable=server != 0
+        and state.server_started_by_sptmod
         and live_ref(state.server) is not None,
         client_stoppable=_live_client(state) is not None,
     )
@@ -73,10 +73,11 @@ def stop_game(path: Path, *, terminate_timeout: float = TERMINATE_TIMEOUT) -> St
     sptmod both noted at launch time and started itself is closed, and only
     while the number and the start time noted with it still name that very
     process. Anything else is left alone, however plainly it shows up in the
-    process table: it belongs to somebody else, the server that was already
-    answering when the launch began included. A game played on another
-    player's server closes alone: the server there belongs to that player and
-    was never noted here.
+    process table: it belongs to somebody else, a server sptmod found running
+    and did not start included. The server of another player a game was played
+    on was never noted here and stays up; a server sptmod left running on this
+    machine is closed with that game. The notes are cleared before anything but
+    the watcher is closed, so a launch in progress notices that it was stopped.
 
     Args:
         path: The game directory.
@@ -86,13 +87,13 @@ def stop_game(path: Path, *, terminate_timeout: float = TERMINATE_TIMEOUT) -> St
     state = read_state(path)
     if state.watcher is not None:
         terminate(state.watcher, terminate_timeout)
+    clear_state(path)
     client_stopped = _stop_client(state, terminate_timeout)
     server_stopped = (
         state.server is not None
         and state.server_started_by_sptmod
         and terminate(state.server, terminate_timeout)
     )
-    clear_state(path)
     still_playing = any(
         process.kind == "client" for process in game_dir.game_processes()
     )

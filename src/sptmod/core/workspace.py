@@ -135,7 +135,7 @@ def game_lock(
         GitError: git failed.
     """
     detect_layout(game_dir)
-    handle = _acquire(
+    handle = acquire_lock(
         game_dir / LOCK_FILE_NAME,
         operation,
         progress,
@@ -147,18 +147,24 @@ def game_lock(
             recover(Repo(game_dir))
         yield
     finally:
-        _unlock(handle)
-        os.close(handle)
+        release_lock(handle)
 
 
-def _acquire(
+def acquire_lock(
     lock: Path,
     operation: str,
     progress: Progress | None,
     timeout: float,
     poll_interval: float,
 ) -> int:
-    """Take the lock, returning the open file the lock is held on."""
+    """Take the operating-system lock on the file ``lock``, creating the file if needed.
+
+    Returns the open file the lock is held on, for :func:`release_lock`.
+
+    Raises:
+        OperationInProgressError: the lock was still held after ``timeout``.
+        OSError: the file cannot be opened or written.
+    """
     deadline = time.monotonic() + timeout
     announced: float | None = None
     handle = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
@@ -199,13 +205,14 @@ def _try_lock(handle: int) -> bool:
     return True
 
 
-def _unlock(handle: int) -> None:
-    """Give up the lock held on ``handle``, leaving the file in place."""
+def release_lock(handle: int) -> None:
+    """Give up the lock held on ``handle`` and close it, leaving the file in place."""
     if sys.platform == "win32":
         os.lseek(handle, 0, os.SEEK_SET)
         msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
     else:
         fcntl.flock(handle, fcntl.LOCK_UN)
+    os.close(handle)
 
 
 def _record_holder(handle: int, operation: str) -> None:

@@ -116,6 +116,7 @@ src/sptmod/
     gamedir.py          game directory selection commands
     reports.py          check and version
     rpc.py              hidden `sptmod rpc <name>` entry point
+    watch.py            hidden `sptmod watch <dir>`, the watcher of the packaged build
   server/
     __init__.py         RPC and OpenAPI dispatch package
     rpc.py              hidden CLI command `sptmod rpc <name>` (RPC stdin/stdout)
@@ -1252,6 +1253,18 @@ spawn the game client with the exact argv, cwd and environment from the official
 launcher's logic → spawn a detached watcher that polls the process table every
 3 seconds and closes the server when the game closes (if configured).
 
+**A launch succeeds or leaves nothing behind:** each program is noted in the
+state file as soon as it is started. Whatever fails or interrupts the launch
+afterwards closes everything it started and puts the earlier notes back. After a
+killed launch the notes name the server, so the app can still stop it and the
+next launch finds it.
+
+**Launch lock:** one launch at a time, through an operating-system lock on
+`<game dir>/.sptmod-launch.lock` (`workspace.acquire_lock`, as for
+`.sptmod-lock`). The system drops it when its holder ends, so a file left behind
+blocks nobody. The watcher takes it for its cleanup as well, so a relaunch
+during that moment is refused with "already in progress".
+
 **Mod set:** `launch_profile(path, profile_id, stop_server_on_exit=True,
 mod_set="apply", progress=None, *, store_path=None, fika_path=None)`. The `mod_set` parameter
 decides what happens with the set the profile is bound to: `apply` refuses to
@@ -1307,12 +1320,13 @@ identities (server, client, watcher) along with `profile_id`,
 for the game) and `mode` (`client` when the game was started on another player's
 server, empty otherwise; a file without the key reads as empty, so a state file
 from an older run stays usable). `mode` is what keeps a client-mode stop off the
-host's server: nothing about it is remembered, so `stop_game` has no server to
-close and `server_stopped` is always false while the game is closed the same
-way, and the watcher logs "The game was played on another player's server;
+host's server: nothing about it is remembered, so `stop_game` cannot close it,
+and the watcher logs "The game was played on another player's server;
 nothing to close here." instead of closing anything. `launch_status` reads `mode` the same way: in client mode it
 reports no server at all, so a server running on the client machine for another
-reason does not look like the one the game plays on. The file is read and written atomically (mkstemp + os.replace,
+reason does not look like the one the game plays on. A server sptmod itself left
+running here before stays noted beside the host game: stopping the game closes it
+too, and when the game ends on its own it is an ordinary kept server again. The file is read and written atomically (mkstemp + os.replace,
 the `favorites.save_favorites` pattern) and is a hint only — the process table
 is the source of truth. Located in the game directory because every short-lived
 process involved (launch call, status call, watcher) learns about the game
@@ -1333,9 +1347,13 @@ and the file is trimmed to 200 KB from the front, dropping whole lines. A
 client wrapper that exits within `CLIENT_EXIT_GRACE_SECONDS` (0.5 s) with a
 non-zero code raises `LaunchError` naming the log file.
 
-**Watcher:** Started as `python -m sptmod.watch <game directory>` (detached,
+**Watcher:** Started as `python -m sptmod.watch <game directory>`, or in the
+packaged build as the hidden command `sptmod watch <game directory>` (detached,
 never awaited), it lives as long as the game does. Uses `sys.executable` so no
-PATH or environment lookup is needed. Polls every 3 seconds and counts the game
+PATH or environment lookup is needed. It alone inherits the open descriptors of
+its parent: an AppImage stays mounted only while a process holds the descriptor
+its launcher left open, and without it the watcher would lose its own program
+files as soon as the app is closed. Polls every 3 seconds and counts the game
 as running when either the recorded client `(pid, started_at)` is alive (fast
 path) or `game_dir.game_processes()` reports a process of kind `client`. This
 matters on Linux, where the spawned pid is the umu/Proton wrapper that may exit
@@ -1353,15 +1371,25 @@ written to the state file (the file is kept, not cleared). If the spawned pid is
 still alive it *is* the game or its wrapper, so the watcher keeps waiting on it
 regardless of the grace period. Once a game has been seen, the watcher waits for
 the last game process to disappear, then closes the server (if the launch set
-`stop_server_on_exit` and the server was started by sptmod, not reused) and
-clears the state file.
+`stop_server_on_exit` and the server was started by sptmod) and clears the state
+file. A server sptmod started that stays up remains noted, without the client,
+so the app can still stop it. The watcher acts only while the notes still name
+its own game; a newer launch that took over is left alone.
+
+**Stopping during a launch:** `stop_game` clears the notes first. A launch that
+finds its notes or its server gone after it started the game fails with
+"The launch was stopped." and closes the game again.
 
 **Server reuse:** `launch_profile` will reuse a server that is already running
 unless it fails to answer or the port is held by a different program. A program
 that takes the connection but fails the TLS handshake, such as a plain HTTP
 server, counts as one. An
-already-running server is never stopped by the watcher (only one started by sptmod
-is). This allows testing or background server runs.
+already-running server that sptmod did not start is never stopped. One an earlier
+launch started stays sptmod's: it can be stopped from the app and closes with the
+game when the new launch asks for that. If such a server does not answer, it is
+closed and a new one is started. While waiting for a server it started, a launch
+takes two strange answers in a row for a busy port, because the SPT server opens
+and closes its port once before it listens.
 
 **Client arguments (identical on both platforms):**
 ```
@@ -1432,7 +1460,8 @@ missing or unreadable, Linux only). "Game already running" reuses the existing
 `FikaHostUnreachableError` (`FIKA_HOST_UNREACHABLE`), see "Fika co-op".
 
 **Frontend:** Three new routes in the Profiles tab (Launch/Stop buttons per
-readable profile with phase-progress display) and the Mods view (running-game
+readable profile with phase-progress display; when only a server sptmod can stop is
+left, every profile offers Launch and one line offers "Stop server") and the Mods view (running-game
 banner, mod-row lock while game is up). A launch refused with
 `MOD_SET_INCOMPLETE` opens `ModSetDialog`, whose two answers install the named
 mods or relaunch with `mod_set: 'ignore_missing'`. Settings page gains a "Launching" section with

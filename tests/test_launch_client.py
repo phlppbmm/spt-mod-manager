@@ -313,21 +313,15 @@ def test_launch_profile_records_zero_started_at_when_the_process_vanishes_instan
     assert _state_payload(d.root)["client"]["started_at"] == 0.0
 
 
-def test_launch_profile_wraps_a_state_file_write_failure_naming_the_running_pids(
+def test_launch_profile_names_the_folder_it_cannot_note_a_launch_in(
     fake_launchable_dir: LaunchableGameDir,
 ) -> None:
-    """launch_profile wraps state file write OSError into LaunchError with pids.
+    """launch_profile raises LaunchError with the game folder when its notes cannot be written.
 
-    After server login and client spawn, launch_profile attempts atomic replace of
-    state file; LAUNCH_STATE_FILE_NAME is a directory instead of a file, so
-    os.replace() fails. launch_profile wraps the OSError into LaunchError naming
-    server and client pids and game directory path, warning they run unrecorded.
+    A folder stands where the state file belongs, so writing it fails. The
+    player has to learn which folder is the problem instead of seeing a raw
+    OSError.
     """
-    # write_state's atomic-replace step has no recovery path of its own; a
-    # state "file" that is actually a directory makes os.replace() fail.
-    # launch_profile wraps that OSError into a LaunchError naming the server
-    # and client pids that are running unrecorded, rather than letting a raw
-    # OSError escape.
     d = fake_launchable_dir
     (d.root / LAUNCH_STATE_FILE_NAME).mkdir()
 
@@ -530,19 +524,27 @@ def test_launch_profile_accepts_a_game_program_that_stops_with_success(
 # --------------------------------------------------------------------------
 
 
-def test_launch_profile_refuses_a_concurrent_launch(
+def _assert_a_launch_works(d: LaunchableGameDir) -> None:
+    """Launch on a server that already answers and assert that the game starts."""
+    with respx.mock(base_url=d.base_url, assert_all_called=False) as router:
+        pong_route(router)
+        login_ok(router)
+
+        assert launch_profile(d.root, d.profile_id).client_pid > 0
+
+
+def test_launch_profile_ignores_a_leftover_lock_file(
     fake_launchable_dir: LaunchableGameDir,
 ) -> None:
-    """launch_profile raises LaunchError when launch lock file already exists.
+    """launch_profile starts the game although a lock file lies in the folder.
 
-    Lock file LAUNCH_LOCK_FILE_NAME is present; launch_profile detects it and
-    raises LaunchError with "already in progress", refusing to proceed.
+    Older versions left the empty file behind when they were killed, and no
+    process holds it. Only a launch that really runs may block another, which
+    ``test_launch_server_lifetime.py`` covers with a second process.
     """
-    d = fake_launchable_dir
-    (d.root / LAUNCH_LOCK_FILE_NAME).touch()
+    (fake_launchable_dir.root / LAUNCH_LOCK_FILE_NAME).touch()
 
-    with pytest.raises(LaunchError, match="already in progress"):
-        launch_profile(d.root, d.profile_id)
+    _assert_a_launch_works(fake_launchable_dir)
 
 
 def test_launch_profile_raises_launch_error_when_the_lock_file_cannot_be_created(
@@ -563,40 +565,32 @@ def test_launch_profile_raises_launch_error_when_the_lock_file_cannot_be_created
         d.root.chmod(0o755)
 
 
-def test_launch_profile_removes_the_lock_file_after_a_successful_launch(
+def test_launch_profile_works_again_after_a_successful_launch(
     fake_launchable_dir: LaunchableGameDir,
 ) -> None:
-    """launch_profile deletes lock file after successful profile launch.
+    """A finished launch does not block the next one, although its programs still run.
 
-    After all startup steps complete (server ready, login, client spawn, state written),
-    launch_profile removes LAUNCH_LOCK_FILE_NAME and returns LaunchResult. Lock file
-    does not exist after successful return.
+    The game and the watcher of the first launch outlive it, so neither may
+    keep the lock it held. No game shows up in the process table, so nothing
+    else refuses the second launch.
     """
-    d = fake_launchable_dir
-    with respx.mock(base_url=d.base_url, assert_all_called=False) as router:
-        pong_route(router)
-        login_ok(router)
+    _assert_a_launch_works(fake_launchable_dir)
 
-        launch_profile(d.root, d.profile_id)
-
-    assert not (d.root / LAUNCH_LOCK_FILE_NAME).exists()
+    _assert_a_launch_works(fake_launchable_dir)
 
 
-def test_launch_profile_removes_the_lock_file_after_a_failed_launch(
+def test_launch_profile_works_after_a_failed_launch(
     fake_launchable_dir: LaunchableGameDir,
 ) -> None:
-    """launch_profile removes lock file even when launch fails partway through.
+    """A launch that failed does not block the next one.
 
-    Profile name does not exist, so launch_profile raises LaunchError; the lock
-    file created at start is cleaned up in the exception path. Lock file does
-    not exist after the exception.
+    The first launch names a profile that does not exist and fails while it
+    holds the lock; the second one names a real profile and starts the game.
     """
-    d = fake_launchable_dir
-
     with pytest.raises(LaunchError):
-        launch_profile(d.root, "no-such-profile")
+        launch_profile(fake_launchable_dir.root, "no-such-profile")
 
-    assert not (d.root / LAUNCH_LOCK_FILE_NAME).exists()
+    _assert_a_launch_works(fake_launchable_dir)
 
 
 def test_launch_profile_raises_launch_error_when_the_client_program_is_missing(

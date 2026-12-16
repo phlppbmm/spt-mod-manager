@@ -20,6 +20,7 @@ def _open_detached(
     cwd: Path,
     environment: dict[str, str],
     stderr: IO[bytes] | int,
+    inherit_descriptors: bool,
 ) -> subprocess.Popen[bytes]:
     """Start ``argv`` detached from this process and return the raw handle.
 
@@ -27,7 +28,7 @@ def _open_detached(
     no console), so it neither receives the signals of the caller nor leaves a
     window behind, and it reads and writes nothing except what ``stderr``
     names. The handle is deliberately not closed: the process must outlive
-    this one.
+    this one. ``inherit_descriptors`` has no effect on Windows.
     """
     if sys.platform == "win32":
         return subprocess.Popen(
@@ -49,6 +50,7 @@ def _open_detached(
         stdout=subprocess.DEVNULL,
         stderr=stderr,
         start_new_session=True,
+        close_fds=not inherit_descriptors,
     )
 
 
@@ -58,10 +60,15 @@ def spawn_detached(
     environment: dict[str, str],
     *,
     stderr: IO[bytes] | int = subprocess.DEVNULL,
+    inherit_descriptors: bool = False,
 ) -> subprocess.Popen[bytes]:
-    """Start ``argv`` so it keeps running after this process is gone."""
+    """Start ``argv`` so it keeps running after this process is gone.
+
+    With ``inherit_descriptors`` it also gets the inheritable file descriptors
+    of this process.
+    """
     try:
-        return _open_detached(argv, cwd, environment, stderr)
+        return _open_detached(argv, cwd, environment, stderr, inherit_descriptors)
     except OSError as error:
         raise LaunchError(f"{argv[0]} could not be started: {error}") from error
 

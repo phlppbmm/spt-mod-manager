@@ -5,21 +5,23 @@ settings, a sign-in the server rejects and a server that never answers -- plus
 ``tokenize_launch_settings``.
 
 No test starts a real SPT server or game; the stub binaries never bind a
-port, and every ping/login answer is simulated through respx.
+port, and every ping/login answer is simulated through respx, except for a
+connection reset, which a real program on a loopback port causes.
 """
 
 import json
-import os
-import sys
 import time
+from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 
 import httpx
+import psutil
 import pytest
 import respx
 
 from fixtures_launch import LaunchableGameDir
-from launch_helpers import capture_progress, login_ok, pong_route
+from launch_helpers import capture_progress, login_ok, pong_route, program_on_a_port, reset
 from sptmod.core import game_dir
 from sptmod.core.errors import (
     GameRunningError,
@@ -466,13 +468,10 @@ def test_launch_profile_keeps_polling_through_a_mid_poll_timeout_then_succeeds(
 ) -> None:
     """launch_profile tolerates timeout errors mid-poll and continues polling.
 
-    A timeout (something answered but did not finish in time) is retried unlike
-    a foreign response, which stops immediately. First request: refused. Second:
-    timeout. Third: pong succeeds.
+    A timeout (something took the connection but did not answer in time) is
+    retried: a server that is still starting is slow. First request: refused.
+    Second: timeout. Third: pong succeeds.
     """
-    # A "timeout" answer (something took the connection but did not answer in
-    # time) must not raise ServerPortBusyError like "foreign" does; the poll
-    # loop keeps going and still reaches readiness.
     d = fake_launchable_dir
     calls = {"n": 0}
 
@@ -518,54 +517,126 @@ def test_launch_profile_raises_launch_error_when_the_server_never_answers(
             )
 
 
-def test_launch_profile_raises_server_port_busy_when_a_foreign_answer_appears_mid_poll(
-    fake_launchable_dir: LaunchableGameDir,
-) -> None:
-    """launch_profile raises ServerPortBusyError when port answers non-SPT mid-poll.
+def _live_children(root: Path) -> int:
+    """Return how many programs this test run started in ``root`` are still running."""
+    count = 0
+    for child in psutil.Process().children():
+        with suppress(psutil.Error):
+            count += child.status() != psutil.STATUS_ZOMBIE and Path(child.cwd()).is_relative_to(root)
+    return count
 
-    Initial ping fails with ConnectError. On next poll attempt, port answers with
-    HTTP 200 but {"Response": "someone-else"}, indicating a foreign service owns
-    the port. launch_profile raises ServerPortBusyError immediately.
+
+def _answer_pings(router: respx.MockRouter, root: Path, answers: list[str]) -> list[int]:
+    """Refuse the question whether a server runs already, then give ``answers`` in turn.
+
+    ``"reset"`` lets the request through to the program that really holds the
+    port; the router has to mock ``using="httpx"``, or such a request asks for
+    two answers. Returns a list that receives, per ping, how many programs the launch
+    had running at that moment.
+    """
+    remaining = iter(["refused", *answers])
+    running: list[int] = []
+
+    def _ping(request: httpx.Request) -> httpx.Response | httpx.Request:
+        running.append(_live_children(root))
+        answer = next(remaining)
+        if answer == "refused":
+            raise httpx.ConnectError("refused")
+        if answer == "reset":
+            return request
+        return httpx.Response(200, json={"Response": answer})
+
+    router.get(PING_PATH).mock(side_effect=_ping)
+    return running
+
+
+@pytest.fixture
+def resetting_port(fake_launchable_dir: LaunchableGameDir) -> Iterator[str]:
+    """Configure the game for a port whose real holder resets every connection."""
+    config_file = fake_launchable_dir.http_config_file
+    with program_on_a_port(reset) as base_url:
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        config["port"] = int(base_url.rpartition(":")[2])
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        yield base_url
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param(["someone-else", "Pong!"], id="foreign-answer"),
+        pytest.param(["reset", "Pong!"], id="handshake-reset"),
+        pytest.param(["reset", "refused", "reset", "Pong!"], id="two-resets-not-in-a-row"),
+    ],
+)
+def test_launch_profile_survives_a_single_strange_answer_of_the_starting_server(
+    fake_launchable_dir: LaunchableGameDir, resetting_port: str, answers: list[str]
+) -> None:
+    """The started server answers strangely once, then greets like an SPT server.
+
+    The SPT server opens and closes a plain listener on its port before it
+    listens for good, so one poll may meet that. The launch goes on with the
+    server it started.
     """
     d = fake_launchable_dir
-    calls = {"n": 0}
+    with respx.mock(base_url=resetting_port, using="httpx") as router:
+        running = _answer_pings(router, d.root, answers)
+        login_ok(router)
 
-    def _ping(_request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise httpx.ConnectError("refused")
-        return httpx.Response(200, json={"Response": "someone-else"})
+        result = launch_profile(d.root, d.profile_id, poll_seconds=0.0)
 
-    with respx.mock(base_url=d.base_url, assert_all_called=False) as router:
-        router.get(PING_PATH).mock(side_effect=_ping)
+    assert result.server_started is True
+    assert running == [0] + [1] * len(answers)
 
-        with pytest.raises(ServerPortBusyError):
+
+@pytest.mark.parametrize("answer", [pytest.param("someone-else", id="foreign-answer"), "reset"])
+def test_launch_profile_reports_a_busy_port_after_two_strange_answers_in_a_row(
+    fake_launchable_dir: LaunchableGameDir, resetting_port: str, answer: str
+) -> None:
+    """Another program holds the port while the launch waits for its own server.
+
+    Two polls in a row meet it, which the starting server does not explain.
+    The launch names the port and closes the server it started, which could
+    never be reached. A third poll would be greeted, so going on is noticed.
+    """
+    d = fake_launchable_dir
+    with respx.mock(base_url=resetting_port, assert_all_called=False, using="httpx") as router:
+        running = _answer_pings(router, d.root, [answer, answer, "Pong!"])
+        login_ok(router)
+
+        with pytest.raises(ServerPortBusyError, match=resetting_port.rpartition(":")[2]):
             launch_profile(d.root, d.profile_id, poll_seconds=0.0)
 
+    assert running == [0, 1, 1]
+    assert _live_children(d.root) == 0
 
+
+@pytest.mark.parametrize("answer", ["refused", "reset"])
 def test_launch_profile_raises_launch_error_when_the_spawned_server_dies(
-    fake_launchable_dir: LaunchableGameDir,
+    fake_launchable_dir: LaunchableGameDir, resetting_port: str, answer: str
 ) -> None:
-    """launch_profile raises LaunchError when spawned server process exits early.
+    """The started server ends at once, and the poll after that is refused or reset.
 
-    Server binary is replaced with a script that exits with code 1 immediately.
-    Ping mock sleeps 0.1s before responding, guaranteeing server has exited before
-    first poll checks process_alive. launch_profile raises LaunchError with
-    "stopped" in message.
+    The ping waits 0.1 s before it is answered, so the server is gone by then.
+    The launch says that the server stopped; a port that was reset while the
+    server went down must not be blamed on another program.
     """
     d = fake_launchable_dir
-    # Replace the stub with one that exits immediately instead of sleeping.
-    d.server_binary.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(1)\n", encoding="utf-8")
-    os.chmod(d.server_binary, 0o755)
+    d.server_binary.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    pings = 0
 
-    def _ping(_request: httpx.Request) -> httpx.Response:
-        # A tiny real delay guarantees the trivial script above has already
-        # exited by the time the first poll iteration checks process_alive.
+    def _ping(request: httpx.Request) -> httpx.Request:
+        nonlocal pings
+        pings += 1
         time.sleep(0.1)
-        raise httpx.ConnectError("refused")
+        if pings == 1 or answer == "refused":
+            raise httpx.ConnectError("refused")
+        return request
 
-    with respx.mock(base_url=d.base_url, assert_all_called=False) as router:
+    with respx.mock(base_url=resetting_port, using="httpx") as router:
         router.get(PING_PATH).mock(side_effect=_ping)
 
         with pytest.raises(LaunchError, match="stopped"):
             launch_profile(d.root, d.profile_id, poll_seconds=0.0)
+
+    assert pings == 2

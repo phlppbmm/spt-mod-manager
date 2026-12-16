@@ -1,7 +1,6 @@
 """Running one launch: the server, the sign-in and the game client."""
 
 import json
-import os
 import time
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
@@ -16,13 +15,23 @@ from sptmod.core.errors import (
     GameRunningError,
     LaunchError,
     LoginFailedError,
+    OperationInProgressError,
     ServerPortBusyError,
 )
 from sptmod.core.game_dir import GameLayout, GameProcess, detect_layout
-from sptmod.core.launch.process import running_ref
+from sptmod.core.launch.process import live_ref, running_ref, terminate
 from sptmod.core.launch.spawn import spawn_client, spawn_server, spawn_watcher
-from sptmod.core.launch.state import CLIENT_MODE, LaunchState, ProcessRef, log, write_state
+from sptmod.core.launch.state import (
+    CLIENT_MODE,
+    LaunchState,
+    ProcessRef,
+    clear_state,
+    log,
+    read_state,
+    write_state,
+)
 from sptmod.core.models import Json, Progress
+from sptmod.core.workspace import acquire_lock, release_lock
 
 LAUNCH_LOCK_FILE_NAME: Final = ".sptmod-launch.lock"
 READY_TIMEOUT: Final = 300.0
@@ -71,13 +80,20 @@ def launch_profile(
 
     Starts the SPT server unless one is already answering, waits until it does,
     signs the profile in and starts the game. Both processes outlive this call;
-    what was started is remembered so :func:`launch_status` and
-    :func:`stop_game` find it again. When ``stop_server_on_exit`` is set and
-    the server was started here, it is closed once the game closes.
+    each is remembered as soon as it is started so :func:`launch_status` and
+    :func:`stop_game` find it again. A server an earlier launch started is used
+    again when it answers and replaced when it does not. When
+    ``stop_server_on_exit`` is set and sptmod started the server, now or in an
+    earlier launch, it is closed once the game closes.
+
+    A launch that fails or is interrupted closes everything it started and
+    puts back what was remembered before it, so a server that was already
+    running stays as it was.
 
     With ``fika_host`` the game is played on another player's server instead:
     nothing is started locally, the profile and its player name come from that
-    server, and only the game itself runs here.
+    server, and only the game itself runs here. A server sptmod left running
+    here stays remembered, so it can still be closed.
 
     Args:
         path: The game directory.
@@ -106,9 +122,9 @@ def launch_profile(
         LauncherSettingsError: The settings of the official SPT launcher are
             missing or unusable.
         LaunchError: A program is missing, could not be started, the server
-            did not answer in time, the host knows no such profile, another
-            launch is already in progress, or what was started could not be
-            noted in the game directory.
+            did not answer in time, the launch was stopped while it ran, the
+            host knows no such profile, another launch is already in progress,
+            or what was started could not be noted in the game directory.
     """
     layout = detect_layout(path)
     with _launch_lock(path):
@@ -163,53 +179,56 @@ def _launch(
     if answer == "foreign":
         raise ServerPortBusyError(_port_busy_message(base_url))
 
-    server_started = answer == "free"
-    server: ProcessRef | None
-    if server_started:
-        _report(progress, LaunchStep.SERVER, 5, "Starting the server")
-        server = spawn_server(layout)
-        _wait_for_server(
-            path,
-            base_url,
-            server,
-            progress,
-            ready_timeout=ready_timeout,
-            poll_seconds=poll_seconds,
-            request_timeout=request_timeout,
-            sleep=sleep,
-            clock=clock,
-        )
-    else:
-        log(path, "The SPT server was already answering, so it is reused.")
-        server = running_ref(running, "server")
+    previous = read_state(path)
+    own_server = _own_server(previous)
+    server_started = answer == "free" or (answer == "timeout" and own_server is not None)
+    state = LaunchState(profile_id=profile_id, stop_server_on_exit=stop_server_on_exit)
+    with _undone_on_failure(path, previous) as started:
+        if server_started:
+            _report(progress, LaunchStep.SERVER, 5, "Starting the server")
+            if own_server is not None:
+                log(path, "The SPT server sptmod started earlier does not answer, so it is replaced.")
+                terminate(own_server)
+            server = spawn_server(layout)
+            started.append(server)
+            state = replace(state, server=server, server_started_by_sptmod=True)
+            _note(path, state)
+            _wait_for_server(
+                path,
+                base_url,
+                server,
+                progress,
+                ready_timeout=ready_timeout,
+                poll_seconds=poll_seconds,
+                request_timeout=request_timeout,
+                sleep=sleep,
+                clock=clock,
+            )
+        else:
+            log(path, "The SPT server was already answering, so it is reused.")
+            state = replace(
+                state,
+                server=own_server or running_ref(running, "server"),
+                server_started_by_sptmod=own_server is not None,
+            )
+            _note(path, state)
 
-    _report(progress, LaunchStep.LOGIN, 80, f"Signing in as {nickname}")
-    if not sptserver.login(base_url, username, request_timeout):
-        log(path, f"The SPT server refused to sign {nickname} in.")
-        raise LoginFailedError(
-            f"The SPT server does not know the profile {nickname}. "
-            f"Start the official SPT launcher once to create it."
-        )
+        _report(progress, LaunchStep.LOGIN, 80, f"Signing in as {nickname}")
+        if not sptserver.login(base_url, username, request_timeout):
+            log(path, f"The SPT server refused to sign {nickname} in.")
+            raise LoginFailedError(
+                f"The SPT server does not know the profile {nickname}. "
+                f"Start the official SPT launcher once to create it."
+            )
 
-    log(path, f"The SPT server signed {nickname} in.")
-    _report(progress, LaunchStep.CLIENT, 95, "Starting the game")
-    client = spawn_client(layout, profile_id, base_url)
-
-    _remember(
-        path,
-        LaunchState(
-            profile_id=profile_id,
-            stop_server_on_exit=stop_server_on_exit,
-            server=server,
-            server_started_by_sptmod=server_started,
-            client=client,
-        ),
-    )
-    _report(progress, LaunchStep.DONE, 100, "The game is starting")
+        log(path, f"The SPT server signed {nickname} in.")
+        _report(progress, LaunchStep.CLIENT, 95, "Starting the game")
+        client = _start_client(layout, base_url, state, started)
+        _report(progress, LaunchStep.DONE, 100, "The game is starting")
     return LaunchResult(
         profile_id=profile_id,
         nickname=nickname,
-        server_pid=server.pid if server is not None else 0,
+        server_pid=state.server.pid if state.server is not None else 0,
         client_pid=client.pid,
         server_started=server_started,
     )
@@ -248,17 +267,19 @@ def _launch_on_host(
     log(path, f"The host signed {profile.nickname} in.")
 
     _report(progress, LaunchStep.CLIENT, 95, "Starting the game")
-    client = spawn_client(layout, profile_id, fika_host)
-    _remember(
-        path,
-        LaunchState(
-            profile_id=profile_id,
-            stop_server_on_exit=stop_server_on_exit,
-            client=client,
-            mode=CLIENT_MODE,
-        ),
+    previous = read_state(path)
+    own_server = _own_server(previous)
+    state = LaunchState(
+        profile_id=profile_id,
+        stop_server_on_exit=stop_server_on_exit,
+        server=own_server,
+        server_started_by_sptmod=own_server is not None,
+        mode=CLIENT_MODE,
     )
-    _report(progress, LaunchStep.DONE, 100, "The game is starting")
+    with _undone_on_failure(path, previous) as started:
+        _note(path, state)
+        client = _start_client(layout, fika_host, state, started)
+        _report(progress, LaunchStep.DONE, 100, "The game is starting")
     return LaunchResult(
         profile_id=profile_id,
         nickname=profile.nickname,
@@ -303,23 +324,74 @@ def _host_message(answer: sptserver.PortState, base_url: str) -> str:
     )
 
 
-def _remember(path: Path, state: LaunchState) -> None:
-    """Note what a launch started and hand it over to its own watcher.
+@contextmanager
+def _undone_on_failure(path: Path, previous: LaunchState) -> Generator[list[ProcessRef]]:
+    """Close every process the block adds to the list when the block fails.
+
+    An interrupt counts as a failure. ``previous`` is remembered again
+    afterwards, so nothing of the failed launch is. When :func:`stop_game`
+    cleared the notes in the meantime, nothing is remembered.
+    """
+    started: list[ProcessRef] = []
+    try:
+        yield started
+    except BaseException:
+        log(path, "The launch did not succeed, so everything it started is closed.")
+        for process in reversed(started):
+            terminate(process)
+        if LaunchState() in (previous, read_state(path)):
+            clear_state(path)
+        else:
+            with suppress(OSError):
+                write_state(path, previous)
+        raise
+
+
+def _note(path: Path, state: LaunchState) -> None:
+    """Remember what a launch started so far.
 
     Raises:
-        LaunchError: What was started could not be noted in the game directory.
+        LaunchError: It could not be noted in the game directory.
     """
     try:
         write_state(path, state)
-        write_state(path, replace(state, watcher=spawn_watcher(path)))
     except OSError as error:
-        server = state.server.pid if state.server is not None else 0
-        client = state.client.pid if state.client is not None else 0
         raise LaunchError(
-            f"The SPT server (process {server}) and the "
-            f"game (process {client}) are running, but sptmod cannot note "
-            f"that in {path}: {error}. Close them yourself when you are done."
+            f"sptmod cannot note what it started in {path}: {error}. "
+            f"Everything this launch started was closed again."
         ) from error
+
+
+def _start_client(
+    layout: GameLayout, base_url: str, state: LaunchState, started: list[ProcessRef]
+) -> ProcessRef:
+    """Start the game, remember it and hand the launch over to its own watcher.
+
+    ``state`` is what the launch noted so far.
+
+    Raises:
+        LaunchError: The launch was stopped in the meantime, or the game could
+            not be started or noted.
+    """
+    path = layout.root
+    client = spawn_client(layout, state.profile_id, base_url)
+    started.append(client)
+    server_gone = state.server_started_by_sptmod and live_ref(state.server) is None
+    if server_gone or read_state(path) != state:
+        raise LaunchError("The launch was stopped.")
+    state = replace(state, client=client)
+    _note(path, state)
+    watcher = spawn_watcher(path)
+    started.append(watcher)
+    _note(path, replace(state, watcher=watcher))
+    return client
+
+
+def _own_server(state: LaunchState) -> ProcessRef | None:
+    """Return the running server of ``state`` when sptmod started it."""
+    return live_ref(state.server) if state.server_started_by_sptmod else None
+
+
 def _refuse_running_client(running: Sequence[GameProcess]) -> None:
     """Refuse to start a second game; a running server is reused instead."""
     names = [process.name for process in running if process.kind == "client"]
@@ -368,25 +440,32 @@ def _wait_for_server(
     sleep: Callable[[float], None],
     clock: Callable[[], float],
 ) -> None:
-    """Ask the freshly started server until it answers, or give up."""
+    """Ask the freshly started server until it answers, or give up.
+
+    The server opens its port and closes it again at once before it really
+    listens, which looks like another program for one question. Only two such
+    answers in a row mean that another program holds the port.
+    """
     started = clock()
     polls = 0
+    previous_answer = ""
     _report(progress, LaunchStep.WAITING, _WAIT_PERCENT_START, "Waiting for the server")
     while True:
         answer = sptserver.probe(base_url, request_timeout)
         polls += 1
         if answer != "free":
             _log_readiness(path, polls, clock() - started, answer)
-        if answer == "spt":
-            return
-        if answer == "foreign":
-            raise ServerPortBusyError(_port_busy_message(base_url))
         if not game_dir.process_alive(server.pid, server.started_at):
             _log_readiness(path, polls, clock() - started, "nothing, the server had stopped")
             raise LaunchError(
                 "The SPT server stopped right after it was started. "
                 "Start it once yourself to see what it reports."
             )
+        if answer == "spt":
+            return
+        if answer == previous_answer == "foreign":
+            raise ServerPortBusyError(_port_busy_message(base_url))
+        previous_answer = answer
         elapsed = clock() - started
         if elapsed >= ready_timeout:
             _log_readiness(path, polls, elapsed, "nothing at all")
@@ -426,13 +505,12 @@ def _launch_lock(path: Path) -> Generator[None]:
     """Let only one launch at a time run for the installation at ``path``.
 
     Raises:
-        LaunchError: Another launch is already running, or the marker cannot be
-            written.
+        LaunchError: Another launch is already running, or the lock file cannot
+            be written.
     """
-    lock_file = path / LAUNCH_LOCK_FILE_NAME
     try:
-        os.close(os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-    except FileExistsError as error:
+        handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, "starting the game", None, 0.0, 0.0)
+    except OperationInProgressError as error:
         raise LaunchError(
             "A launch is already in progress. Wait for it to finish."
         ) from error
@@ -441,5 +519,4 @@ def _launch_lock(path: Path) -> Generator[None]:
     try:
         yield
     finally:
-        with suppress(OSError):
-            lock_file.unlink()
+        release_lock(handle)

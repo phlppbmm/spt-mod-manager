@@ -14,20 +14,25 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import psutil
 import pytest
+from typer.testing import CliRunner
 
 from fixture_types import SpawnProcess, SpawnSleeper
 from fixtures_launch import process_ref, write_launch_state
 from launch_helpers import no_tick, sleep_program, ticking
+from sptmod.cli import app
 from sptmod.core.game_dir import SERVER_LINUX_NAME
 from sptmod.core.launch import (
     CLIENT_NEVER_STARTED,
     LAUNCH_LOG_FILE_NAME,
     LAUNCH_STATE_FILE_NAME,
+    LaunchStatus,
     launch_status,
+    stop_game,
     watch_game,
 )
 from sptmod.watch import USAGE, main
@@ -287,15 +292,17 @@ def test_watch_game_keeps_waiting_while_the_recorded_process_is_still_alive(
 
 
 @pytest.mark.usefixtures("own_processes_only")
-def test_watch_game_leaves_the_server_when_stop_on_exit_is_false(
+def test_watch_game_keeps_the_server_stoppable_when_stop_on_exit_is_false(
     tmp_path: Path,
     spawn_sleeper: SpawnSleeper,
     spawn_client: SpawnSleeper,
 ) -> None:
-    """watch_game leaves server running when stop_server_on_exit=false.
+    """watch_game leaves the server running and noted when stop_server_on_exit=false.
 
-    Server started_by_sptmod=True but stop_server_on_exit=False. Client exits;
-    watch_game clears state but leaves server running (does not terminate it).
+    sptmod started the server and the launch asked for it to stay. Once the
+    game is gone the server is still reported as one sptmod can close, nothing
+    of the game is reported any more, and stop_game closes the server: without
+    the note the player could not close it from the app.
     """
     server = spawn_sleeper()
     client = spawn_client()
@@ -310,7 +317,11 @@ def test_watch_game_leaves_the_server_when_stop_on_exit_is_false(
     _watch_until_client_exits(tmp_path, client)
 
     assert server.poll() is None  # still running
-    assert not _state_file(tmp_path).exists()
+    status = launch_status(tmp_path)
+    assert (status.server_running, status.server_pid, status.server_stoppable) == (True, server.pid, True)
+    assert (status.client_running, status.client_pid, status.client_stoppable) == (False, 0, False)
+    assert stop_game(tmp_path).message == "Closed the SPT server."
+    server.wait(timeout=4)
 
 
 @pytest.mark.usefixtures("own_processes_only")
@@ -427,6 +438,50 @@ def test_the_noted_failure_survives_reading_the_state_file_back(tmp_path: Path, 
     assert payload["failure"] == CLIENT_NEVER_STARTED
     # The rest of the state survives and still reads back as launch state.
     assert launch_status(tmp_path).profile_id == "p"
+
+
+# --------------------------------------------------------------------------
+# watch_game: a newer launch took over.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "game_was_seen",
+    [pytest.param(True, id="its-game-closed"), pytest.param(False, id="its-game-never-appeared")],
+)
+def test_watch_game_leaves_a_newer_launch_alone(
+    tmp_path: Path, spawn_sleeper: SpawnSleeper, game_was_seen: bool
+) -> None:
+    """watch_game touches neither server nor notes once another launch has taken over.
+
+    On the first tick the watched game is gone and the notes are those of a
+    newer launch playing on the same server. The older launch asked for its
+    server to be closed, but closing it now would end the newer game, and
+    clearing the notes would make that game impossible to stop.
+    """
+    server, older, newer = spawn_sleeper(), spawn_sleeper(), spawn_sleeper()
+    server_ref = _live_ref(server, started_by_sptmod=True)
+    write_launch_state(
+        tmp_path,
+        profile_id="older",
+        server=server_ref,
+        client=_live_ref(older) if game_was_seen else _dead_ref(spawn_sleeper),
+    )
+
+    def _on_tick(tick: int) -> None:
+        if tick == 1:
+            older.kill()
+            older.wait(timeout=4)
+            write_launch_state(tmp_path, profile_id="newer", server=server_ref, client=_live_ref(newer))
+
+    sleep, clock = ticking(_on_tick)
+    watch_game(tmp_path, poll_seconds=3.0, grace_seconds=9.0, sleep=sleep, clock=clock)
+
+    assert server.poll() is None
+    assert launch_status(tmp_path) == LaunchStatus(
+        True, True, server.pid, newer.pid, "newer", server_stoppable=True, client_stoppable=True
+    )
+    assert CLIENT_NEVER_STARTED not in (_read_state_text(tmp_path) or "")
 
 
 # --------------------------------------------------------------------------
@@ -608,3 +663,30 @@ def test_run_module_as_main_watches_and_exits_0(tmp_path: Path, monkeypatch: pyt
         runpy.run_module("sptmod.watch", run_name="__main__", alter_sys=True)
 
     assert exit_info.value.code == 0
+
+
+@pytest.mark.timeout(15)
+def test_the_watch_command_closes_the_server_after_the_game(
+    tmp_path: Path, spawn_process: SpawnProcess, spawn_sleeper: SpawnSleeper
+) -> None:
+    """``sptmod watch <folder>`` does the watcher's work in the packaged build.
+
+    The packaged program cannot run a Python module, so it reaches the watcher
+    through a command. The game ends after a second, and the command returns
+    once it has closed the server; it polls on the real clock, hence the
+    longer timeout. That the command stays out of ``sptmod --help`` is pinned
+    with the command order in ``test_smoke.py``.
+    """
+    server = spawn_sleeper()
+    game = spawn_process([sleep_program(), "1"])
+    write_launch_state(tmp_path, server=_live_ref(server, started_by_sptmod=True), client=_live_ref(game))
+    # An ended process keeps its number until its parent collects it.
+    collector = Thread(target=game.wait)
+    collector.start()
+
+    result = CliRunner().invoke(app, ["watch", str(tmp_path)])
+    collector.join()
+
+    assert result.exit_code == 0, result.output
+    server.wait(timeout=4)
+    assert not _state_file(tmp_path).exists()

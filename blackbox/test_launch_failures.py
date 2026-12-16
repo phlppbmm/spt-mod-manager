@@ -14,7 +14,6 @@ from blackbox.archives import server_mod
 from blackbox.errors import HarnessError
 from blackbox.http_server import RecordingServer, Reply
 from blackbox.json_values import Json
-from blackbox.known_bugs import known_bug
 from blackbox.launch_scenario import LaunchScenario
 from blackbox.launch_stubs import LaunchStubs
 
@@ -103,17 +102,14 @@ def test_a_failed_launch_is_reported_and_the_next_one_works(launchable: LaunchSc
     assert launchable.stubs.wait_for("game")
 
 
-_LEFT_RUNNING = known_bug("muh", "the server started for the failed launch keeps running")
-
-
 @pytest.mark.parametrize(
     "failure",
     [
         pytest.param(_SERVER_EXITS, id="server-exits"),
-        pytest.param(_LOGIN_REFUSED, id="server-refuses-the-login", marks=_LEFT_RUNNING),
-        pytest.param(_CLIENT_EXITS, id="client-exits", marks=_LEFT_RUNNING),
-        pytest.param(_NO_SETTINGS, id="no-launcher-settings", marks=_LEFT_RUNNING),
-        pytest.param(_NO_UMU, id="umu-is-missing", marks=_LEFT_RUNNING),
+        pytest.param(_LOGIN_REFUSED, id="server-refuses-the-login"),
+        pytest.param(_CLIENT_EXITS, id="client-exits"),
+        pytest.param(_NO_SETTINGS, id="no-launcher-settings"),
+        pytest.param(_NO_UMU, id="umu-is-missing"),
     ],
 )
 def test_a_failed_launch_leaves_no_program_running(launchable: LaunchScenario, failure: Failure) -> None:
@@ -230,11 +226,7 @@ def _assert_next_launch_works(scenario: LaunchScenario, _directory: Path) -> Non
     "expectation",
     [
         pytest.param(_assert_mods_can_change, id="mods-can-change"),
-        pytest.param(
-            _assert_next_launch_works,
-            id="next-launch-works",
-            marks=known_bug("muh", "every later launch is refused as 'already in progress'"),
-        ),
+        pytest.param(_assert_next_launch_works, id="next-launch-works"),
     ],
 )
 def test_a_killed_launch_blocks_nothing(

@@ -18,7 +18,6 @@ from blackbox.errors import HarnessError
 from blackbox.game import DEFAULT_PROFILE_ID, GameFolder, build_game
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.json_values import Json, as_object
-from blackbox.known_bugs import known_packaged_bug, known_source_bug
 from blackbox.launch_scenario import LaunchScenario
 from blackbox.launch_stubs import LaunchStubs, ReservedPort
 from blackbox.layouts import SPT_41
@@ -118,7 +117,6 @@ def test_launch_starts_server_and_game_and_stop_closes_both(
     other_port.release()
 
 
-@known_packaged_bug("muh", "nothing watches the game, so the server keeps running after it")
 def test_closing_the_game_closes_the_server(launchable: LaunchScenario) -> None:
     """Close the game itself instead of stopping it through sptmod.
 
@@ -152,11 +150,7 @@ def _assert_server_can_be_stopped(scenario: LaunchScenario) -> None:
     "expectation",
     [
         pytest.param(_assert_next_launch_reuses_the_server, id="next-launch-reuses-it"),
-        pytest.param(
-            _assert_server_can_be_stopped,
-            id="it-can-be-stopped",
-            marks=known_source_bug("muh", "sptmod forgets the server it left running, so it cannot be stopped"),
-        ),
+        pytest.param(_assert_server_can_be_stopped, id="it-can-be-stopped"),
     ],
 )
 def test_a_server_that_outlives_the_game_stays_under_control(

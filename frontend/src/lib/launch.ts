@@ -28,13 +28,24 @@ export function bannerText(status: LaunchStatus | null): string {
 	return isGameUp(status) ? 'The game is running, mod changes are paused' : '';
 }
 
+/** Only a server sptmod can stop is left; the next launch reuses it. */
+export function isServerLeft(status: LaunchStatus | null): boolean {
+	return (
+		status !== null &&
+		status.server_running &&
+		status.server_stoppable &&
+		!status.client_running
+	);
+}
+
 export function launchAction(
 	status: LaunchStatus | null,
 	profileId: string,
 	busy: boolean,
 	hostLabel = ''
 ): LaunchAction {
-	if (status !== null && isGameUp(status) && status.profile_id === profileId) {
+	const gameUp = isGameUp(status) && !isServerLeft(status);
+	if (gameUp && status?.profile_id === profileId) {
 		return {
 			label: 'Stop',
 			disabled: busy,
@@ -54,7 +65,7 @@ export function launchAction(
 			hint: 'A launch is running.'
 		};
 	}
-	if (isGameUp(status)) {
+	if (gameUp) {
 		return { label, disabled: true, mode: 'launch', hint: 'The game is already running.' };
 	}
 	return { label, disabled: false, mode: 'launch', hint: '' };

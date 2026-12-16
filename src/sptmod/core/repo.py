@@ -187,8 +187,6 @@ class ObjectStore:
         Raises:
             GitError: a file cannot be read or stored, or git failed.
         """
-        if not files:
-            return []
         return self._git(
             "hash-object",
             *(["-w"] if store else []),

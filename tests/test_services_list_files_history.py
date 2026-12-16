@@ -13,7 +13,7 @@ import pytest
 
 from fixture_types import InstallCommit, MakeArchive
 from sptmod.core import services
-from sptmod.core.errors import AmbiguousModError, ModNotFoundError
+from sptmod.core.errors import AmbiguousModError, GitError, ModNotFoundError
 from sptmod.core.models import ACTIVE_STATES
 from sptmod.core.repo import Repo
 
@@ -28,6 +28,33 @@ def test_list_mods_on_a_fresh_repo_returns_no_mods(clean_repo: Repo) -> None:
     returns [].
     """
     assert services.list_mods(clean_repo.path) == []
+
+
+def test_a_folder_that_was_never_set_up_has_no_mods(fake_game_dir: Path) -> None:
+    """Looking at a folder nobody set up yet answers instead of failing.
+
+    The app asks for the mods and the history before it knows whether the
+    folder is set up, so there is simply nothing to list.
+    """
+    assert services.list_mods(fake_game_dir) == []
+    assert services.history(fake_game_dir) == []
+
+
+def test_a_history_with_a_lost_part_is_an_error_and_not_an_empty_list(
+    clean_repo: Repo, install_commit: InstallCommit
+) -> None:
+    """A folder whose history is damaged never looks like one without mods.
+
+    The oldest recorded state is gone from the disk, so the history ends in
+    the middle. An empty list would make the app offer the installed mods as
+    not managed yet.
+    """
+    oldest = clean_repo.head()
+    install_commit(clean_repo, "CoolMod")
+    (clean_repo.path / ".git/objects" / oldest[:2] / oldest[2:]).unlink()
+
+    with pytest.raises(GitError):
+        services.list_mods(clean_repo.path)
 
 
 def test_install_revert_reinstall_sequence_is_reflected_by_list_and_history(

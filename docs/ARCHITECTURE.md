@@ -1357,7 +1357,9 @@ the last game process to disappear, then closes the server (if the launch set
 clears the state file.
 
 **Server reuse:** `launch_profile` will reuse a server that is already running
-unless it fails to answer or the port is held by a different program. An
+unless it fails to answer or the port is held by a different program. A program
+that takes the connection but fails the TLS handshake, such as a plain HTTP
+server, counts as one. An
 already-running server is never stopped by the watcher (only one started by sptmod
 is). This allows testing or background server runs.
 

@@ -8,6 +8,7 @@ here — reachability, the profiles of a Fika host, and sign-in.
 
 import http
 import json
+import ssl
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,8 +79,8 @@ def probe(base_url: str, timeout: float = REQUEST_TIMEOUT) -> PortState:
     """
     try:
         response = _request("GET", base_url, PING_PATH, timeout, None)
-    except httpx.ConnectError:
-        return "free"
+    except httpx.ConnectError as error:
+        return "foreign" if _was_accepted(error) else "free"
     except httpx.TimeoutException:
         return "timeout"
     except httpx.HTTPError:
@@ -90,6 +91,13 @@ def probe(base_url: str, timeout: float = REQUEST_TIMEOUT) -> PortState:
     if isinstance(payload, dict) and payload.get("Response") == PONG:
         return "spt"
     return "foreign"
+
+
+def _was_accepted(error: httpx.ConnectError) -> bool:
+    """Return whether something took the connection and then failed the TLS handshake."""
+    wrapped = error.__cause__
+    reason = wrapped.__context__ if wrapped is not None else None
+    return isinstance(reason, ssl.SSLError | ConnectionResetError | ConnectionAbortedError)
 
 
 def login(base_url: str, username: str, timeout: float = REQUEST_TIMEOUT) -> bool:

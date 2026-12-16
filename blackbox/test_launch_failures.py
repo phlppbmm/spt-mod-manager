@@ -171,19 +171,20 @@ def test_a_server_address_held_by_another_https_program_is_reported(launchable: 
 def test_a_plain_http_program_on_the_server_address_stops_the_launch(launchable: LaunchScenario) -> None:
     """Launch while a program without HTTPS holds the port.
 
-    The launch fails without starting the game, and nothing it started stays.
-    Which code it fails with is deliberately not asserted: sptmod answers
-    ``LAUNCH_FAILED`` and blames the SPT server, where ``SERVER_PORT_BUSY``
-    would help the player, and no bead covers that yet.
+    The launch is refused with the code for a busy port and names the port, so
+    the player knows what to close. No server is started, because it could not
+    listen there and would be blamed for it.
     """
+    stubs = launchable.stubs
     with RecordingServer(lambda _: Reply(404)) as stranger:
-        launchable.stubs.prepare(launchable.sptmod.game, int(stranger.origin.rpartition(":")[2]))
+        port = stranger.origin.rpartition(":")[2]
+        stubs.prepare(launchable.sptmod.game, int(port))
 
         failed = launchable.launch()
 
-    assert not failed.succeeded, failed.describe()
-    assert launchable.stubs.started("umu") == []
-    assert launchable.running_roles() == []
+    assert failed.error.code == "SERVER_PORT_BUSY", failed.describe()
+    assert port in failed.error.message
+    assert [stubs.started(role) for role in ("server", "umu")] == [[], []]
 
 
 def test_a_second_launch_during_the_first_is_refused(launchable: LaunchScenario) -> None:

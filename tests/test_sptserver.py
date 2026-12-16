@@ -1,10 +1,13 @@
 """Tests for ``sptmod.core.sptserver``: address derivation, the port probe,
-sign-in and the profile list of a server's launcher API. All HTTP is mocked
-with respx; no test opens a real socket.
+sign-in and the profile list of a server's launcher API. HTTP is mocked with
+respx, except where the port probe meets a program that fails the TLS
+handshake: those tests use real sockets on the loopback address.
 """
 
 import json
+import socket
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +15,7 @@ import httpx
 import pytest
 import respx
 
+from launch_helpers import program_on_a_port, reset
 from sptmod.core.errors import LaunchError
 from sptmod.core.game_dir import GameLayout
 from sptmod.core.sptserver import (
@@ -214,6 +218,48 @@ def test_probe_reports_timeout_for_a_connection_that_never_answers() -> None:
         router.get(PING_PATH).mock(side_effect=httpx.ReadTimeout("slow"))
 
         assert probe(BASE_URL) == "timeout"
+
+
+def _answer_plain_http(connection: socket.socket) -> None:
+    """Answer like a web server that expected a request without TLS."""
+    connection.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+
+def _hang_up(connection: socket.socket) -> None:
+    """Close the connection in an orderly way without a word."""
+    connection.shutdown(socket.SHUT_RDWR)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(_answer_plain_http, id="answers-plain-http"),
+        pytest.param(_hang_up, id="hangs-up"),
+        pytest.param(reset, id="resets"),
+    ],
+)
+def test_probe_reports_foreign_for_a_program_that_fails_the_tls_handshake(
+    answer: Callable[[socket.socket], None],
+) -> None:
+    """A real program takes the connection but does not speak TLS.
+
+    It holds the port, so an SPT server could not start there. Calling the port
+    free would start one anyway and blame it for the failure that follows.
+    """
+    with program_on_a_port(answer) as base_url:
+        assert probe(base_url) == "foreign"
+
+
+def test_probe_reports_free_for_a_port_that_refuses_the_connection() -> None:
+    """A real port is reserved but nobody listens on it, so connecting is refused.
+
+    This is the answer a launch starts the server on, so it has to stay apart
+    from a connection that was accepted and failed afterwards.
+    """
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+
+        assert probe(f"https://127.0.0.1:{reserved.getsockname()[1]}") == "free"
 
 
 # --------------------------------------------------------------------------

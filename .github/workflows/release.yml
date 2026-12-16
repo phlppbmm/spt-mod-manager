@@ -22,7 +22,8 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        platform: [ubuntu-latest, windows-latest]
+        # Fixed, because the libraries bundled from it set the oldest system the AppImage runs on.
+        platform: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7

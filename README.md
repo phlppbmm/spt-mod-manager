@@ -59,7 +59,7 @@ The Windows installers are not code-signed. SmartScreen shows *"Windows protecte
 *More info* → *Run anyway*), and some antivirus products flag the download; both are the expected
 reaction to an unsigned installer.
 
-Every push is also built: the CI run's `bundle-ubuntu-latest` and `bundle-windows-latest` artifacts
+Every push is also built: the CI run's `bundle-ubuntu-24.04` and `bundle-windows-latest` artifacts
 hold the packages of that commit, kept for seven days. They are unsigned test builds and cannot
 update themselves.
 

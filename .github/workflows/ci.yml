@@ -80,7 +80,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # The Linux runner of release.yml.
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -112,12 +113,12 @@ jobs:
   # A job of its own, so that `app` does not wait for it.
   blackbox-packaged:
     needs: sidecar
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: sidecar-ubuntu-latest
+          name: sidecar-ubuntu-24.04
           path: src-tauri/sidecar
       # upload-artifact drops file permissions.
       - run: chmod +x src-tauri/sidecar/sptmod/sptmod
@@ -156,7 +157,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # The Linux runner of release.yml.
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -189,6 +191,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+          # The cache key leaves out the version of the runner.
+          key: ${{ matrix.os }}
       - name: Build the desktop app
         shell: bash
         run: |

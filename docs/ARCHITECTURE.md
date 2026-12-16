@@ -46,6 +46,8 @@ src/sptmod/
     child_environment.py  the player's own environment for every started program
     sptserver.py        SPT launcher API of this machine or a Fika host (address, ping, profiles, login)
     repo.py             THE git layer; the ONLY module allowed to use subprocess
+    git_settings.py     the settings and variables every git call gets
+    durable.py          flushing what was written to the disk
     records.py          what the history records: file entries, commits, trailer text
     whitelist.py        the text of the whitelist `.gitignore`
     ownership.py        who owns which file, replayed from the history
@@ -331,7 +333,7 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   (`frontend/src/lib/githint.ts`).
 - Every git call names the repository and the game directory explicitly, drops
   the inherited `GIT_*` variables that could point it elsewhere, and carries its
-  own settings (`_SETTINGS` in repo.py): no line ending conversion, no user
+  own settings (`SETTINGS` in git_settings.py): no line ending conversion, no user
   ignore or attributes file, no hooks, no signing, long paths on Windows, and
   the sptmod identity. A user's or machine's git configuration therefore changes
   nothing. Calls run with `GIT_OPTIONAL_LOCKS=0`, so a status query never blocks
@@ -465,13 +467,19 @@ installed, updated or enabled after they appeared.
    chain of commits. Nothing points at them yet, and no game file has changed.
 2. The state before is stored as well, including files that were never recorded
    and will be overwritten or deleted.
-3. The new files are written to `.git/sptmod/staged/`, and the marker
+3. The new files are written to `.git/sptmod/staged/`, the disk is flushed, and the marker
    `.git/sptmod/operation.json` names the operation and both states.
 4. Files are deleted, emptied folders are removed (never the mod roots), and the
    staged files are moved into place one by one. A file that replaces
    another one gets the permission bits of that one; only the execute bit follows
    what was recorded.
 5. The index and then `HEAD` move to the last commit, and the marker goes.
+
+The disk is flushed (`core/durable.py`) after the marker is written, before and
+after `HEAD` moves, and before and after the marker goes, so a power cut never
+keeps a later step and loses an earlier one. On Linux that is one `syncfs`, on
+Windows an `fsync` of the staged files plus git's own `core.fsync`. Snapshots,
+adoption and setup get the flushes around `HEAD` from `Repo.move_head`.
 
 A failure in steps 3 to 5 puts the previous files back at once. A refused write
 raises `ModFileWriteError`, or `SptReleaseWriteError` for an SPT change, with the
@@ -499,8 +507,19 @@ before. The operation is refused with `GameRunningError` while the game runs.
   name, out of the report (`is_kept_aside`), so they neither block an operation
   nor are recorded by a snapshot.
 - A marker that cannot be opened stops the operation with a message to try again
-  and changes nothing. A damaged marker, or one naming states the repository does
-  not have, counts as none.
+  and changes nothing. One written on top of another commit than `HEAD` is
+  outdated and is only cleaned up.
+- Damaged data: where the marker, a state it names or the commit at `HEAD` cannot
+  be read completely, `recover` undoes the change with the states that are left.
+  A lost `HEAD` goes to the newest readable commit in `.git/logs/HEAD`, and what
+  the lost commit brought is taken from the index. Where the state before is a
+  substitute, files are renamed to `<name>.kept` instead of deleted or replaced.
+  Profiles and `BepInEx/config/` stay as they are when only `HEAD` is lost.
+  Emptied files in `.git/objects` are deleted first, because git would take them
+  for the content and never write it again. A file whose
+  recorded content is damaged stays as it is and is named. The player is told
+  once, and with no readable commit left nothing is touched. `list_mods` and
+  `status` take the lock for this when the history cannot be read or is empty.
 - Lock files of a killed git process are deleted, and an index that differs from
   `HEAD` is reset.
 - In a folder whose `.git` sptmod did not create, every operation that takes the

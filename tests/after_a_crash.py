@@ -8,8 +8,12 @@ a power cut does: the name is there, the content is not.
 
 import dataclasses
 import json
+import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from fixture_types import JsonDict, MakeArchive
 from game_sequences import MODS, PLUGINS, ForgeShelf, GameState, capture, git, write_files
@@ -91,6 +95,23 @@ def is_kept(path: str) -> bool:
 def without_kept(state: GameState) -> GameState:
     """Return ``state`` without the files that were put aside."""
     return dataclasses.replace(state, files={path: file for path, file in state.files.items() if not is_kept(path)})
+
+
+def fail_at_the_last_moment(monkeypatch: pytest.MonkeyPatch, folder: Path, meanwhile: str) -> None:
+    """Let git run the shell command ``meanwhile`` and fail where it makes a change the newest one.
+
+    All files of the operation are in place then. ``$real`` is the git that works.
+    """
+    folder.mkdir()
+    stub = folder / "git"
+    stub.write_text(
+        f'#!/bin/sh\nreal="{shutil.which("git")}"\ncase " $* " in\n'
+        f'*" update-ref HEAD "*)\n    {meanwhile}\n    echo "fatal: refused by the test" >&2\n    exit 128\n    ;;\n'
+        'esac\nexec "$real" "$@"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
 
 
 def marker(root: Path) -> Path:

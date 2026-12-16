@@ -31,6 +31,7 @@ from game_sequences import (
     through_services,
     write_files,
 )
+from introduction import is_plain
 from sptmod.core import services
 from sptmod.core.errors import ConflictError, DirtyTreeError, GitError, ModFileWriteError
 
@@ -458,19 +459,25 @@ def test_a_deleted_file_that_reappears_differently_is_restored(
     ids=["empty", "cut-off", "no-object", "fields-missing", "no-text"],
 )
 def test_a_damaged_note_about_an_interruption_blocks_nothing(game: Path, shelf: ForgeShelf, content: bytes) -> None:
-    """A note nobody can read counts as none, and operations go on as usual.
+    """A note nobody can read is told once, and then operations go on as usual.
 
     A power cut can leave the note empty or cut off. With nothing else wrong,
-    the next operation has to work, and so does the one after it.
+    the newest state is in place already: the message changes no file and
+    records nothing, and the same operation and the one after it work.
     """
     shelf.install(game, "CoolMod", "1.0.0", FIRST)
     expected = {path: content for path, content in managed_files(game).items() if "Neighbour" not in path}
     note = game / ".git/sptmod/operation.json"
     note.parent.mkdir(exist_ok=True)
     note.write_bytes(content)
+    before = capture(game)
 
+    with pytest.raises(ModFileWriteError, match="damaged.*try it again") as told:
+        services.disable_mod(game, "Neighbour")
+
+    assert is_plain(str(told.value))
+    assert not capture(game).differences(before)
     services.disable_mod(game, "Neighbour")
-
     assert managed_files(game) == expected
     assert not capture(game).unrecorded
     assert not note.exists()

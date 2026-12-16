@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.change import is_kept_aside
+from sptmod.core.change import has_lost_head, is_kept_aside
 from sptmod.core.errors import (
     NOT_SET_UP,
     DirtyTreeError,
@@ -117,9 +117,11 @@ def list_mods(path: Path, include_all: bool = False) -> list[ModInfo]:
     disabled and removed ones.
 
     Raises:
+        ModFileWriteError: recorded data was damaged and has been repaired as
+            far as possible; the next call works.
         GitError: git failed.
     """
-    mods = current_mods(Repo(path))
+    mods = mods_in(_commits(Repo(path)))
     if include_all:
         return mods
     return [mod for mod in mods if mod.state in ACTIVE_STATES]
@@ -182,6 +184,8 @@ def status(path: Path) -> StatusReport:
 
     Raises:
         NotAGameDirError: ``path`` is no SPT game directory.
+        ModFileWriteError: recorded data was damaged and has been repaired as
+            far as possible; the next call works.
         GitError: git failed.
     """
     layout = detect_layout(path)
@@ -202,6 +206,17 @@ def read_history(repo: Repo) -> list[CommitInfo]:
     if not (repo.path / ".git").exists():
         ensure_git_available()
         raise GitError(NOT_SET_UP)
+    return _commits(repo)
+
+
+def _commits(repo: Repo) -> list[CommitInfo]:
+    """Return the history, after a repair when its newest commit cannot be read."""
+    with suppress(GitError):
+        if commits := repo.log():
+            return commits
+    if has_lost_head(repo):
+        with game_lock(repo.path, "repairing what sptmod recorded"):
+            pass
     return repo.log()
 
 

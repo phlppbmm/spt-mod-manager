@@ -4,19 +4,21 @@ import os
 import shutil
 import stat
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from sptmod.core.child_environment import child_environment
+from sptmod.core.durable import flush
 from sptmod.core.errors import (
     GitError,
     GitMissingError,
     ModFileWriteError,
     NotAGameDirError,
 )
+from sptmod.core.git_settings import COMMITTER_EMAIL, COMMITTER_NAME, INHERITED_GIT_VARIABLES, SETTINGS
 from sptmod.core.models import TRAILER_SPT_VERSION, CommitInfo, FileChange, ModFile, RepoStatus
 from sptmod.core.records import (
     LOG_FORMAT,
@@ -90,41 +92,6 @@ def _git_runs() -> bool:
     return probe.returncode == 0
 
 
-COMMITTER_NAME: Final = "sptmod"
-COMMITTER_EMAIL: Final = "sptmod@localhost"
-
-# Settings every call carries, so nothing the user or the machine configured
-# for other repositories changes what sptmod records or writes.
-_SETTINGS: Final[tuple[str, ...]] = (
-    "core.autocrlf=false",
-    "core.safecrlf=false",
-    "core.excludesFile=/dev/null",
-    "core.attributesFile=/dev/null",
-    "core.hooksPath=/dev/null",
-    "core.fsmonitor=false",
-    "core.longpaths=true",
-    "commit.gpgSign=false",
-    "tag.gpgSign=false",
-    "i18n.commitEncoding=UTF-8",
-    "i18n.logOutputEncoding=UTF-8",
-    "log.showRoot=true",
-    "log.showSignature=false",
-    "gc.packRefs=false",
-    f"user.name={COMMITTER_NAME}",
-    f"user.email={COMMITTER_EMAIL}",
-)
-# The only variables of git's own namespace a call inherits; the others can
-# point it at another repository, index or identity.
-_INHERITED_GIT_VARIABLES: Final[frozenset[str]] = frozenset(
-    {
-        "GIT_AUTHOR_DATE",
-        "GIT_COMMITTER_DATE",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_NOSYSTEM",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_EXEC_PATH",
-    }
-)
 # Has the last word over every .gitattributes a mod ships, so files are
 # recorded and written back byte for byte.
 _ATTRIBUTES: Final = "* -text -ident -filter -working-tree-encoding\n"
@@ -233,7 +200,7 @@ class ObjectStore:
             return {}
         if self._keeps_modes is None:
             self._keeps_modes = self.config_get("core.filemode") != "false"
-        recorded = {} if self._keeps_modes or not self.head() else self.tree("HEAD")
+        recorded = self.tree("HEAD") if not self._keeps_modes and self.is_complete("HEAD") else {}
         for path, found in present.items():
             ensure_recordable(path)
             if not is_readable(self.path / path):
@@ -330,10 +297,19 @@ class ObjectStore:
             index=self._fresh_index(tree),
         )
 
-    def has_objects(self, names: Sequence[str]) -> bool:
-        """Return whether the repository holds every commit or tree of ``names``."""
-        answers = self._git("cat-file", "--batch-check", stdin="\n".join(names) + "\n").splitlines()
-        return not any(answer.endswith((" missing", " ambiguous")) for answer in answers)
+    def missing_contents(self, blobs: Iterable[str]) -> set[str]:
+        """Return which of ``blobs`` the repository does not hold, or only an emptied file of."""
+        answers = self._git("cat-file", "--batch-check", stdin="".join(f"{blob}\n" for blob in blobs))
+        return {answer.split()[0] for answer in answers.splitlines() if answer.endswith(" missing")}
+
+    def is_complete(self, state: str) -> bool:
+        """Return whether the list of files of ``state``, a commit or a tree, can be read completely."""
+        return bool(state) and self._run("ls-tree", "-r", state).returncode == 0
+
+    def index_tree(self) -> str:
+        """Store the files the index lists as a tree and return it, empty when that fails."""
+        tree = self._run("write-tree").stdout.strip()
+        return tree if self.is_complete(tree) else ""
 
     def scratch_dir(self) -> Path:
         """Return the folder inside the repository for unfinished work."""
@@ -430,9 +406,20 @@ class ObjectStore:
         """Remember ``commit`` as the state the game directory had at setup.
 
         Raises:
+            ModFileWriteError: the disk does not take what was recorded.
             GitError: git failed.
         """
+        self._flush()
         self._git("update-ref", _INTRODUCTION_REF, commit)
+
+    def _flush(self) -> None:
+        try:
+            flush(self.path)
+        except OSError as error:
+            raise ModFileWriteError(
+                f"The disk of the game folder does not save what is written: {error.strerror}. "
+                f"Make sure it has space left and works, then try again."
+            ) from error
 
     def _fresh_index(self, base: str) -> Path:
         """Return a separate index holding the files of ``base``."""
@@ -485,7 +472,7 @@ class ObjectStore:
         environment = {
             name: value
             for name, value in child_environment().items()
-            if not name.upper().startswith("GIT_") or name in _INHERITED_GIT_VARIABLES
+            if not name.upper().startswith("GIT_") or name in INHERITED_GIT_VARIABLES
         }
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         if index is not None:
@@ -497,7 +484,7 @@ class ObjectStore:
                 str(root),
                 f"--git-dir={root / '.git'}",
                 f"--work-tree={root}",
-                *(part for setting in _SETTINGS for part in ("-c", setting)),
+                *(part for setting in SETTINGS for part in ("-c", setting)),
                 *args,
             ],
             input=_encoded(stdin) if isinstance(stdin, str) else stdin,
@@ -662,11 +649,18 @@ class Repo(ObjectStore):
     def move_head(self, commit: str) -> None:
         """Make ``commit`` the newest one, without touching any file on disk.
 
+        Everything it relies on reaches the disk first.
+
         Raises:
+            ModFileWriteError: the disk does not take what was written before.
             GitError: git failed.
         """
         self._align_index(commit)
+        self._flush()
         self._git("update-ref", "HEAD", commit)
+        # It is in place by now; should a power cut still take it, the next operation repairs that.
+        with suppress(OSError):
+            flush(self.path)
 
     def clear_stale_locks(self) -> None:
         """Delete the lock files a killed git process left behind.

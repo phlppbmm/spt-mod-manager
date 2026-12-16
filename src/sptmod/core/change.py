@@ -14,10 +14,11 @@ import shutil
 import stat
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
+from sptmod.core.durable import flush
 from sptmod.core.errors import (
     ConflictError,
     ModFileWriteError,
@@ -76,7 +77,8 @@ class _Switch:
     The trees can hold more than the commits: files that were never recorded
     but are overwritten or deleted are part of the tree before. ``moved`` names
     files an older version moved out of the way, because nobody can read them;
-    they are put back when its change is undone.
+    they are put back when its change is undone. An empty ``after_tree`` stands
+    for a state nobody knows any more.
     """
 
     operation: str
@@ -85,6 +87,19 @@ class _Switch:
     before_tree: str
     after_tree: str
     moved: list[str] = field(default_factory=list[str])
+
+
+@dataclass
+class _Findings:
+    """What the player has to know about a change that was undone.
+
+    ``kept`` are the new names of files written since, ``links`` folders nothing
+    was put back in, and ``lost`` the files whose recorded content is damaged.
+    """
+
+    kept: list[Path] = field(default_factory=list[Path])
+    links: list[Path] = field(default_factory=list[Path])
+    lost: list[Path] = field(default_factory=list[Path])
 
 
 class _StoppedError(Exception):
@@ -226,19 +241,19 @@ def apply_change(
     try:
         staged = _stage(repo, switch.after_tree, written)
         _write_marker(repo, switch)
+        flush(repo.path)
         _delete(repo.path, deleted)
         _place(repo.path, staged, written)
         # A folder that was in use a moment ago may go by now.
         _prune(repo.path, deleted)
         repo.move_head(switch.after_commit)
     except BaseException as error:
-        kept: list[Path] = []
-        links: list[Path] = []
-        restored = _try_roll_back(repo, switch, kept, links)
+        found = _Findings()
+        restored = _try_roll_back(repo, switch, found)
         if isinstance(error, (OSError, _StoppedError)):
-            raise write_error(_stopped_message(subject, error, restored) + _notes(kept, links)) from error
-        if kept or links:
-            raise write_error(f"The change ({operation}) was interrupted.{_notes(kept, links)}") from error
+            raise write_error(_stopped_message(subject, error, restored) + _notes(found)) from error
+        if _notes(found):
+            raise write_error(f"The change ({operation}) was interrupted.{_notes(found)}") from error
         raise
     _remove_empty(repo.path, emptied)
     _clear(repo)
@@ -276,31 +291,132 @@ def recover(repo: Repo) -> None:
             is running; nothing is touched then.
         ModFileWriteError: a file could not be put back, or what was under way
             cannot be read; the next call tries again. Also when everything is
-            settled but files written since were renamed; the next call works.
+            settled but the player has to know something about it, such as files
+            that were renamed or damaged data; the next call works.
         GitError: git failed.
     """
-    switch = _read_marker(repo)
-    if switch is not None:
-        ensure_game_not_running()
-    elif not repo.is_ours():
+    marked = _read_marker(repo)
+    if marked is None and not repo.is_ours():
         # Somebody else's repository; setup refuses it and must not touch it.
         return
+    try:
+        _delete_emptied_contents(repo)
+    except OSError as error:
+        raise _not_undone_yet("The last change", error) from error
+    is_lost = has_lost_head(repo)
+    if marked is not None or is_lost:
+        ensure_game_not_running()
     repo.clear_stale_locks()
     repo.write_attributes()
-    kept: list[Path] = []
-    links: list[Path] = []
-    if switch is not None:
-        try:
-            _roll_back(repo, switch, kept, links)
-        except (OSError, _StoppedError) as error:
-            raise _not_undone_yet(f"The last change ({switch.operation})", error, _notes(kept, links)) from error
+    switch = _to_undo(repo, marked, is_lost=is_lost)
+    if switch is None:
+        _clear(repo)
+        repo.drop_staged_changes()
+        return
+    change = f"The last change ({switch.operation})" if switch.operation else "The last change"
+    is_finished = marked is None or marked.before_commit not in ("", switch.before_commit)
+    found = _Findings()
+    try:
+        _roll_back(
+            repo,
+            switch,
+            found,
+            is_exact=marked is not None and switch.before_tree == marked.before_tree,
+            left_alone=(detect_layout(repo.path).profiles_dir, BEPINEX_CONFIG_DIR) if is_finished else (),
+        )
+        if is_lost:
+            _replace_lost_head(repo, switch.before_commit)
+    except (OSError, _StoppedError) as error:
+        raise _not_undone_yet(change, error, _notes(found)) from error
     _clear(repo)
     repo.drop_staged_changes()
-    if switch is not None and (kept or links):
-        raise ModFileWriteError(
-            f"The last change ({switch.operation}) was interrupted and has been undone."
-            f"{_notes(kept, links)} What you wanted to do now was not started; try it again."
+    outcome = f"{change} was interrupted and has been undone."
+    is_damaged = is_lost or switch != marked
+    if is_damaged:
+        outcome = (
+            "Some of what sptmod had recorded is damaged, as it happens when the power fails. "
+            "Your mods are back in the newest state that is still complete."
         )
+    if is_damaged or _notes(found):
+        raise ModFileWriteError(
+            f"{outcome}{_notes(found)} What you wanted to do now was not started; try it again."
+        )
+
+
+def _to_undo(repo: Repo, marked: _Switch | None, *, is_lost: bool) -> _Switch | None:
+    """Return the switch to undo, with states that can be read, or ``None`` without any.
+
+    That is ``marked`` itself unless data is damaged. Without a marker that
+    belongs to the newest commit there is something to undo only when that
+    commit is lost: what it brought, which the index still lists.
+
+    Raises:
+        ModFileWriteError: there is nothing left to go back to.
+        GitError: git failed.
+    """
+    if is_lost:
+        earlier = [*_earlier_heads(repo), *([marked.before_commit] if marked else [])]
+        head = next(filter(repo.is_complete, earlier), "")
+        if not head:
+            raise ModFileWriteError(
+                "Everything sptmod had recorded about this game folder is damaged, as it happens "
+                "when the disk fails. Nothing was changed, and your files are as they were."
+            )
+    elif marked:
+        head = repo.head()
+    else:
+        return None
+    if marked is None or marked.before_commit not in ("", head):
+        return _Switch("", head, "", head, repo.index_tree()) if is_lost else None
+    return replace(
+        marked,
+        before_commit=head,
+        before_tree=next(filter(repo.is_complete, (marked.before_tree, marked.before_commit)), head),
+        after_commit=marked.after_commit if repo.is_complete(marked.after_commit) else "",
+        after_tree=next(filter(repo.is_complete, (marked.after_tree, marked.after_commit)), ""),
+    )
+
+
+def _delete_emptied_contents(repo: Repo) -> None:
+    """Delete what a power cut emptied; git takes such a file for the content and never writes it again.
+
+    Raises:
+        OSError: one cannot be deleted.
+    """
+    for folder in (repo.path / ".git" / "objects").glob("??"):
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                # Git may be packing in the background and delete some itself.
+                with suppress(FileNotFoundError):
+                    if entry.stat().st_size == 0:
+                        os.chmod(entry, stat.S_IRWXU)
+                        os.unlink(entry)
+
+
+def has_lost_head(repo: Repo) -> bool:
+    """Return whether the newest commit cannot be read, though there was one.
+
+    Raises:
+        GitError: git failed.
+    """
+    return not repo.is_complete("HEAD") and bool(_earlier_heads(repo) or repo.head())
+
+
+def _earlier_heads(repo: Repo) -> list[str]:
+    """Return the commits that were the newest one at some time, latest first."""
+    try:
+        log = (repo.path / ".git" / "logs" / "HEAD").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    entries = [line.split(maxsplit=2) for line in reversed(log.splitlines())]
+    return [entry[1] for entry in entries if len(entry) > 2]
+
+
+def _replace_lost_head(repo: Repo, commit: str) -> None:
+    """Make ``commit`` the newest one; git itself refuses that while the file naming the lost one is empty."""
+    git_dir = repo.path / ".git"
+    (git_dir / (git_dir / "HEAD").read_text(encoding="utf-8").removeprefix("ref: ").strip()).unlink(missing_ok=True)
+    repo.move_head(commit)
 
 
 def _not_undone_yet(change: str, error: OSError | _StoppedError, notes: str = "") -> ModFileWriteError:
@@ -310,17 +426,14 @@ def _not_undone_yet(change: str, error: OSError | _StoppedError, notes: str = ""
     )
 
 
-def _notes(kept: Sequence[Path], links: Sequence[Path]) -> str:
-    """Say where files written since are ``kept`` and that nothing was put back behind ``links``."""
-    notes = ""
-    if kept:
-        notes += f" What was written there since is kept as: {', '.join(path.as_posix() for path in kept)}."
-    if links:
-        notes += (
-            f" Nothing was put back in these folders, because they are links to another "
-            f"place: {', '.join(path.as_posix() for path in links)}."
-        )
-    return notes
+def _notes(found: _Findings) -> str:
+    """Return ``found`` as sentences for the player, empty without any."""
+    sentences = (
+        ("What was written there since is kept as", found.kept),
+        ("Nothing was put back in these folders, because they are links to another place", found.links),
+        ("These files could not be brought back, because their recorded content is damaged", found.lost),
+    )
+    return "".join(f" {text}: {', '.join(path.as_posix() for path in paths)}." for text, paths in sentences if paths)
 
 
 def _differences(before: Tree, after: Tree) -> list[Path]:
@@ -346,12 +459,13 @@ def _links_above(root: Path, paths: Sequence[Path]) -> list[Path]:
 
 
 def _stage(repo: Repo, tree: str, paths: Sequence[Path]) -> Path:
-    """Write the files ``paths`` of ``tree`` next to the game files, unseen."""
+    """Write the files ``paths`` of ``tree`` next to the game files, unseen and safe from a power cut."""
     staged = repo.scratch_dir() / _STAGED_DIR_NAME
     if staged.exists():
         shutil.rmtree(staged)
     staged.mkdir()
     repo.checkout(tree, paths, staged)
+    flush(repo.path, [staged / path for path in paths])
     return staged
 
 
@@ -454,22 +568,32 @@ def _moved_dir(repo: Repo) -> Path:
     return repo.scratch_dir() / _MOVED_DIR_NAME
 
 
-def _roll_back(repo: Repo, switch: _Switch, kept: list[Path], links: list[Path]) -> None:
-    """Undo ``switch``, or finish it when its commit is already in place.
+def _roll_back(
+    repo: Repo, switch: _Switch, found: _Findings, *, is_exact: bool = True, left_alone: Sequence[Path] = ()
+) -> None:
+    """Undo ``switch`` and add to ``found`` what the player has to know.
 
     A file the switch wrote is only touched while it holds what the switch put
     there, so progress made since stays. A file the switch deleted comes back
     in any case, except for a profile the game has written anew. What somebody
-    else put in its place is renamed, and ``kept`` gets the new names, also
-    when this stops halfway. Calling it again then continues where it left off.
-    Nothing is put back behind a link; ``links`` gets the ones in the way.
+    else put in its place is renamed. Calling this again after it stopped
+    halfway continues where it left off. Nothing is put back behind a link, and
+    a file whose recorded content is damaged stays as it is.
+
+    Unless the state before ``is_exact``, it does not know everything the player
+    had done, so nothing is deleted or replaced but renamed as well. What is in
+    the folders ``left_alone`` stays as it is.
     """
-    if repo.head() == switch.after_commit:
-        return
     before = repo.tree(switch.before_tree)
-    after = repo.tree(switch.after_tree)
-    touched = _differences(before, after)
-    moved = [path for path in map(Path, switch.moved) if os.path.lexists(_moved_dir(repo) / path)]
+    after = repo.tree(switch.after_tree) if switch.after_tree else {}
+    touched = [
+        path for path in _differences(before, after) if not any(path.is_relative_to(folder) for folder in left_alone)
+    ]
+    moved = [
+        file.relative_to(_moved_dir(repo))
+        for file in _moved_dir(repo).rglob("*")
+        if file.is_symlink() or not file.is_dir()
+    ]
     on_disk = repo.store_files([*touched, *moved], store=False)
     profiles = detect_layout(repo.path).profiles_dir
     switched = {
@@ -479,29 +603,39 @@ def _roll_back(repo: Repo, switch: _Switch, kept: list[Path], links: list[Path])
         or (path not in after and path.parent != profiles)
     }
     added = [path for path in touched if path not in before]
-    _delete(repo.path, [path for path in added if path in switched])
+    unwanted = [path for path in added if path in switched]
+    if is_exact:
+        _delete(repo.path, unwanted)
+    else:
+        for path in unwanted:
+            _move_aside(repo.path, path, found.kept)
     _prune(repo.path, added)
     restored = [path for path in touched if path in switched and path in before and on_disk.get(path) != before[path]]
-    links.extend(_links_above(repo.path, [*restored, *moved]))
-    restored = [path for path in restored if not set(links).intersection(path.parents)]
-    moved = [path for path in moved if not set(links).intersection(path.parents)]
+    found.links.extend(_links_above(repo.path, [*restored, *moved]))
+    restored = [path for path in restored if not set(found.links).intersection(path.parents)]
+    moved = [path for path in moved if not set(found.links).intersection(path.parents)]
+    damaged = repo.missing_contents({before[path].blob for path in restored})
+    found.lost.extend(path for path in restored if before[path].blob in damaged)
+    restored = [path for path in restored if before[path].blob not in damaged]
     staged = _stage(repo, switch.before_tree, restored)
     for path in sorted({*restored, *moved}):
-        if path in on_disk and _content(on_disk, path) not in (_content(before, path), _content(after, path)):
-            _move_aside(repo.path, path, kept)
-        _make_room(repo.path, path, kept)
+        replaceable = {_content(before, path), _content(after if is_exact else before, path)}
+        if path in on_disk and _content(on_disk, path) not in replaceable:
+            _move_aside(repo.path, path, found.kept)
+        _make_room(repo.path, path, found.kept)
     _place(repo.path, staged, restored)
     _place(repo.path, _moved_dir(repo), moved)
     _prune(repo.path, added)
 
 
-def _try_roll_back(repo: Repo, switch: _Switch, kept: list[Path], links: list[Path]) -> bool:
-    """Undo ``switch`` and report whether that worked.
+def _try_roll_back(repo: Repo, switch: _Switch, found: _Findings) -> bool:
+    """Undo ``switch``, unless its commit is in place already, and report whether that worked.
 
     When it did not, the marker stays and the next operation tries again.
     """
     try:
-        _roll_back(repo, switch, kept, links)
+        if repo.head() != switch.after_commit:
+            _roll_back(repo, switch, found)
         _clear(repo)
         repo.drop_staged_changes()
     except (OSError, SptmodError, _StoppedError):
@@ -563,11 +697,10 @@ def _write_marker(repo: Repo, switch: _Switch) -> None:
 
 
 def _read_marker(repo: Repo) -> _Switch | None:
-    """Return the unfinished switch, or ``None`` when there is none or only a damaged marker.
+    """Return the unfinished switch, one without any state for a damaged marker, or ``None``.
 
     Raises:
         ModFileWriteError: the marker is there and the system refuses to open it.
-        GitError: git failed.
     """
     if not interrupted(repo.path):
         return None
@@ -577,18 +710,19 @@ def _read_marker(repo: Repo) -> _Switch | None:
     except OSError as error:
         raise _not_undone_yet("The last change", error) from error
     try:
-        switch = _Switch(**json.loads(content))
-        states = (switch.before_commit, switch.after_commit, switch.before_tree, switch.after_tree)
-        return switch if repo.has_objects(states) else None
+        return _Switch(**json.loads(content))
     except (ValueError, TypeError):
-        return None
+        return _Switch("", "", "", "", "")
 
 
 def _clear(repo: Repo) -> None:
     """Remove the marker first, then everything else that was prepared."""
     scratch = repo.path / ".git" / "sptmod"
     with suppress(OSError):
-        (scratch / _MARKER_NAME).unlink(missing_ok=True)
+        if interrupted(repo.path):
+            flush(repo.path)
+            (scratch / _MARKER_NAME).unlink()
+            flush(repo.path)
         shutil.rmtree(scratch, ignore_errors=True)
 
 

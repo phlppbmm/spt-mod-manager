@@ -393,9 +393,10 @@ def test_an_interruption_whose_note_cannot_be_read_stops_everything(
 def test_a_note_about_states_nobody_has_counts_as_none(game: Path, shelf: ForgeShelf, tmp_path: Path) -> None:
     """A whole folder with a note naming states that do not exist works as usual.
 
-    The note is a real one whose states are gone, as after a power cut that
-    saved the note but not what it speaks of. There is nothing to go back to,
-    so it must not block the folder for good.
+    The note is a real one, but the state it started from is not the newest
+    one the folder has, so it speaks of no change that is still unfinished
+    here. The newest state is complete: nothing is undone, the player is told
+    nothing, and the note goes.
     """
     interrupted = shutil.copytree(game, tmp_path / "interrupted")
     _interrupted_disabling(interrupted, shelf, tmp_path / "scratch")

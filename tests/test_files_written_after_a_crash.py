@@ -24,13 +24,16 @@ from after_a_crash import (
     build_game,
     complete_state,
     disable_neighbour,
+    fail_at_the_last_moment,
     is_kept,
     settle,
 )
 from fault_injection import Fault, Operation, Scenario, interrupt_halfway, problems_after_every_step
 from fixture_types import ClientFactory, MakeArchive
 from game_sequences import PLUGINS, PROFILE, ForgeShelf, git, managed_files, mod_states, write_files
+from introduction import is_plain
 from sptmod.core import services
+from sptmod.core.errors import ModFileWriteError
 
 pytestmark = pytest.mark.timeout(180)
 
@@ -169,6 +172,29 @@ def test_a_file_changed_before_it_was_deleted_is_kept_too(
     assert {path: after.get(f"{path}.kept") for path in FIRST} == {
         path: (f"new {path}".encode(), False) for path in FIRST
     }
+
+
+def test_a_file_written_while_an_operation_fails_is_kept(
+    game: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operation fails at its end and undoes itself, without any crash.
+
+    A file was written in the meantime where one had been deleted. The same
+    holds as after a crash: the mod is back, the new file lies next to the old
+    one, the player is told, and the next operation works.
+    """
+    before = complete_state(game)
+    with monkeypatch.context() as context:
+        fail_at_the_last_moment(context, tmp_path / "bin", f"printf '{WRITTEN}' > '{game / LOOSE}'")
+        with pytest.raises(ModFileWriteError) as told:
+            services.disable_mod(game, "Loose")
+
+    assert is_plain(str(told.value))
+    assert f"{LOOSE}.kept" in str(told.value)
+    assert (game / f"{LOOSE}.kept").read_text(encoding="utf-8") == WRITTEN
+    assert not complete_state(game).differences(before)
+    services.disable_mod(game, "Loose")
+    assert mod_states(game)["Loose"] == ("1.0.0", "disabled")
 
 
 def test_a_profile_written_after_a_crash_stays_in_its_place(

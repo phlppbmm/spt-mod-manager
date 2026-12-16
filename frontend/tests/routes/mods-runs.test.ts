@@ -18,7 +18,13 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { CatalogEntry, ModInfo, StatusReport, SyncCatalogResponse } from '$lib/api/client';
+import type {
+	CatalogEntry,
+	LaunchStatus,
+	ModInfo,
+	StatusReport,
+	SyncCatalogResponse
+} from '$lib/api/client';
 import { clearFilter } from '$lib/filterstate';
 import { requestIntent, takeIntents } from '$lib/intents';
 import { setGameDir, setSubNav } from '$lib/shellstate';
@@ -783,5 +789,138 @@ describe('the selection bar while a row operation is going', () => {
 		for (const button of bulkButtons()) {
 			expect(button).toBeEnabled();
 		}
+	});
+});
+
+describe('asking for the game status', () => {
+	const gameRuns = launchStatus({ client_running: true });
+	const paused = /mod changes are paused/;
+	/** Longer than any pause between two requests, and shorter than three of the longest. */
+	const WINDOW_MS = 25_000;
+
+	let user: User;
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+		user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTimeAsync(ms) });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Keeps the first request open until the returned function answers it. */
+	function holdFirstStatus(): (value: LaunchStatus) => void {
+		let answer: (value: LaunchStatus) => void = () => undefined;
+		const first = new Promise<LaunchStatus>((resolve) => {
+			answer = resolve;
+		});
+		rpc.handle('launch_status', () =>
+			rpc.payloads('launch_status').length === 1 ? first : launchStatus()
+		);
+		return answer;
+	}
+
+	/** How many requests there were for that folder so far. */
+	function requests(folder: string): number {
+		return rpc.payloads('launch_status').filter((payload) => pathOf(payload) === folder).length;
+	}
+
+	async function openSetup(): Promise<void> {
+		await user.click(screen.getByTitle(oldDir));
+		await user.click(screen.getByRole('button', { name: 'Change folder' }));
+		await screen.findByLabelText('SPT installation folder');
+	}
+
+	it('ends when the page is left between two requests', async () => {
+		const leave = await mountIdlePage();
+		const before = requests(oldDir);
+		expect(before).toBeGreaterThan(0);
+
+		leave();
+		await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+		expect(requests(oldDir)).toBe(before);
+	});
+
+	it('ends when the page is left before a request was answered', async () => {
+		const answer = holdFirstStatus();
+		const leave = await mountIdlePage();
+
+		leave();
+		answer(gameRuns);
+		await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+		expect(requests(oldDir)).toBe(1);
+	});
+
+	it('does not begin when the page is left before the folder was checked', async () => {
+		rpc.handle('status', async () => {
+			await gate.opened;
+			return statusReport;
+		});
+		const { unmount: leave } = render(Page);
+		await vi.waitFor(() => {
+			expect(rpc.payloads('status')).toHaveLength(1);
+		});
+
+		leave();
+		gate.open();
+		await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+		expect(requests(oldDir)).toBe(0);
+	});
+
+	it('ends when the player is asked for another folder before a request was answered', async () => {
+		const answer = holdFirstStatus();
+		await mountIdlePage();
+
+		await openSetup();
+		answer(gameRuns);
+		await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+		expect(requests(oldDir)).toBe(1);
+	});
+
+	it('goes on for the new folder only, after a switch before a request was answered', async () => {
+		const answer = holdFirstStatus();
+		await mountIdlePage();
+
+		await switchFolder(user);
+		answer(gameRuns);
+		const before = requests(newDir);
+		await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+		expect(requests(newDir)).toBeGreaterThan(before);
+		expect(requests(oldDir)).toBe(1);
+	});
+
+	it('shows no late answer of the old folder in the new one', async () => {
+		const answer = holdFirstStatus();
+		await mountIdlePage();
+
+		await switchFolder(user);
+		answer(gameRuns);
+		await settle();
+
+		expect(screen.queryByText(paused)).toBeNull();
+		expect(screen.getByRole('checkbox', { name: 'Select Epsilon' })).toBeEnabled();
+	});
+
+	it('asks no more often when the player picks the same folder again', async () => {
+		const answer = holdFirstStatus();
+		await mountIdlePage();
+
+		await openSetup();
+		await enterFolder(user, oldDir);
+		await screen.findByLabelText('Select Gamma');
+		answer(launchStatus());
+		await settle();
+		const before = requests(oldDir);
+		await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+		// An idle game is asked for every ten seconds.
+		expect(requests(oldDir) - before).toBeGreaterThan(0);
+		expect(requests(oldDir) - before).toBeLessThanOrEqual(3);
 	});
 });

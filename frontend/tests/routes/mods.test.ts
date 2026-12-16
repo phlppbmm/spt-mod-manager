@@ -292,7 +292,25 @@ describe('while the game is running', () => {
 		render(Page);
 
 		await screen.findByRole('heading', { name: 'Mods' });
-		expect(screen.queryByText('The game is running, mod changes are paused')).toBeNull();
+		expect(screen.queryByText(/mod changes are paused/)).toBeNull();
+	});
+});
+
+describe('while only the SPT server is running', () => {
+	it.each([
+		{ id: 'sptmod started it', stoppable: true },
+		{ id: 'it was started elsewhere', stoppable: false }
+	])('names the server, not the game, and locks the rows when $id', async ({ stoppable }) => {
+		stubPage({ catalog: [outdated], mods: [installedGamma] });
+		rpc.returns(
+			'launch_status',
+			launchStatus({ server_running: true, server_stoppable: stoppable, profile_id: 'aaa' })
+		);
+		render(Page);
+
+		const banner = await screen.findByText(/mod changes are paused/);
+		expect(await screen.findByRole('checkbox', { name: 'Select Gamma' })).toBeDisabled();
+		expect(banner).toHaveTextContent('The SPT server is running, mod changes are paused');
 	});
 });
 

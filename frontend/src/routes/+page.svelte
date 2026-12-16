@@ -58,7 +58,6 @@
 	});
 	let rowsBusy = $state(false);
 	let gameStatus: LaunchStatus | null = $state(null);
-	let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
 	onMount(() => {
 		const stopOperations = subscribeOperations((operations) => {
@@ -72,7 +71,6 @@
 			}
 		});
 		return () => {
-			clearTimeout(pollTimer);
 			stopOperations();
 			stopChanges();
 			unsubscribe();
@@ -81,6 +79,30 @@
 
 	$effect(() => {
 		setGameDir(phase === 'ready' ? path : null);
+	});
+
+	// Asks for the game status while a folder is shown. Leaving the page or the folder ends the
+	// loop, drops an answer still on its way and forgets the last one.
+	$effect(() => {
+		if (phase !== 'ready') {
+			return;
+		}
+		const gameDir = path;
+		let shown = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		async function poll(): Promise<void> {
+			const answer = await launchStatus(gameDir).catch(() => null);
+			if (shown) {
+				gameStatus = answer;
+				timer = setTimeout(() => void poll(), nextPollDelay(answer));
+			}
+		}
+		void poll();
+		return () => {
+			shown = false;
+			clearTimeout(timer);
+			gameStatus = null;
+		};
 	});
 
 	// Requests made from another page arrive before the game directory is
@@ -106,20 +128,10 @@
 					void updateAll();
 				}
 			} else {
-				clearTimeout(pollTimer);
 				forgetGameDir();
 				phase = 'setup';
 			}
 		}
-	}
-
-	async function pollGameStatus(gameDir: string): Promise<void> {
-		try {
-			gameStatus = await launchStatus(gameDir);
-		} catch {
-			gameStatus = null;
-		}
-		pollTimer = setTimeout(() => void pollGameStatus(gameDir), nextPollDelay(gameStatus));
 	}
 
 	function noteSptVersion(report: StatusReport): void {
@@ -138,13 +150,11 @@
 			noteSptVersion(view.value);
 			path = stored;
 			phase = 'ready';
-			void pollGameStatus(stored);
 			void view
 				.refresh()
 				.then(noteSptVersion)
 				.catch((cause: unknown) => {
 					if (cause instanceof ApiError && cause.code === 'NOT_A_GAME_DIR') {
-						clearTimeout(pollTimer);
 						forgetGameDir();
 						phase = 'setup';
 					}
@@ -157,7 +167,6 @@
 			noteSptVersion(await view.refresh());
 			path = stored;
 			phase = 'ready';
-			void pollGameStatus(stored);
 			autoSync(stored);
 		} catch (cause) {
 			if (cause instanceof ApiError && cause.code === 'NOT_A_GAME_DIR') {
@@ -187,7 +196,6 @@
 		syncNote = '';
 		path = gameDir;
 		phase = 'ready';
-		void pollGameStatus(gameDir);
 		autoSync(gameDir);
 	}
 

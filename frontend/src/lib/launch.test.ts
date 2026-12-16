@@ -110,9 +110,24 @@ describe('bannerText', () => {
 		{ id: 'null-status', running: null, expected: '' },
 		{ id: 'not-running', running: {}, expected: '' },
 		{
-			id: 'running',
+			id: 'client-only',
 			running: { client_running: true },
 			expected: 'The game is running, mod changes are paused'
+		},
+		{
+			id: 'client-and-server',
+			running: { client_running: true, server_running: true, server_stoppable: true },
+			expected: 'The game is running, mod changes are paused'
+		},
+		{
+			id: 'server-sptmod-started',
+			running: { server_running: true, server_stoppable: true },
+			expected: 'The SPT server is running, mod changes are paused'
+		},
+		{
+			id: 'server-started-elsewhere',
+			running: { server_running: true, server_stoppable: false },
+			expected: 'The SPT server is running, mod changes are paused'
 		}
 	])('$id yields the banner $expected', ({ running, expected }) => {
 		expect(bannerText(running === null ? null : status(running))).toBe(expected);

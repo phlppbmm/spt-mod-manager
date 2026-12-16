@@ -25,7 +25,11 @@ export function isGameUp(status: LaunchStatus | null): boolean {
 }
 
 export function bannerText(status: LaunchStatus | null): string {
-	return isGameUp(status) ? 'The game is running, mod changes are paused' : '';
+	if (status === null || !isGameUp(status)) {
+		return '';
+	}
+	const running = status.client_running ? 'The game' : 'The SPT server';
+	return `${running} is running, mod changes are paused`;
 }
 
 /** Only a server sptmod can stop is left; the next launch reuses it. */

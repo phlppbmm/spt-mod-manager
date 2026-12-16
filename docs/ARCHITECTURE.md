@@ -72,6 +72,7 @@ src/sptmod/
       profiles.py       profile listing, residue detection, cleanup
       lifecycle.py      remove, disable, enable, adopt
       removal.py        what goes and what comes back when a mod leaves
+      kept_files.py     how files the player or the game created come back with their mod
       introduction.py   the state at setup: recording it, reading it, what was left alone
       adoption.py       what a mod already in the folder is adopted as, or why not
       restore.py        plan and carry out the return to the state at setup
@@ -206,7 +207,7 @@ frontend/               SvelteKit, Svelte 5 runes, adapter-static, no SSR
   src/lib/modsets.ts         mod set rows, options, plan summary, missing-mod install targets
   src/lib/fika.ts            role options, canonical host address, host label, address error
   src/lib/thumbnails.ts      thumbnail loading: session cache, coalesced batches, in-memory LRU
-  src/lib/warnings.ts        what installs and updates that worked still have to say
+  src/lib/warnings.ts        what operations that worked still have to say
   src/lib/components/        SetupScreen, ModsView, UnmanagedMods, ModRow, Dialog, ModSetEditor,
                              ModSetDialog
   src/routes/+layout.svelte  app shell: top bar, nav tabs, window controls
@@ -384,17 +385,36 @@ What the operations do with it:
 
 | Operation | Files |
 |---|---|
-| `remove_mod`, `disable_mod` | Deletes every file the mod owns, whichever of its versions brought it, its runtime data, and the folders inside its own folder that end up empty. What lay beneath comes back when no mod or an active mod put it there. |
-| `enable_mod` | Writes the files the mod owned right before it was disabled, edited settings included. |
+| `remove_mod`, `disable_mod` | Deletes every file the mod owns, whichever of its versions brought it, and the folders inside its own folder that end up empty. Runtime data leaves the folder too and is kept. What lay beneath comes back when no mod or an active mod put it there. |
+| `enable_mod` | Writes the files the mod owned right before it was disabled, edited settings included, and puts back the runtime data kept in the folders it uses. |
 | `update_mod` | Writes the new files and deletes owned files the new version does not ship; what lay beneath comes back as above. `BepInEx/config/` stays. |
-| `install_from_archive` | Writes the archive's files. Another mod's file needs `force`, identical or not, and so does an active mod of the same name in other files. A removed or disabled mod's own unedited leftovers do not. |
+| `install_from_archive` | Writes the archive's files. Puts back the runtime data kept in the folders it uses. Another mod's file needs `force`, identical or not, and so does an active mod of the same name in other files. A removed or disabled mod's own unedited leftovers do not. |
 
 A mod beneath another one with the same bytes hands the file over: removing,
 disabling or updating it leaves the file to the mod on top, and enabling it joins
 the layers. With different bytes, removing, disabling and enabling raise
-`ConflictError` naming the other mod. Runtime data is deleted only in folders in
+`ConflictError` naming the other mod. Runtime data is taken out only of folders in
 which no other active mod owns files, and never includes files that were there at
 setup and were not adopted.
+
+**Runtime data.** Files the player or the game created in a mod's folder (presets,
+caches) are recorded nowhere while the mod is active. Disabling and removing record
+them in a step of their own, `snapshot: files kept of <mod>`. The step taking the mod
+out deletes them and names them in the trailer `Mod-Kept-Files`, a JSON list like the
+ones above. A file or folder that cannot be read refuses the operation.
+
+Kept files belong to their folder, not to the name of a mod. Enabling or installing
+a mod puts back every kept file in the mod folders it uses, whichever mod the file
+was kept with and however the folder was spelled then, and leaves the folders of other mods alone (`services/kept_files.py`).
+Its commit names the original paths in the trailer `Mod-Returned-Files`. Replaying both
+trailers tells what is still kept (`ownership.still_kept`). The files are unrecorded
+again, so an update does not delete them. In a folder no mod uses they would count as
+copied in by hand, so they stay kept. Where another file is in place, compared without regard to casing, that
+one stays and the kept one becomes `<name>.kept`; identical content is skipped but
+counts as returned. A path kept several times returns with all its versions: the newest
+takes the place, the older ones come back next to it in the same way. Enabling and installing name the files still kept that left with a
+mod of this name, in `kept_files` or `warnings`. An update brings nothing back.
+Histories without the trailers bring nothing back either.
 
 **Files nobody manages.** When an install or update goes into a mod folder that
 holds files nobody manages, all of them are recorded first as `snapshot: files
@@ -448,8 +468,7 @@ installed, updated or enabled after they appeared.
 3. The new files are written to `.git/sptmod/staged/`, and the marker
    `.git/sptmod/operation.json` names the operation and both states.
 4. Files are deleted, emptied folders are removed (never the mod roots), and the
-   staged files are moved into place one by one. A runtime file that cannot be
-   read is moved into `.git/sptmod/` instead of being deleted. A file that replaces
+   staged files are moved into place one by one. A file that replaces
    another one gets the permission bits of that one; only the execute bit follows
    what was recorded.
 5. The index and then `HEAD` move to the last commit, and the marker goes.
@@ -604,9 +623,10 @@ an SPT update the user snapshots is committed instead of being left behind.
 config changed. Only a call that commits nothing at all raises.
 Untracked files an active mod writes inside its own directory (settings a mod
 generates while playing) are runtime data: `status` leaves them out of the
-report, so they never block and are never snapshotted. `remove` and `disable`
-delete them together with the mod, because a leftover file would otherwise
-keep the directory alive and resurface as a foreign manual install.
+report, so they never block and an active mod's are never snapshotted. `remove`
+and `disable` take them out together with the mod, because a leftover file would
+otherwise keep the directory alive and resurface as a foreign manual install, and
+keep them for when the mod comes back (see "Who owns a file").
 
 ## Profile residues and cleanup
 
@@ -713,7 +733,8 @@ When removing a mod with profile cleanup enabled:
    any profile is touched.
 3. Work out the cleaned profiles and back up the ones that change.
 4. Switch once: the profile snapshot and the removal are two commits of one
-   change, so either both happen or neither. The runtime data goes with it.
+   change, so either both happen or neither. The runtime data is kept in a step
+   between them.
 
 The residue check is skipped: what survives a cleanup is what no cleanup can
 attribute (the ``string`` category), and blocking the removal on it would defeat
@@ -1044,7 +1065,7 @@ reported in the result. It takes NO lock of its own: it calls the public
 each call opens the file freshly and `flock` is per open file description. All
 disables run before all enables. A mod that reported a no-op instead of changing
 contributes its `ToggleResult.notice` to `notices` and does not appear in
-`enabled`/`disabled`. Errors (`ConflictError`, `DirtyTreeError`,
+`enabled`/`disabled`. `kept_files` names what left with the mods turned off and is not back, `notices` also what the mods turned on could not bring back. Errors (`ConflictError`, `DirtyTreeError`,
 `GameRunningError`, `OperationInProgressError`, `GitError`) propagate at once —
 the changes made up to that point stay applied. Progress: `plan` at 0 "Working
 out what to change", then per change `int(100 * done / total)` with
@@ -1163,8 +1184,11 @@ compares versions: what the folder offers now replaces what is installed,
 whether or not the version string, the file names or the file count changed --
 during development a rebuild usually carries the same version. Where the mod is
 currently active, `install_local_source` hands its name to the install core as
-the mod to replace. Removal and install are then two commits of one switch under
-one lock, and the conflict checks ignore the files that go with the old build. A
+the mod to replace. Removal and install are then commits of one switch under
+one lock, and the conflict checks ignore the files that go with the old build.
+Runtime data stays in the folders the new build uses. In the other folders, and where
+the build ships a file of that name, it is kept as by a removal; an overwritten file
+comes back at once as `<name>.kept`. A
 mod that is disabled, removed or never installed needs no removal.
 
 A build that cannot be installed -- a conflict with another mod, a refused write,

@@ -17,7 +17,8 @@ from sptmod.cli.base import print_warnings as _print_warnings
 from sptmod.cli.base import report_progress as _report_progress
 from sptmod.core import services
 from sptmod.core.errors import PartialInstallError
-from sptmod.core.models import InstallPlan, ModFile, ModInfo
+from sptmod.core.models import InstallPlan, ModFile, ModInfo, ModState
+from sptmod.core.services.kept_files import kept_message, not_put_back_message
 
 _BYTES_PER_MB: Final = 1024 * 1024
 
@@ -122,6 +123,12 @@ def _print_toggle(result: services.ToggleResult) -> None:
         f"as {result.commit[:_SHORT_HASH_LENGTH]}",
         markup=False,
     )
+    if result.kept_files:
+        is_off = result.state == ModState.DISABLED
+        console.print(
+            kept_message(result.kept_files, "enable") if is_off else not_put_back_message(result.kept_files),
+            markup=False,
+        )
 
 
 @app.command()
@@ -291,6 +298,8 @@ def remove(
             f"as {result.commit[:_SHORT_HASH_LENGTH]}",
             markup=False,
         )
+        if result.kept_files:
+            console.print(kept_message(result.kept_files, "install"), markup=False)
         if result.cleanup is not None:
             _print_cleanup(result.cleanup)
 

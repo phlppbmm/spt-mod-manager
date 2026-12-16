@@ -9,7 +9,7 @@ from sptmod.core.game_dir import BEPINEX_CONFIG_DIR, GameLayout
 from sptmod.core.models import Conflict
 from sptmod.core.modmeta import PACKAGE_JSON_NAME
 from sptmod.core.ownership import Layer, Ledger
-from sptmod.core.records import Tree, TreeEntry
+from sptmod.core.records import Tree, TreeEntry, folded
 from sptmod.core.services.common import owning_mod_dir
 
 # Files that hold nothing but settings.
@@ -148,17 +148,13 @@ def _new_places(lost: Sequence[Path], added: Sequence[Path], layout: GameLayout)
     """
     places: dict[Path, Path] = {}
     for old in lost:
-        respelled = [new for new in added if _folded(new) == _folded(old)]
+        respelled = [new for new in added if folded(new) == folded(old)]
         namesakes = [new for new in added if new.name == old.name]
         if respelled:
             places[old] = respelled[0]
         elif len(namesakes) == 1 and [file.name for file in lost].count(old.name) == 1:
             places[old] = namesakes[0]
     return {old: new for old, new in places.items() if _is_named_as_settings(new, layout)}
-
-
-def _folded(path: Path) -> str:
-    return path.as_posix().casefold()
 
 
 def _warning(mod: str, file: Path, detail: str) -> Conflict:

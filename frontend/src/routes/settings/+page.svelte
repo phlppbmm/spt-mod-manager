@@ -80,7 +80,7 @@
 		savePreference,
 		type ThemePreference
 	} from '$lib/theme';
-	import { warningMessages } from '$lib/warnings';
+	import { keptMessages, warningMessages } from '$lib/warnings';
 	import { appVersion, checkForUpdate, installUpdate, restartApp } from '$lib/updater';
 	import {
 		describe,
@@ -660,7 +660,16 @@
 		try {
 			const applied = await applyModSet(gameDir, name, ignoreMissing);
 			hostMissing = [];
-			hostNote = `"${applied.name}": ${applied.enabled.length} on, ${applied.disabled.length} off, ${applied.missing.length} missing.`;
+			const outcome = `"${applied.name}": ${applied.enabled.length} on, ${applied.disabled.length} off, ${applied.missing.length} missing.`;
+			hostNote = [
+				outcome,
+				...keptMessages(
+					applied.kept_files,
+					'in the folders of these mods',
+					'the mods are on again'
+				),
+				...applied.notices
+			].join(' ');
 		} catch (cause) {
 			const missing = missingFromError(cause);
 			if (missing.length > 0) {

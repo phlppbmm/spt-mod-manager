@@ -2480,6 +2480,15 @@
             "title": "Notices",
             "type": "array"
           },
+          "kept_files": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Kept Files",
+            "type": "array"
+          },
           "operation_id": {
             "title": "Operation Id",
             "type": "string"
@@ -6062,6 +6071,15 @@
                 "type": "null"
               }
             ]
+          },
+          "kept_files": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Kept Files",
+            "type": "array"
           }
         },
         "required": [
@@ -6994,6 +7012,15 @@
             "default": "",
             "title": "Notice",
             "type": "string"
+          },
+          "kept_files": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Kept Files",
+            "type": "array"
           }
         },
         "required": [

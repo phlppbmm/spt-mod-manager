@@ -2,7 +2,7 @@
 
 import os.path
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sptmod.core.change import Step, apply_change
@@ -11,13 +11,14 @@ from sptmod.core.game_dir import GameLayout
 from sptmod.core.models import (
     ACTIVE_STATES,
     TRAILER_MOD,
+    TRAILER_MOD_KEPT_FILES,
     TRAILER_MOD_STATE,
     CommitInfo,
     ModInfo,
     ModState,
 )
-from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, present_ledger, taken_out_at
-from sptmod.core.records import MODE_LINKED_FOLDER, TreeEntry, is_readable
+from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, file_list, present_ledger, taken_out_at
+from sptmod.core.records import MODE_LINKED_FOLDER, Tree, TreeEntry, folded, is_readable
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import mod_entry_of, mods_in, owning_mod_dir
 from sptmod.core.services.introduction import closed_below, files_left_alone, is_within
@@ -27,16 +28,19 @@ from sptmod.core.services.introduction import closed_below, files_left_alone, is
 class Removal:
     """Taking one mod out of the game directory.
 
-    ``step`` deletes the files the mod owns, bringing back what they were
-    written over; ``runtime_data`` holds the files the mod wrote itself while
-    the game ran, which were never recorded and go with it, unless another
-    active mod uses the same folder and may have written them. Files that were
-    there at setup and belong to no mod stay. ``folders`` are the mod's alone
-    and go as far as they end up empty.
+    ``steps`` delete the files the mod owns, bringing back what they were
+    written over. ``kept`` holds the files the player or the game created in
+    its folders, which were never recorded: the first step records them and the
+    last one deletes them as well. They stay when another active mod uses the
+    same folder and may have written them, and so do the ones ``staying`` in a
+    folder the next build uses, unless it ships a file of that name. Files that were there at setup and belong to no
+    mod stay. ``folders`` are the mod's alone and go as far as they end up
+    empty.
     """
 
-    step: Step
-    runtime_data: list[Path]
+    steps: list[Step]
+    kept: Tree
+    staying: list[Path]
     folders: list[Path]
 
 
@@ -49,35 +53,72 @@ def mod_folders(ledger: Ledger, layout: GameLayout, mods: Collection[str]) -> se
     }
 
 
-def plan_removal(repo: Repo, layout: GameLayout, ledger: Ledger, mod: ModInfo, state: ModState) -> Removal:
+def plan_removal(
+    repo: Repo,
+    layout: GameLayout,
+    ledger: Ledger,
+    mod: ModInfo,
+    state: ModState,
+    next_build: Collection[Path] = (),
+) -> Removal:
     """Return what taking ``mod`` out and leaving it in ``state`` changes.
 
     A file another mod came with just the same is left to that mod. ``ledger``
-    is the present one.
+    is the present one, ``next_build`` the files replacing the mod at once.
 
     Raises:
         ConflictError: files of the mod were overwritten with other content
             since; the message names them and the mods providing them now.
+        ModFileWriteError: a file or folder to keep cannot be read.
         GitError: git failed.
     """
     shared = ledger.shared(mod.name)
     covered = {path: owner for path, owner in ledger.covered(mod.name).items() if path not in shared}
+    problem = f"cannot {'disable' if state == ModState.DISABLED else 'remove'} {mod.name}"
     if covered:
-        verb = "disable" if state == ModState.DISABLED else "remove"
-        raise provided_elsewhere(f"cannot {verb} {mod.name}", covered)
+        raise provided_elsewhere(problem, covered)
     active = {other.name for other in mods_in(ledger.commits) if other.state in ACTIVE_STATES}
     folders = mod_folders(ledger, layout, {mod.name}) - mod_folders(ledger, layout, active - {mod.name})
-    kept = files_left_alone(repo, layout, ledger.commits)
-    others = {mod_entry_of(file, layout) for file in kept}
+    left_alone = files_left_alone(repo, layout, ledger.commits)
+    others = {mod_entry_of(file, layout) for file in left_alone}
+    unrecorded = [
+        file for file in (repo.untracked_under(*sorted(folders)) if folders else []) if not is_within(file, left_alone)
+    ]
+    folders -= {owning_mod_dir(file, layout) for file in next_build}
+    overwritten = {folded(file) for file in next_build}
+    going = [file for file in unrecorded if owning_mod_dir(file, layout) in folders or folded(file) in overwritten]
+    unreadable = [place for place in _unreadable(repo, folders, going) if not is_within(place, left_alone)]
+    if unreadable:
+        raise ModFileWriteError(
+            f"{problem}: {unreadable[0].as_posix()} cannot be read, so sptmod could not "
+            f"bring it back later. Make it readable and try again."
+        )
+    step = _removal_step(ledger, ledger.owned(mod.name), mod, state, active)
+    steps = [step]
+    kept = repo.store_files(going)
+    if kept:
+        steps = [
+            Step(message=f"{SNAPSHOT_PREFIX}files kept of {mod.name}", changes=kept),
+            replace(
+                step,
+                trailers={**step.trailers, TRAILER_MOD_KEPT_FILES: file_list(kept)},
+                changes={**step.changes, **dict.fromkeys(kept)},
+            ),
+        ]
     return Removal(
-        step=_removal_step(ledger, ledger.owned(mod.name), mod, state, active),
-        runtime_data=[
-            file
-            for file in (repo.untracked_under(*sorted(folders)) if folders else [])
-            if not is_within(file, kept)
-        ],
+        steps=steps,
+        kept=kept,
+        staying=[file for file in unrecorded if file not in kept],
         folders=sorted(folders - others),
     )
+
+
+def _unreadable(repo: Repo, folders: Collection[Path], files: Sequence[Path]) -> list[Path]:
+    """Return the folders at or below ``folders`` and the ``files`` nobody can read."""
+    return [
+        *closed_below(repo.path, sorted(folders)),
+        *(file for file in files if not is_readable(repo.path / file)),
+    ]
 
 
 def secure_unmanaged(
@@ -107,10 +148,7 @@ def secure_unmanaged(
     used = mod_folders(ledger, layout, active)
     folders = {folder for file in arriving if (folder := owning_mod_dir(file, layout)) is not None} - used
     files = [file for file in present if file in covered or owning_mod_dir(file, layout) in folders]
-    unreadable = [
-        *closed_below(repo.path, sorted(folders)),
-        *(file for file in files if not is_readable(repo.path / file)),
-    ]
+    unreadable = _unreadable(repo, folders, files)
     if unreadable:
         raise ModFileWriteError(
             f"{mod} cannot be put there: {unreadable[0].as_posix()} cannot be read, so "

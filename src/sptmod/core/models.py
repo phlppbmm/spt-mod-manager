@@ -57,6 +57,11 @@ TRAILER_MOD_PREVIOUS_VERSION: Final = "Mod-Previous-Version"
 # ones it does not ship any more but somebody else does.
 TRAILER_MOD_SHARED_FILES: Final = "Mod-Shared-Files"
 TRAILER_MOD_DROPPED_FILES: Final = "Mod-Dropped-Files"
+# Files nobody recorded that were in the folder of a mod taken out; the commit
+# before the one carrying this holds them.
+TRAILER_MOD_KEPT_FILES: Final = "Mod-Kept-Files"
+# Which of those a commit putting a mod in brought back, by the paths they had.
+TRAILER_MOD_RETURNED_FILES: Final = "Mod-Returned-Files"
 
 MOD_TRAILER_KEYS: Final[tuple[str, ...]] = (
     TRAILER_MOD,

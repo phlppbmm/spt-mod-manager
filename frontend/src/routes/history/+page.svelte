@@ -12,7 +12,9 @@
 		type Conflict,
 		type ModFile,
 		type ModInfo,
-		type ProfileResidue
+		type ProfileResidue,
+		type RemoveResult,
+		type ToggleResult
 	} from '$lib/api/client';
 	import { ApiError } from '$lib/api/transport';
 	import { loadGameDir } from '$lib/gamedir';
@@ -27,6 +29,7 @@
 	} from '$lib/operations';
 	import { cached } from '$lib/viewcache';
 	import { setSearchEnabled, setSubNav } from '$lib/shellstate';
+	import { keptMessages } from '$lib/warnings';
 
 	const UNDOABLE_STATES: ModInfo['state'][] = ['installed', 'updated', 'enabled'];
 
@@ -50,6 +53,7 @@
 	let tracked: ModInfo[] = $state.raw([]);
 	let loading = $state(true);
 	let error = $state('');
+	let keptNote = $state('');
 	let expanded: string | null = $state(null);
 	let files: ModFile[] = $state([]);
 	let filesError = $state('');
@@ -174,13 +178,17 @@
 		const gameDir = path;
 		busy = true;
 		error = '';
+		keptNote = '';
 		failure = null;
 		try {
+			let result: RemoveResult | ToggleResult;
 			if (kind === 'remove') {
-				await removeMod(gameDir, name, force);
+				result = await removeMod(gameDir, name, force);
 			} else {
-				await disableMod(gameDir, name);
+				result = await disableMod(gameDir, name);
 			}
+			const wayBack = kind === 'remove' ? 'you install it again' : 'you enable it again';
+			keptNote = keptMessages(result.kept_files, `in the folder of ${name}`, wayBack).join(' ');
 			reportChange(gameDir);
 			await load(gameDir);
 		} catch (cause) {
@@ -210,6 +218,10 @@
 	{:else}
 		{#if changing && !busy}
 			<p class="note">{CHANGING_NOTE}</p>
+		{/if}
+
+		{#if keptNote !== ''}
+			<p class="note">{keptNote}</p>
 		{/if}
 
 		{#if error !== ''}

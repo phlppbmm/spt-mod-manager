@@ -11,7 +11,7 @@ import json
 import os
 import shutil
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -41,7 +41,6 @@ from sptmod.core.records import (
     TreeEntry,
     ensure_reachable,
     ensure_recordable,
-    is_readable,
 )
 from sptmod.core.repo import Repo
 
@@ -74,7 +73,8 @@ class _Switch:
 
     The trees can hold more than the commits: files that were never recorded
     but are overwritten or deleted are part of the tree before. ``moved`` names
-    the files nobody can read, which are moved out of the way as they are.
+    files an older version moved out of the way, because nobody can read them;
+    they are put back when its change is undone.
     """
 
     operation: str
@@ -187,7 +187,7 @@ def apply_change(
     """
     head = present.commit if present else repo.head()
     before = present.tree if present else repo.tree(head)
-    after = _state_after(before, steps)
+    after = state_after(before, steps)
     commits = store_steps(repo, head, steps)
     tree = commits[-1]
     if unrecorded:
@@ -199,9 +199,7 @@ def apply_change(
     )
     _refuse_linked_folders(touched, before, after)
 
-    unreadable = [path for path in sorted({*discard}.difference(touched)) if not is_readable(repo.path / path)]
-    coming_back = sorted({*touched, *discard}.difference(unreadable))
-    unsaved = [path for path in coming_back if path not in before or path in changed_since]
+    unsaved = [path for path in sorted({*touched, *discard}) if path not in before or path in changed_since]
     on_disk = repo.store_files(unsaved)
     switch = _Switch(
         operation=operation,
@@ -211,7 +209,6 @@ def apply_change(
             repo, head, {path: on_disk.get(path) for path in unsaved if path in before or path in on_disk}
         ),
         after_tree=tree,
-        moved=[path.as_posix() for path in unreadable],
     )
     written = [path for path in touched if path in after and on_disk.get(path) != after[path]]
     # Sorted, a link goes before anything that is reached through it.
@@ -219,13 +216,10 @@ def apply_change(
     try:
         staged = _stage(repo, switch.after_tree, written)
         _write_marker(repo, switch)
-        for path in unreadable:
-            _move(path, repo.path, _moved_dir(repo))
-        _prune(repo.path, unreadable)
         _delete(repo.path, deleted)
         _place(repo.path, staged, written)
         # A folder that was in use a moment ago may go by now.
-        _prune(repo.path, [*deleted, *unreadable])
+        _prune(repo.path, deleted)
         repo.move_head(switch.after_commit)
     except BaseException as error:
         restored = _try_roll_back(repo, switch)
@@ -243,7 +237,7 @@ def _secured(repo: Repo, head: str, unsaved: TreeChanges) -> str:
     return repo.write_tree(head, unsaved) if unsaved else head
 
 
-def _state_after(before: Tree, steps: Sequence[Step]) -> Tree:
+def state_after(before: Tree, steps: Sequence[Step]) -> Tree:
     """Return the files there are once ``steps`` changed the ones of ``before``."""
     after: dict[Path, TreeEntry | None] = dict(before)
     for step in steps:
@@ -489,12 +483,17 @@ def _make_room(root: Path, path: Path) -> None:
 
 def _move_aside(path: Path) -> None:
     """Rename ``path``, which is nobody's to delete, to a free name next to it."""
-    kept = path.with_name(f"{path.name}.kept")
+    path.rename(free_name(path, os.path.lexists))
+
+
+def free_name(path: Path, is_taken: Callable[[Path], bool]) -> Path:
+    """Return the first name next to ``path`` for keeping it that is not taken."""
+    name = path.with_name(f"{path.name}.kept")
     number = 2
-    while os.path.lexists(kept):
-        kept = path.with_name(f"{path.name}.kept{number}")
+    while is_taken(name):
+        name = path.with_name(f"{path.name}.kept{number}")
         number += 1
-    path.rename(kept)
+    return name
 
 
 def _write_marker(repo: Repo, switch: _Switch) -> None:

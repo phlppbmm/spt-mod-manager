@@ -22,6 +22,8 @@ from sptmod.core.game_dir import (
 from sptmod.core.models import (
     TRAILER_MOD,
     TRAILER_MOD_DROPPED_FILES,
+    TRAILER_MOD_KEPT_FILES,
+    TRAILER_MOD_RETURNED_FILES,
     TRAILER_MOD_SHARED_FILES,
     TRAILER_MOD_SOURCE,
     TRAILER_MOD_STATE,
@@ -155,9 +157,12 @@ def handover_trailers(
         if entry is not None and before.get(path) == entry and (path in gone or ledger.owner(path) != mod)
     ]
     lists: dict[str, Collection[Path]] = {TRAILER_MOD_SHARED_FILES: shared, TRAILER_MOD_DROPPED_FILES: dropped}
-    return {
-        key: json.dumps(sorted(path.as_posix() for path in paths)) for key, paths in lists.items() if paths
-    }
+    return {key: file_list(paths) for key, paths in lists.items() if paths}
+
+
+def file_list(files: Collection[Path]) -> str:
+    """Return ``files`` as the value of a trailer naming files."""
+    return json.dumps(sorted(file.as_posix() for file in files))
 
 
 def read_ledger(repo: Repo, layout: GameLayout, commit: str = "HEAD") -> Ledger:
@@ -216,6 +221,23 @@ def taken_out_at(commits: Sequence[CommitInfo], mod: str) -> int | None:
             break
         taken_out = position
     return taken_out
+
+
+def still_kept(commits: Sequence[CommitInfo]) -> list[tuple[CommitInfo, set[Path]]]:
+    """Return the files nobody recorded that are kept and not back yet.
+
+    They are listed by the commit that took their mod out, newest first; the
+    state before that one holds them. A path kept several times is there with
+    every version. ``commits`` is the history, newest first.
+    """
+    kept: list[tuple[CommitInfo, set[Path]]] = []
+    for commit in reversed(commits):
+        returned = _listed(commit.trailers, TRAILER_MOD_RETURNED_FILES)
+        for _, files in kept:
+            files -= returned
+        kept.append((commit, _listed(commit.trailers, TRAILER_MOD_KEPT_FILES)))
+        kept = [(holder, files) for holder, files in kept if files]
+    return kept[::-1]
 
 
 def _replay(

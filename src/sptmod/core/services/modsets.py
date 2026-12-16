@@ -10,6 +10,7 @@ player profile and travel between installations as a file or a share code.
 import base64
 import binascii
 import json
+import os.path
 import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -41,6 +42,7 @@ from sptmod.core.modsets import (
     save_sets,
     store_key,
 )
+from sptmod.core.services.kept_files import not_put_back_message
 from sptmod.core.services.lifecycle import (
     disable_mod,
     enable_mod,
@@ -132,7 +134,9 @@ class ModSetApplyResult:
 
     ``missing`` names the mods that were skipped because the installation
     does not have them; ``notices`` holds what a mod reported instead of
-    changing.
+    changing, and names the kept files the mods turned on could not bring back.
+    ``kept_files`` are the files the player or the game created in the folders
+    of the mods turned off, as far as they left with them.
     """
 
     name: str
@@ -140,6 +144,7 @@ class ModSetApplyResult:
     disabled: list[str] = field(default_factory=list[str])
     missing: list[str] = field(default_factory=list[str])
     notices: list[str] = field(default_factory=list[str])
+    kept_files: list[Path] = field(default_factory=list[Path])
 
 
 @dataclass(frozen=True)
@@ -404,8 +409,8 @@ def apply_mod_set(
         store_path: Mod set file; defaults to :func:`default_modsets_path`.
 
     Returns:
-        What was turned on and off, what was missing, and what a mod reported
-        instead of changing.
+        What was turned on and off, what was missing, what a mod reported
+        instead of changing, and the files kept with the mods turned off.
 
     Raises:
         ModSetNotFoundError: no set of that name is stored.
@@ -416,6 +421,7 @@ def apply_mod_set(
         GameRunningError: the SPT server or client is running.
         OperationInProgressError: another operation holds the game directory.
         ConflictError: a change conflicted with a later mod.
+        ModFileWriteError: a file could not be kept, written or deleted.
         GitError: git failed.
     """
     plan = plan_mod_set(path, name, store_path=store_path)
@@ -427,6 +433,8 @@ def apply_mod_set(
     disabled: list[str] = []
     enabled: list[str] = []
     notices: list[str] = []
+    kept_files: list[Path] = []
+    not_put_back: list[Path] = []
     total = len(plan.disable) + len(plan.enable)
     done = 0
     for change in plan.disable:
@@ -438,6 +446,7 @@ def apply_mod_set(
         )
         result = disable_mod(path, change.name)
         _record(result.notice, change.name, disabled, notices)
+        kept_files.extend(result.kept_files)
         done += 1
     for change in plan.enable:
         _report(
@@ -448,7 +457,12 @@ def apply_mod_set(
         )
         result = enable_mod(path, change.name)
         _record(result.notice, change.name, enabled, notices)
+        not_put_back.extend(result.kept_files)
         done += 1
+    # A mod turned on later may use the folder and have brought them back.
+    waiting = [file for file in not_put_back if not os.path.lexists(path / file)]
+    if waiting:
+        notices.append(not_put_back_message(waiting))
     _report(progress, ModSetStep.DONE, 100, "The mod set is applied")
     return ModSetApplyResult(
         name=plan.name,
@@ -456,6 +470,7 @@ def apply_mod_set(
         disabled=disabled,
         missing=missing,
         notices=notices,
+        kept_files=[file for file in kept_files if not os.path.lexists(path / file)],
     )
 
 

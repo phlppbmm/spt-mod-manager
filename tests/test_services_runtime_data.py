@@ -5,8 +5,9 @@ An active mod's own directory (a top-level directory under
 the mod's recorded files live in) may contain untracked files the mod itself
 wrote while the game ran. Those files are "runtime data": ``status()`` leaves
 them out of the report entirely, they never block install/remove/disable/
-enable, are never snapshotted, and are deleted together with the mod on
-``remove_mod``/``disable_mod``. A directory no active mod owns is still a
+enable, and leave the folder together with the mod on ``remove_mod``/
+``disable_mod``, which keep them for when the mod comes back (see
+``test_kept_files``). A directory no active mod owns is still a
 manual-mod blocker; a modified *tracked* file inside an owned directory is
 the mod's own settings change and is snapshotted instead of blocking.
 """
@@ -280,7 +281,7 @@ def test_runtime_data_stays_owned_after_a_snapshot_commit(
     assert services.install_from_archive(clean_repo.path, second_archive).mod.name == "Second"
 
 
-# --- remove/disable: runtime data is deleted with the mod --------------------
+# --- remove/disable: runtime data leaves the folder with the mod -------------
 
 
 @pytest.mark.parametrize(
@@ -292,13 +293,13 @@ def test_runtime_data_stays_owned_after_a_snapshot_commit(
         pytest.param(services.disable_mod, "BepInEx/patchers", id="disable_mod-patchers"),
     ],
 )
-def test_removing_or_disabling_deletes_runtime_data_and_the_now_empty_directory(
+def test_removing_or_disabling_takes_runtime_data_and_the_now_empty_directory(
     action: Callable[[Path, str], object],
     clean_repo: Repo,
     install_commit: InstallCommit,
     mod_dir: str,
 ) -> None:
-    """remove_mod and disable_mod delete tracked files and runtime data alike.
+    """remove_mod and disable_mod take tracked files and runtime data out alike.
 
     The mod's directory holds two tracked files and, next to them, a generated
     JSON file, a binary cache and two files in subdirectories the mod created
@@ -328,13 +329,14 @@ def test_removing_or_disabling_deletes_runtime_data_and_the_now_empty_directory(
     assert (clean_repo.path / mod_dir).is_dir()
 
 
-def test_enable_mod_after_disable_restores_only_the_recorded_files(
+def test_enable_mod_after_disable_restores_runtime_data_with_the_recorded_files(
     clean_repo: Repo, install_commit: InstallCommit
 ) -> None:
-    """enable_mod restores only tracked files, leaving deleted runtime data absent.
+    """enable_mod restores the mod's own files and the runtime data that left with them.
 
-    After disabling ClientMod, enable_mod restores BepInEx/plugins/ClientMod/ClientMod.dll
-    with original content but does not restore the untracked Editor.json that was deleted.
+    Disabling ClientMod takes ClientMod.dll and the untracked Editor.json out of
+    BepInEx/plugins/ClientMod; enable_mod restores both with their original content,
+    because what a mod stored while playing exists nowhere else.
     """
     install_commit(
         clean_repo,
@@ -350,7 +352,7 @@ def test_enable_mod_after_disable_restores_only_the_recorded_files(
     assert (clean_repo.path / "BepInEx/plugins/ClientMod/ClientMod.dll").read_text(
         encoding="utf-8"
     ) == "original-bytes"
-    assert not runtime_file.exists()
+    assert runtime_file.read_text(encoding="utf-8") == "generated"
 
 
 def test_remove_mod_keeps_a_second_active_mods_files_in_a_shared_directory(

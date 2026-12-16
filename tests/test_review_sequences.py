@@ -328,23 +328,32 @@ def test_edited_settings_without_a_place_in_the_new_release_are_announced(game: 
 
 
 @pytest.mark.parametrize("operation", ["disable", "remove"])
-def test_an_unreadable_file_a_mod_wrote_does_not_keep_it_in_place(
+def test_an_unreadable_file_a_mod_wrote_keeps_it_in_place_until_it_can_be_read(
     game: Path, shelf: ForgeShelf, operation: str
 ) -> None:
-    """Taking a mod out works although one of its generated files cannot be read.
+    """Taking a mod out is refused while one of its generated files cannot be read.
 
-    The file was never part of the mod, so it need not be kept for later; it
-    goes like every other generated file and leaves no folder behind.
+    Generated files are kept for when the mod comes back, and the content of
+    this one could not be. The error names the file and nothing changes; once
+    it can be read, the mod goes and leaves no folder behind.
     """
     untouched = capture(game)
     shelf.install(game, "CoolMod", "1.0.0", FIRST)
     generated = game / MODS / "CoolMod/cache/secret.bin"
     generated.parent.mkdir()
     generated.write_bytes(b"generated")
+    before = capture(game)
     generated.chmod(0o000)
 
-    through_services(game, operation, "CoolMod")
+    try:
+        with pytest.raises(ModFileWriteError, match="CoolMod/cache/secret.bin"):
+            through_services(game, operation, "CoolMod")
+    finally:
+        if generated.exists():
+            generated.chmod(0o644)
 
+    assert not capture(game).differences(before)
+    through_services(game, operation, "CoolMod")
     after = capture(game)
     assert after.files == untouched.files
     assert not after.empty_folders

@@ -21,8 +21,7 @@
 		type ManualMod,
 		type ModInfo,
 		type ModType,
-		type StatusReport,
-		type UpdateModResponse
+		type StatusReport
 	} from '$lib/api/client';
 	import {
 		categoriesOf,
@@ -66,7 +65,7 @@
 	import { setCommandMods, setSearchEnabled, setSubNav } from '$lib/shellstate';
 	import { updatableFromCatalog, type UpdateTarget } from '$lib/updateall';
 	import { cached, invalidate } from '$lib/viewcache';
-	import { warningMessages } from '$lib/warnings';
+	import { keptMessages, notPutBackMessages, warningMessages } from '$lib/warnings';
 
 	interface Props {
 		path: string;
@@ -403,14 +402,18 @@
 		gameDir: string,
 		id: BulkActionId,
 		name: string,
-		updated: UpdateModResponse[]
+		messages: string[]
 	): Promise<void> {
 		if (id === 'enable') {
-			await enableMod(gameDir, name);
+			const { kept_files } = await enableMod(gameDir, name);
+			messages.push(...notPutBackMessages(kept_files, `in the folder of ${name}`));
 		} else if (id === 'disable') {
-			await disableMod(gameDir, name);
+			const { kept_files } = await disableMod(gameDir, name);
+			messages.push(
+				...keptMessages(kept_files, `in the folder of ${name}`, 'you enable it again')
+			);
 		} else {
-			updated.push(await updateMod(gameDir, name));
+			messages.push(...warningMessages([await updateMod(gameDir, name)]));
 		}
 	}
 
@@ -450,18 +453,18 @@
 		}
 		const gameDir = path;
 		bulkError = '';
-		const updated: UpdateModResponse[] = [];
+		const messages: string[] = [];
 		try {
 			const result = await runBulk(
 				action.names,
-				(name) => runOne(gameDir, id, name, updated),
+				(name) => runOne(gameDir, id, name, messages),
 				(progress) => (bulkProgress = progress)
 			);
 			if (path === gameDir) {
 				bulkError = result.failed
 					.map((failure) => `${failure.name}: ${failure.message}`)
 					.join(' · ');
-				warnings = warningMessages(updated);
+				warnings = [...new Set(messages)];
 				selected = new Set();
 			}
 			reportChange(gameDir);

@@ -66,6 +66,7 @@ class ModSetApplyResult(CoreModel):
     disabled: list[str] = []
     missing: list[str] = []
     notices: list[str] = []
+    kept_files: list[Path] = []
 
 
 class ModSetExport(CoreModel):

@@ -22,7 +22,7 @@ import pytest
 import respx
 
 from conftest import clean_repo_at
-from fault_injection import Fault, Scenario, interrupt_halfway, problems_at_every_step
+from fault_injection import Scenario, interrupt_halfway
 from fixture_types import ClientFactory
 from game_sequences import (
     MODS,
@@ -423,42 +423,15 @@ def _lock_generated(root: Path, mode: int) -> None:
         (root / GENERATED).chmod(mode)
 
 
-@pytest.mark.timeout(180)
-@pytest.mark.parametrize("fault", [Fault.KILLED, Fault.REFUSED])
-def test_an_unreadable_generated_file_goes_or_stays_with_its_mod(
-    game: Path, shelf: ForgeShelf, tmp_path: Path, fault: Fault
-) -> None:
-    """Disabling is whole at every step, also for a file whose content nobody knows.
-
-    The file is deleted together with the mod or is still there together with
-    the mod. Left behind alone it would count as a mod somebody copied in by
-    hand, and block everything that follows.
-    """
-    shelf.install(game, "CoolMod", "1.0.0", FIRST)
-    write_files(game, {GENERATED: "generated"})
-
-    def disable(root: Path) -> None:
-        _lock_generated(root, 0o000)
-        services.disable_mod(root, "CoolMod")
-
-    def next_operation(root: Path) -> None:
-        services.disable_mod(root, "Neighbour")
-        _lock_generated(root, 0o644)
-
-    scenario = Scenario(template=game, operation=disable, follow_up=next_operation, scratch=tmp_path / "scratch")
-
-    assert not problems_at_every_step(scenario, fault)
-
-
 @pytest.mark.parametrize("operation", ["disable", "remove"])
-def test_an_unreadable_file_that_cannot_be_moved_keeps_the_mod_in_place(
+def test_an_unreadable_file_in_a_closed_folder_keeps_the_mod_in_place(
     game: Path, shelf: ForgeShelf, operation: str
 ) -> None:
     """The operation fails naming the file, and everything is as before.
 
     The folder holding the file takes no change either. Reporting success
-    would leave the file behind without its mod. With the folder open again the
-    same operation works.
+    would leave the file behind without its mod. With the folder open and the
+    file readable again the same operation works.
     """
     shelf.install(game, "CoolMod", "1.0.0", FIRST)
     write_files(game, {GENERATED: "generated"})
@@ -475,7 +448,6 @@ def test_an_unreadable_file_that_cannot_be_moved_keeps_the_mod_in_place(
         _lock_generated(game, 0o644)
 
     assert not capture(game).differences(before)
-    _lock_generated(game, 0o000)
     through_services(game, operation, "CoolMod")
     assert files_below(game, "CoolMod") == set()
 

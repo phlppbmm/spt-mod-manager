@@ -1113,6 +1113,11 @@ export interface components {
              * @default []
              */
             notices: string[];
+            /**
+             * Kept Files
+             * @default []
+             */
+            kept_files: string[];
             /** Operation Id */
             operation_id: string;
         };
@@ -2989,6 +2994,11 @@ export interface components {
              */
             warnings: string[];
             cleanup?: components["schemas"]["CleanupResult"] | null;
+            /**
+             * Kept Files
+             * @default []
+             */
+            kept_files: string[];
         };
         /**
          * RenameModSetRequest
@@ -3526,6 +3536,11 @@ export interface components {
              * @default
              */
             notice: string;
+            /**
+             * Kept Files
+             * @default []
+             */
+            kept_files: string[];
         };
         /**
          * UntouchedResidue

@@ -89,6 +89,11 @@ def ensure_reachable(root: Path, files: Iterable[Path]) -> None:
             continue
 
 
+def folded(path: Path) -> str:
+    """Return ``path`` as text that is the same in every casing."""
+    return path.as_posix().casefold()
+
+
 def shown_name(path: Path) -> str:
     """Return ``path`` as text every output can hold, whatever its name is."""
     return path.as_posix().encode("utf-8", "replace").decode()

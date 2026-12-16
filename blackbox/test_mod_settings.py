@@ -184,12 +184,13 @@ def test_a_player_config_survives_removing_the_mod(played: Played) -> None:
     played.check(played.bare.with_files({_PLAYER_CONFIG: b"[General]\nRange = 9\n"}), "1.0.0", "removed")
 
 
-def test_files_a_mod_writes_while_playing_go_with_the_mod(played: Played) -> None:
-    """Let both mods write files of their own, then update, disable and enable one.
+def test_files_a_mod_writes_while_playing_go_and_come_back_with_the_mod(played: Played) -> None:
+    """Let both mods write files of their own, then disable, enable and update one.
 
-    Such files are nobody's manual install, so nothing is pending. An update
-    keeps them, disabling takes them away so the folder is not loaded as a
-    broken mod, and the other mod keeps its own all along.
+    Such files are nobody's manual install, so nothing is pending. Disabling
+    takes them away so the folder is not loaded as a broken mod, enabling
+    brings them back, an update keeps them, and the other mod keeps its own
+    all along.
     """
     cache = {played.installed(played.mod.server("cache/state.json")): b"{}"}
     cache[played.installed(played.mod.client("log.txt"))] = b"log"
@@ -203,10 +204,8 @@ def test_files_a_mod_writes_while_playing_go_with_the_mod(played: Played) -> Non
     played.operations.disable("BigMap").expect_success()
     played.check(bare, "1.0.0", "disabled")
     played.operations.enable("BigMap").expect_success()
-    played.check(bare.with_files(played.mod.installed(layout)), "1.0.0", "enabled")
+    played.check(bare.with_files({**played.mod.installed(layout), **cache}), "1.0.0", "enabled")
 
-    for path, content in cache.items():
-        played.write(path, content)
     update = played.mod.evolve("1.1.0", write={played.mod.server("new.json"): b"new"})
     played.forge.publish_version(played.listing, "1.1.0", update.archive())
     played.operations.update("BigMap").expect_success()

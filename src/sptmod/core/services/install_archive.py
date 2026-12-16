@@ -51,6 +51,7 @@ from sptmod.core.modmeta import (
     read_package_json,
 )
 from sptmod.core.ownership import Ledger, handover_trailers, present_ledger
+from sptmod.core.records import folded
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
@@ -63,6 +64,7 @@ from sptmod.core.services.common import (
     report_step,
     resolve_active_mod,
 )
+from sptmod.core.services.kept_files import plan_return, report_not_put_back
 from sptmod.core.services.removal import Removal, plan_removal, secure_unmanaged
 from sptmod.core.services.state import (
     check_installable,
@@ -82,7 +84,8 @@ class InstallResult:
     """Outcome of :func:`install_from_archive`.
 
     ``warnings`` holds the non-blocking findings of the conflict checks,
-    including the ones ``force`` downgraded from errors.
+    including the ones ``force`` downgraded from errors, and names the files
+    kept of an earlier installation that could not be put back.
     """
 
     mod: ModInfo
@@ -149,6 +152,9 @@ def install_from_archive(
         ``Mod-State: installed`` and ``Mod-Source`` set to the archive file
         name, or to ``source`` where the caller passes one: the Forge release
         link for a Forge install, the project folder for a local one.
+
+    Files the player or the game had created in a folder the mod uses come back
+    without being recorded, whichever mod they were kept with.
 
     An install that fails leaves the game directory as it was, overwritten
     files included.
@@ -227,7 +233,7 @@ def install_archive(
             report_step(
                 progress, InstallStep.CONFLICTS, "checking conflicts and dependencies"
             )
-            removal = _plan_replacement(repo, game_layout, ledger, options.replaces)
+            removal = _plan_replacement(repo, game_layout, ledger, options.replaces, layout.files)
             warnings = _check_install_conflicts(
                 repo, ledger, layout, meta, options, removal
             )
@@ -254,9 +260,9 @@ def install_archive(
             )
             files = record_files(repo, layout_sources(layout))
             secured = secure_unmanaged(
-                repo, game_layout, ledger, meta.name, files, () if removal is None else removal.runtime_data
+                repo, game_layout, ledger, meta.name, files, () if removal is None else removal.kept
             )
-            before = [*([removal.step] if removal else []), *([secured] if secured else [])]
+            before = [*(removal.steps if removal else []), *([secured] if secured else [])]
             install = Step(
                 message=f"mod: {meta.name} {meta.version}",
                 trailers={
@@ -270,11 +276,13 @@ def install_archive(
                 },
                 changes=files,
             )
+            returning = plan_return(repo, game_layout, ledger, meta.name, [*before, install], removal)
             commit_hash = apply_change(
                 repo,
                 f"installing {meta.name}",
-                [*before, install],
-                discard=[] if removal is None else removal.runtime_data,
+                returning.steps,
+                discard=[] if removal is None else list(removal.kept),
+                unrecorded=returning.unrecorded,
                 emptied=[] if removal is None else removal.folders,
                 present=ledger,
             )[-1]
@@ -288,19 +296,23 @@ def install_archive(
     return InstallResult(
         mod=replace(draft, commit=commit_hash, date=committed.date),
         files=list(layout.files),
-        warnings=[*warnings, *report_settings_left_out(layout.settings)],
+        warnings=[
+            *warnings,
+            *report_settings_left_out(layout.settings),
+            *report_not_put_back(meta.name, returning.still_kept),
+        ],
     )
 
 
 def _plan_replacement(
-    repo: Repo, game_layout: GameLayout, ledger: Ledger, replaces: str
+    repo: Repo, game_layout: GameLayout, ledger: Ledger, replaces: str, files: Sequence[Path]
 ) -> Removal | None:
-    """Return how the mod ``replaces`` goes, or ``None`` when none is replaced."""
+    """Return how the mod ``replaces`` makes way for ``files``, or ``None`` when none is replaced."""
     if not replaces:
         return None
     same = [known for known in mods_in(ledger.commits) if known.name == replaces]
     mod = resolve_active_mod(same, replaces)
-    return plan_removal(repo, game_layout, ledger, mod, ModState.REMOVED)
+    return plan_removal(repo, game_layout, ledger, mod, ModState.REMOVED, files)
 
 
 def _check_install_conflicts(
@@ -318,7 +330,7 @@ def _check_install_conflicts(
     findings raise ``ConflictError`` for file and DLL problems and
     ``DependencyError`` for dependency problems; both carry the complete list
     of findings, warnings included. A mod that is replaced by this install,
-    and every file that goes with it, is no finding. Neither is an unedited
+    and every file that is or goes with it, is no finding. Neither is an unedited
     file an earlier installation of the same mod left behind.
     """
     mods = mods_in(ledger.commits)
@@ -328,13 +340,19 @@ def _check_install_conflicts(
         if mod.state in ACTIVE_STATES and mod.name != options.replaces
     ]
     leaving: set[Path] = set()
+    going: set[str] = set()
+    staying: list[Path] = []
     if removal is not None:
-        leaving = {*removal.step.changes, *removal.runtime_data}
+        leaving = set(removal.steps[-1].changes)
+        staying = removal.staying
+        going = {folded(file) for file in removal.kept}
     is_back = all(mod.name != meta.name for mod in active)
     file_findings = [
         finding
         for finding in check_file_conflicts(repo, layout.files, ledger)
         if finding.path not in leaving
+        and finding.path not in staying
+        and not (finding.path and folded(finding.path) in going)
         and not (is_back and finding.mod == meta.name and finding.path and ledger.is_as_delivered(finding.path))
     ]
     findings = apply_force(

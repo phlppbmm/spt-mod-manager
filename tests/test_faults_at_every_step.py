@@ -23,11 +23,18 @@ import pytest
 import respx
 
 from conftest import clean_repo_at
-from fault_injection import Fault, Operation, Scenario, problems_at_every_step, problems_settling_twice
+from fault_injection import (
+    Fault,
+    Operation,
+    Scenario,
+    problems_at_every_step,
+    problems_settling_twice,
+    settled_states,
+)
 from fixture_types import ClientFactory, MakeArchive
 from fixtures_spt import SptReleaseSource, write_client_exe, write_loader_and_core
 from forge_install_env import dep_node, echo_dependencies, mock_download, seed_target
-from game_sequences import MODS, PLUGINS, ForgeShelf, mod_archive, write_files
+from game_sequences import MODS, PLUGINS, Files, ForgeShelf, mod_archive, write_files
 from localsource_builds import write_build
 from pe_builder import build_synthetic_exe
 from profile_cleanup_corpus import MOD_ITEM_ID, OTHER_ITEM_ID
@@ -39,6 +46,11 @@ pytestmark = pytest.mark.timeout(180)
 ITEMS = json.dumps({MOD_ITEM_ID: {"_id": MOD_ITEM_ID, "_name": "item"}})
 SETTINGS = f"{MODS}/CoolMod/config.json"
 SHARED = f"{PLUGINS}/Neighbour/neighbour.dll"
+# What CoolMod and its player wrote while playing and nobody ever recorded.
+GENERATED: Files = {
+    f"{MODS}/CoolMod/cache/generated.bin": b"written while\x00playing\r\n",
+    f"{MODS}/CoolMod/Presets/mein Größtes.json": "hours of work",
+}
 FIRST = {
     f"{MODS}/CoolMod/mod.js": "code of 1.0.0",
     f"{MODS}/CoolMod/db/templates/items.json": ITEMS,
@@ -137,7 +149,7 @@ def _with_cool_mod(shop: Workshop, *, updated: bool) -> None:
     shop.shelf.install(shop.root, "CoolMod", "1.0.0", FIRST)
     if updated:
         shop.shelf.upgrade(shop.root, "CoolMod", "2.0.0", SECOND)
-    write_files(shop.root, {f"{MODS}/CoolMod/cache/generated.bin": b"written while playing"})
+    write_files(shop.root, GENERATED)
     _play(shop.root, "SPT/user", "second")
 
 
@@ -222,6 +234,15 @@ def _enable(shop: Workshop) -> Operation:
     return lambda root: services.enable_mod(root, "CoolMod")
 
 
+def _install_again(shop: Workshop) -> Operation:
+    """Install a mod that was removed, whose player had files next to it."""
+    _with_cool_mod(shop, updated=False)
+    services.remove_mod(shop.root, "CoolMod", force=True)
+    _play(shop.root, "SPT/user", "third")
+    archive = mod_archive(shop.work / "mods", "CoolMod", "1.0.0", FIRST)
+    return lambda root: services.install_from_archive(root, archive)
+
+
 def _clean_profile(shop: Workshop) -> Operation:
     """Clean two player profiles of a mod that stays installed."""
     _with_cool_mod(shop, updated=False)
@@ -278,6 +299,7 @@ SCENARIOS: dict[str, Callable[[Workshop], Operation]] = {
     "remove": _remove,
     "remove-and-clean": _remove_and_clean,
     "enable": _enable,
+    "install-again": _install_again,
     "clean-profile": _clean_profile,
     "local-rebuild": _local_rebuild,
     "spt-change": _spt_change,
@@ -309,7 +331,23 @@ def test_a_fault_at_any_step_leaves_the_old_or_the_new_state(workshop: Workshop,
     assert problems_at_every_step(_prepared(workshop, name), fault) == []
 
 
-@pytest.mark.parametrize("name", ["update", "disable", "spt-change"])
+@pytest.mark.parametrize(
+    ("name", "there"),
+    [("disable", False), ("remove", False), ("remove-and-clean", False), ("enable", True), ("install-again", True)],
+)
+def test_the_complete_states_hold_the_files_of_the_player(workshop: Workshop, name: str, there: bool) -> None:
+    """The new state the faults are judged by has the generated files exactly while the mod is in.
+
+    Without this, an operation that always loses them would count as whole at
+    every step, because old and new are whatever the operation makes of them.
+    """
+    _, new = settled_states(_prepared(workshop, name))
+
+    assert (new.files.keys() & GENERATED.keys() == GENERATED.keys()) is there
+    assert bool(new.files.keys() & GENERATED.keys()) is there
+
+
+@pytest.mark.parametrize("name", ["update", "disable", "enable", "spt-change"])
 def test_settling_an_interrupted_operation_can_be_interrupted_itself(workshop: Workshop, name: str) -> None:
     """Killed halfway and killed again while settling, the folder still ends whole.
 

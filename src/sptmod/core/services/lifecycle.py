@@ -25,7 +25,7 @@ from sptmod.core.modmeta import (
     build_trailers,
 )
 from sptmod.core.ownership import Ledger, handover_trailers, last_active_ledger, present_ledger
-from sptmod.core.records import TreeEntry
+from sptmod.core.records import Tree, TreeEntry
 from sptmod.core.repo import Repo
 from sptmod.core.services.adoption import adoption_step, adoption_target, describe_adoption
 from sptmod.core.services.common import (
@@ -33,6 +33,7 @@ from sptmod.core.services.common import (
     resolve_active_mod,
     resolve_present_mod,
 )
+from sptmod.core.services.kept_files import plan_return
 from sptmod.core.services.profiles import (
     CleanupResult,
     PreparedCleanup,
@@ -60,6 +61,8 @@ class RemoveResult:
     ``warnings`` holds db file read/parse errors from ID collection, each
     naming the file and the error. ``cleanup`` reports the profile cleanup
     that ran with the removal, and is absent when none was asked for.
+    ``kept_files`` are the files the player or the game created in the folder
+    of the mod; they left it too and come back when a mod uses it again.
     """
 
     name: str
@@ -67,6 +70,7 @@ class RemoveResult:
     files: list[Path] = field(default_factory=list[Path])
     warnings: list[str] = field(default_factory=list[str])
     cleanup: CleanupResult | None = None
+    kept_files: list[Path] = field(default_factory=list[Path])
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,10 @@ class ToggleResult:
 
     A no-op leaves ``commit`` and ``files`` empty and explains itself in
     ``notice``; ``state`` then holds the state the mod already had.
+    ``kept_files`` are files the player or the game created in the folder of
+    the mod that are kept, but not in the game folder: after disabling the ones
+    that left with the mod, after enabling the ones whose folder is not there
+    any more.
     """
 
     name: str
@@ -82,6 +90,7 @@ class ToggleResult:
     commit: str = ""
     files: list[Path] = field(default_factory=list[Path])
     notice: str = ""
+    kept_files: list[Path] = field(default_factory=list[Path])
 
 
 @dataclass(frozen=True)
@@ -98,9 +107,11 @@ def remove_mod(
     """Remove the active mod ``name`` from the game directory at ``path``.
 
     Checks the player profiles for residue of the mod, then deletes every file
-    the mod owns, whichever of its versions brought it, together with what it
-    wrote itself while the game ran. Files it was written over come back. The
-    commit carries the trailers ``Mod: <name>`` and ``Mod-State: removed``.
+    the mod owns, whichever of its versions brought it. Files it was written
+    over come back. The commit carries the trailers ``Mod: <name>`` and
+    ``Mod-State: removed``. Files the player or the game created in its folder
+    go as well; a commit in front of it keeps them, and they come back when a
+    mod using that folder is installed or enabled.
     When a later mod provides files of this one, nothing is changed and the
     error lists those files and mods.
 
@@ -130,8 +141,9 @@ def remove_mod(
             neither ``force`` nor ``clean_profiles`` is set.
         DirtyTreeError: the working tree has uncommitted or untracked changes.
         GameRunningError: the SPT server or client is running.
-        ModFileWriteError: a profile could not be backed up, or a file could
-            not be written or deleted; nothing has changed then.
+        ModFileWriteError: a profile could not be backed up, a file to keep
+            cannot be read, or a file could not be written or deleted; nothing
+            has changed then.
         ConflictError: a later mod provides files of this one; names them and
             the mods providing them.
         GitError: git failed.
@@ -152,8 +164,8 @@ def remove_mod(
             repo,
             f"removing {mod.name}",
             prepared or PreparedCleanup(CleanupResult(mod=mod.name)),
-            [removal.step],
-            discard=removal.runtime_data,
+            removal.steps,
+            discard=list(removal.kept),
             emptied=removal.folders,
             present=ledger,
         )
@@ -161,9 +173,10 @@ def remove_mod(
     return RemoveResult(
         name=mod.name,
         commit=commits[-1],
-        files=[mod_file.path for mod_file in repo.show_files(commits[-1])],
+        files=_without_kept(repo, commits[-1], removal.kept),
         warnings=warnings,
         cleanup=done if clean_profiles else None,
+        kept_files=list(removal.kept),
     )
 
 
@@ -172,8 +185,9 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
 
     Deletes the files of the mod the way :func:`remove_mod` does, with the
     trailers ``Mod: <name>`` and ``Mod-State: disabled``; the history keeps
-    them for :func:`enable_mod`. There is no ``.disabled``
-    folder; the state of a mod is the state of its youngest commit.
+    them for :func:`enable_mod`, and also the files the player or the game
+    created in its folder. There is no ``.disabled`` folder; the state of a mod
+    is the state of its youngest commit.
 
     A mod that is not active is left untouched and reported as a no-op through
     ``notice``.
@@ -186,7 +200,8 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
         GameRunningError: the SPT server or client is running.
         ConflictError: a later mod provides files of this one; names them and
             the mods providing them.
-        ModFileWriteError: a file could not be deleted; nothing has changed.
+        ModFileWriteError: a file to keep cannot be read, or a file could not
+            be deleted; nothing has changed.
         GitError: git failed.
     """
     repo = Repo(path)
@@ -205,8 +220,8 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
         commit_hash = apply_change(
             repo,
             f"disabling {mod.name}",
-            [removal.step],
-            discard=removal.runtime_data,
+            removal.steps,
+            discard=list(removal.kept),
             emptied=removal.folders,
             present=ledger,
         )[-1]
@@ -215,7 +230,8 @@ def disable_mod(path: Path, name: str) -> ToggleResult:
         name=mod.name,
         state=ModState.DISABLED,
         commit=commit_hash,
-        files=[mod_file.path for mod_file in repo.show_files(commit_hash)],
+        files=_without_kept(repo, commit_hash, removal.kept),
+        kept_files=list(removal.kept),
     )
 
 
@@ -225,7 +241,9 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
     Puts every file the mod owned when it was disabled back with the content it
     had then, edited settings included, so the version the mod was last updated
     to returns. The commit carries the full trailer set with
-    ``Mod-State: enabled``.
+    ``Mod-State: enabled``. Files the player or the game had created come back
+    without being recorded, next to whatever is in their place by now, when the
+    mod uses their folder; the others stay kept.
 
     A mod that is not disabled is left untouched and reported as a no-op
     through ``notice``.
@@ -254,21 +272,18 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
         now = present_ledger(repo, detect_layout(path), ensure_installable(repo, commits))
 
         files = _files_to_restore(repo, now, mod)
+        step = Step(
+            message=f"mod: {mod.name} {mod.version}",
+            trailers={
+                **build_trailers(replace(mod, state=ModState.ENABLED)),
+                **handover_trailers(now, mod.name, files),
+            },
+            # Files an older version left behind make way.
+            changes={**dict.fromkeys(now.owned(mod.name)), **files},
+        )
+        returning = plan_return(repo, detect_layout(path), now, mod.name, [step])
         commit_hash = apply_change(
-            repo,
-            f"enabling {mod.name}",
-            [
-                Step(
-                    message=f"mod: {mod.name} {mod.version}",
-                    trailers={
-                        **build_trailers(replace(mod, state=ModState.ENABLED)),
-                        **handover_trailers(now, mod.name, files),
-                    },
-                    # Files an older version left behind make way.
-                    changes={**dict.fromkeys(now.owned(mod.name)), **files},
-                )
-            ],
-            present=now,
+            repo, f"enabling {mod.name}", returning.steps, unrecorded=returning.unrecorded, present=now
         )[-1]
 
     return ToggleResult(
@@ -276,6 +291,7 @@ def enable_mod(path: Path, name: str) -> ToggleResult:
         state=ModState.ENABLED,
         commit=commit_hash,
         files=[mod_file.path for mod_file in repo.show_files(commit_hash)],
+        kept_files=returning.still_kept,
     )
 
 
@@ -346,6 +362,11 @@ def adopt_mod(
     return AdoptResult(
         mod=replace(draft, commit=commit_hash, date=repo.commit_info(commit_hash).date), files=list(files)
     )
+
+
+def _without_kept(repo: Repo, commit: str, kept: Tree) -> list[Path]:
+    """Return the files ``commit`` changed besides the ones it names as ``kept``."""
+    return [mod_file.path for mod_file in repo.show_files(commit) if mod_file.path not in kept]
 
 
 def _files_to_restore(repo: Repo, now: Ledger, mod: ModInfo) -> dict[Path, TreeEntry]:

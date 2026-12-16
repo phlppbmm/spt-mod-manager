@@ -231,6 +231,7 @@ class RemoveResult(CoreModel):
     files: list[Path] = []
     warnings: list[str] = []
     cleanup: CleanupResult | None = None
+    kept_files: list[Path] = []
 
 
 class ToggleResult(CoreModel):
@@ -241,6 +242,7 @@ class ToggleResult(CoreModel):
     commit: str = ""
     files: list[Path] = []
     notice: str = ""
+    kept_files: list[Path] = []
 
 
 class AdoptResult(CoreModel):

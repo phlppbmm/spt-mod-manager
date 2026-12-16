@@ -176,7 +176,7 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 | `restore-setup [--yes]` | Go back to the state at setup: mods, settings, profiles and SPT itself. Names what goes, changes and comes back, then asks. Records the present state first and copies changed profiles into the game's backups folder. Not available for folders set up by an older version; nothing earlier than the setup can be restored. |
 | `list [--all]` | Active mods from git log via `Mod:` trailer: name, version, type, SPT constraint, state, date, short hash. `--all` includes disabled and removed. |
 | `files NAME` | Files in mod's install commit. |
-| `remove NAME [--force] [--yes]` | Profile check (§7), then delete every file the mod owns, whichever of its versions brought it, in one commit. Files it was written over come back. A file another mod was written over with different content: abort cleanly, report blocking mod. Untracked files the mod wrote are deleted (runtime data). |
+| `remove NAME [--force] [--yes]` | Profile check (§7), then delete every file the mod owns, whichever of its versions brought it, in one commit. Files it was written over come back. A file another mod was written over with different content: abort cleanly, report blocking mod. Untracked files in its folder (runtime data) are kept and come back when a mod uses that folder again. |
 | `disable NAME` / `enable NAME` | **disable** = delete the mod's files as `remove` does, with `Mod-State: disabled` trailer. **enable** = put back the files the mod owned when it was disabled (current version, edited settings included), with the full trailer set and `Mod-State: enabled`. No `.disabled/` folder; all state in history. Mod state = youngest commit carrying its `Mod:` trailer. |
 | `adopt PATH [--name] [--version]` | Register an existing mod folder or file as an install commit. Metadata from `package.json`, else the folder or file name and the version resource of the main DLL, else version `0.0.0`; `--name`/`--version` win. A name already in use gets ` (client)` or ` (server)`, then a number. Refused with the reason: developer copies with a `.git`, links, unreadable files, names git cannot record. |
 | `status` | Interpret `git status --short`: changed profiles/configs (normal post-game, hint to `snapshot`), files under mod paths no mod accounts for ("manually installed", suggest adopt). |
@@ -347,8 +347,9 @@ version in range? If missing: warn with list, abort unless `--force`.
 (modified tracked files, changed profiles/configs), commit them with
 message "automatic snapshot before changing mods". Untracked files under
 mod paths ("runtime data" written by the mod at runtime) are ignored —
-they never block and never snapshot. `remove` and `disable` delete them
-together with the mod (else the directory would resurface as foreign). Mods
+they never block. `remove` and `disable` take them out together with the mod
+(else the directory would resurface as foreign) and keep them for when it
+comes back. Mods
 that were there at setup and were not adopted do not block; mods copied in by
 hand later do, until they are adopted or moved away.
 

@@ -28,7 +28,7 @@
 	import { beginRow, reportChange } from '$lib/operations';
 	import { rowKey } from '$lib/rownav';
 	import { loadThumbnail } from '$lib/thumbnails';
-	import { warningMessages } from '$lib/warnings';
+	import { keptMessages, notPutBackMessages, warningMessages } from '$lib/warnings';
 
 	interface Props {
 		path: string;
@@ -264,6 +264,33 @@
 		});
 	}
 
+	async function enable(): Promise<void> {
+		const gameDir = path;
+		const name = installedName();
+		const result = await enableMod(gameDir, name);
+		onwarnings(gameDir, notPutBackMessages(result.kept_files, `in the folder of ${name}`));
+	}
+
+	async function disable(): Promise<void> {
+		const gameDir = path;
+		const name = installedName();
+		const result = await disableMod(gameDir, name);
+		onwarnings(
+			gameDir,
+			keptMessages(result.kept_files, `in the folder of ${name}`, 'you enable it again')
+		);
+	}
+
+	async function remove(force: boolean, clean: boolean): Promise<void> {
+		const gameDir = path;
+		const name = installedName();
+		const result = await removeMod(gameDir, name, force, clean);
+		onwarnings(
+			gameDir,
+			keptMessages(result.kept_files, `in the folder of ${name}`, 'you install it again')
+		);
+	}
+
 	function installedName(): string {
 		return installed?.name ?? entry.mod.name;
 	}
@@ -448,7 +475,7 @@
 				type="button"
 				class="btn-sm"
 				disabled={locked || busy}
-				onclick={() => void perform(() => enableMod(path, installedName()), false, null)}
+				onclick={() => void perform(enable, false, null)}
 			>
 				Enable
 			</button>
@@ -471,7 +498,7 @@
 						<button
 							type="button"
 							disabled={locked || busy}
-							onclick={() => void perform(() => disableMod(path, installedName()), false, null)}
+							onclick={() => void perform(disable, false, null)}
 						>
 							Disable
 						</button>
@@ -482,7 +509,7 @@
 						<button
 							type="button"
 							disabled={locked || busy}
-							onclick={() => void perform(() => enableMod(path, installedName()), false, null)}
+							onclick={() => void perform(enable, false, null)}
 						>
 							Enable
 						</button>
@@ -604,12 +631,12 @@
 					confirmation = null;
 					if (kind === 'remove') {
 						void perform(
-							(force) => removeMod(path, installedName(), force, clean),
+							(force) => remove(force, clean),
 							false,
 							'Remove anyway'
 						);
 					} else {
-						void perform(() => disableMod(path, installedName()), false, null);
+						void perform(disable, false, null);
 					}
 				}}
 			>

@@ -5,7 +5,6 @@ a launch from sptmod runs the game the same way.
 """
 
 import json
-import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -13,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from sptmod.core.child_environment import child_environment
 from sptmod.core.errors import LaunchError, LauncherSettingsError
 from sptmod.core.game_dir import GameLayout
 from sptmod.core.launch.process import process_ref, spawn_detached
@@ -90,7 +90,7 @@ def spawn_server(layout: GameLayout) -> ProcessRef:
         layout.root,
         f"Starting the SPT server: {binary} (working directory {working_dir}).",
     )
-    return process_ref(spawn_detached([str(binary)], working_dir, dict(os.environ)))
+    return process_ref(spawn_detached([str(binary)], working_dir, child_environment()))
 
 
 def spawn_client(layout: GameLayout, profile_id: str, base_url: str) -> ProcessRef:
@@ -108,7 +108,7 @@ def spawn_client(layout: GameLayout, profile_id: str, base_url: str) -> ProcessR
         windows_argv = [str(executable), *arguments]
         log(layout.root, f"Starting the game: {_redacted_command(windows_argv)}.")
         return process_ref(
-            spawn_detached(windows_argv, layout.root, dict(os.environ))
+            spawn_detached(windows_argv, layout.root, child_environment())
         )
     settings = _linux_settings(layout)
     # The official launcher points Wine at the ``pfx`` directory inside the prefix folder.
@@ -137,7 +137,7 @@ def spawn_client(layout: GameLayout, profile_id: str, base_url: str) -> ProcessR
     )
     with log_stream(layout.root) as stderr:
         process = spawn_detached(
-            argv, layout.root, dict(os.environ) | assigned, stderr=stderr
+            argv, layout.root, child_environment() | assigned, stderr=stderr
         )
     _refuse_failed_client(process, layout.root)
     return process_ref(process)
@@ -235,6 +235,6 @@ def spawn_watcher(path: Path) -> ProcessRef:
     """Start the process that waits for the game to close."""
     return process_ref(
         spawn_detached(
-            [sys.executable, "-m", "sptmod.watch", str(path)], path, dict(os.environ)
+            [sys.executable, "-m", "sptmod.watch", str(path)], path, child_environment()
         )
     )

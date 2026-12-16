@@ -328,7 +328,6 @@ def test_an_incomplete_mod_set_starts_nothing(launchable: LaunchScenario, tmp_pa
     "library_path",
     [pytest.param(None, id="user-has-none"), pytest.param("/opt/player/lib", id="user-has-one")],
 )
-@known_packaged_bug("3z3", "git, server and umu get the library path and the variables of the packaged build")
 def test_started_programs_get_the_environment_of_the_player(
     launchable: LaunchScenario, environment: IsolatedEnvironment, library_path: str | None
 ) -> None:

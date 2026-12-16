@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from sptmod.core.child_environment import child_environment
 from sptmod.core.errors import (
     GitError,
     GitMissingError,
@@ -119,7 +120,7 @@ def _git_runs() -> bool:
     if shutil.which("git") is None:
         return False
     try:
-        probe = subprocess.run(["git", "--version"], capture_output=True, check=False)
+        probe = subprocess.run(["git", "--version"], capture_output=True, env=child_environment(), check=False)
     except OSError:
         return False
     return probe.returncode == 0
@@ -453,7 +454,7 @@ class ObjectStore:
         root = self.path.absolute()
         environment = {
             name: value
-            for name, value in os.environ.items()
+            for name, value in child_environment().items()
             if not name.upper().startswith("GIT_") or name in _INHERITED_GIT_VARIABLES
         }
         environment["GIT_OPTIONAL_LOCKS"] = "0"

@@ -43,6 +43,7 @@ src/sptmod/
       state.py          the launch state file and the launch log of a game directory
       status.py         what of an installation runs, and closing it again
       process.py        starting, finding and closing the processes of a launch
+    child_environment.py  the player's own environment for every started program
     sptserver.py        SPT launcher API of this machine or a Fika host (address, ping, profiles, login)
     repo.py             THE git layer; the ONLY module allowed to use subprocess
     records.py          what the history records: file entries, commits, trailer text
@@ -213,6 +214,11 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
 - `subprocess` only in `core/repo.py` (git operations, always captured and
   waited) and `core/launch/` (detached game/server processes that outlive the
   call) — one area per concern.
+- Every started program gets its environment from `core/child_environment.py`.
+  The packaged app runs with library and search paths pointing at its own
+  bundle (PyInstaller, and the AppImage launcher on top of it), which break git,
+  the server and umu. They see the player's own values instead. From source the
+  environment is passed on unchanged.
 - `httpx` only in `core/forge/client.py` (read-only Forge API with throttling),
   `core/sptserver.py` (an SPT server — this machine's or a Fika host's — with a
   self-signed cert and zlib bodies) and `core/sptrelease/client.py` (the SPT

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from fixture_types import MakeArchive
+from fixtures_spt import SptReleaseSource
 from game_sequences import PLUGINS, git, managed_files, mod_archive, write_files
 from introduction import RefusedError, active_mods, adopt_one, call, is_plain, plan_return, return_to_setup, set_up
 from modded_installations import reopen_folders
@@ -21,9 +23,11 @@ from spt_installation import (
     SERIES_4_1,
     SERIES_5_0,
     Series,
+    apply_release,
     build_installation,
     record_before_spt5,
     start_spt5_once,
+    undo_by_service,
     update_outside,
 )
 from sptmod.core import services
@@ -423,3 +427,99 @@ def test_a_switched_off_part_of_spt_the_player_put_back_stops_nothing(game: Path
     _install(game, tmp_path)
 
     assert _recorded(game) >= SPT_CLIENT_FILES
+
+
+def _program(root: Path) -> dict[str, bytes]:
+    """Return the files of SPT in the folder, whatever version each is of."""
+    layout = detect_layout(root)
+    files = managed_files(root).items()
+    return {path: content for path, (content, _) in files if is_game_program_path(Path(path), layout)}
+
+
+def _is_refused(root: Path) -> bool:
+    """Return whether going back to the setup is refused, the plan saying the same as the attempt.
+
+    The reason names the version to change back to, and nothing is changed.
+    """
+    before, recorded = managed_files(root), _subjects(root)
+    plan = plan_return(root)
+    if plan.available:
+        return False
+    with pytest.raises(RefusedError) as refusal:
+        return_to_setup(root)
+    assert str(refusal.value) == plan.reason
+    assert is_plain(plan.reason) and SERIES_5_0.installed in plan.reason
+    assert (managed_files(root), _subjects(root)) == (before, recorded)
+    return True
+
+
+def test_a_setup_that_missed_files_is_not_mixed_with_an_update_by_sptmod(
+    game: Path, spt_release_source: SptReleaseSource, make_archive: MakeArchive
+) -> None:
+    """The loader of the new version would stay with the server of the old one.
+
+    Undoing the update first brings both back, and then the return works.
+    """
+    record_before_spt5(game)
+    before = _program(game)
+    apply_release(spt_release_source, make_archive, game, SERIES_5_0, SERIES_5_0.newer)
+
+    assert _is_refused(game)
+
+    assert undo_by_service(game) == f"went back to {SERIES_5_0.installed}"
+    return_to_setup(game)
+    assert _program(game) == before
+
+
+@pytest.mark.parametrize("is_recorded", [False, True], ids=["not-noticed-yet", "recorded"])
+def test_a_setup_that_missed_files_is_not_mixed_with_an_update_from_outside(
+    game: Path, tmp_path: Path, spt_release_source: SptReleaseSource, make_archive: MakeArchive, is_recorded: bool
+) -> None:
+    """Nobody recorded the loader of the old version, so it cannot come back by itself.
+
+    With the old version put in place again it is there, and the return works.
+    """
+    record_before_spt5(game)
+    before = _program(game)
+    update_outside(game, SERIES_5_0, SERIES_5_0.installed, SERIES_5_0.newer)
+    if is_recorded:
+        _install(game, tmp_path)
+
+    assert _is_refused(game)
+
+    apply_release(spt_release_source, make_archive, game, SERIES_5_0, SERIES_5_0.installed)
+    return_to_setup(game)
+    assert _program(game) == before
+
+
+def test_settings_and_mods_are_no_change_of_spt_for_a_setup_that_missed_files(game: Path, tmp_path: Path) -> None:
+    """Edited settings, a deleted library and a mod over a file of SPT are taken back as ever."""
+    record_before_spt5(game)
+    before = _program(game)
+    write_files(game, {SERIES_5_0.core_config: "edited"})
+    (game / "BepInEx/core/Il2CppInterop.Runtime.dll").unlink()
+    over = mod_archive(tmp_path / "archives", "Over", "1.0.0", {f"{PLUGINS}/sptushonka/SPTushonka.Core.dll": "MZ"})
+    services.install_from_archive(game, over, force=True)
+
+    assert not _is_refused(game)
+
+    return_to_setup(game)
+    assert _program(game) == before
+
+
+def test_a_setup_that_knew_spt5_comes_back_without_what_was_missing_then(
+    game: Path, spt_release_source: SptReleaseSource, make_archive: MakeArchive
+) -> None:
+    """An antivirus program had deleted a file before the setup, so it was not there.
+
+    The update brought it; left in place it would be a file of another version.
+    """
+    (game / "version.dll").unlink()
+    set_up(game, adopt=True)
+    before = _program(game)
+    apply_release(spt_release_source, make_archive, game, SERIES_5_0, SERIES_5_0.newer)
+    assert (game / "version.dll").exists()
+
+    return_to_setup(game)
+
+    assert _program(game) == before

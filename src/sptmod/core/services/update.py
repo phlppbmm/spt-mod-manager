@@ -7,7 +7,7 @@ rather than touched.
 """
 
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -56,7 +56,7 @@ from sptmod.core.modmeta import (
     version_key,
 )
 from sptmod.core.ownership import SNAPSHOT_PREFIX, Ledger, handover_trailers, present_ledger
-from sptmod.core.records import Tree
+from sptmod.core.records import Tree, TreeChanges
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import (
     DEPENDENCY_KINDS,
@@ -66,6 +66,7 @@ from sptmod.core.services.common import (
     layout_sources,
     mods_in,
     open_catalog,
+    owning_mod_dir,
     prefixed_progress,
     report_step,
     required_spt_version,
@@ -78,7 +79,7 @@ from sptmod.core.services.install_archive import (
 from sptmod.core.services.install_forge import (
     download_entry,
 )
-from sptmod.core.services.removal import secure_unmanaged
+from sptmod.core.services.removal import plan_removal, secure_unmanaged
 from sptmod.core.services.state import (
     check_installable,
     ensure_installable,
@@ -541,10 +542,16 @@ def _apply_update(
             )
             parts = _parts(mods, mod, layout.mod_type, record_files(repo, layout_sources(layout)), game_layout)
             arriving = {file: entry for part in parts for file, entry in part.files.items()}
+            absorbed = _absorbed_entries(ledger, game_layout, mods, arriving)
             warnings = _check_update_conflicts(
-                repo, ledger, [file for file in layout.files if file in arriving], meta, parts, force
+                repo,
+                ledger,
+                [file for file in layout.files if file in arriving],
+                meta,
+                [*parts, *absorbed],
+                force,
             )
-            planned = _plan_parts(repo, game_layout, ledger, parts, candidate, meta)
+            planned = _plan_parts(repo, game_layout, ledger, parts, absorbed, candidate, meta)
             warnings.extend(planned.warnings)
             warnings.extend(report_settings_left_out(layout.settings))
             report_step(
@@ -555,7 +562,9 @@ def _apply_update(
                 InstallStep.COMMIT,
                 f"committing {mod.name} {candidate.new_version}",
             )
-            commits = apply_change(repo, f"updating {mod.name}", planned.steps, present=ledger)
+            commits = apply_change(
+                repo, f"updating {mod.name}", planned.steps, discard=planned.discard, present=ledger
+            )
 
     report_step(
         reporter,
@@ -610,13 +619,39 @@ def _parts(
     ]
 
 
+def _absorbed_entries(
+    ledger: Ledger, layout: GameLayout, mods: Sequence[ModInfo], arriving: Collection[Path]
+) -> list[_Part]:
+    """Return the entries a new version shipping ``arriving`` makes part of the updated mod.
+
+    A prepatcher put there by hand was adopted on its own, although it belongs
+    to a server mod. Its entry has nothing but that folder, and no other mod
+    came with any of its files.
+    """
+    folders = {owning_mod_dir(file, layout) for file in arriving}
+    return [
+        _Part(mod, {})
+        for mod in mods
+        if mod.state in ACTIVE_STATES
+        and not mod.forge_id
+        and (place := Path(mod.source)) in folders
+        and place.parent in layout.server_mod_dirs[1:]
+        and not ledger.covered(mod.name)
+        and all(file.is_relative_to(place) for file in ledger.owned(mod.name))
+    ]
+
+
 @dataclass(frozen=True)
 class _Plan:
-    """The steps of an update; ``own_steps`` are the positions of the ones updating a mod."""
+    """The steps of an update; ``own_steps`` are the positions of the ones updating a mod.
+
+    ``discard`` are files nobody recorded that the update replaces.
+    """
 
     steps: list[Step]
     own_steps: list[int]
     warnings: list[Conflict]
+    discard: list[Path]
 
 
 def _plan_parts(
@@ -624,24 +659,44 @@ def _plan_parts(
     layout: GameLayout,
     ledger: Ledger,
     parts: Sequence[_Part],
+    absorbed: Sequence[_Part],
     candidate: UpdateCandidate,
     meta: ModMeta,
 ) -> _Plan:
-    """Plan the update of every mod in ``parts``, after securing what it is put over."""
+    """Plan the update of every mod in ``parts``, after removing the ``absorbed`` ones and securing what is there."""
     arriving = [file for part in parts for file in part.files]
-    secured = secure_unmanaged(repo, layout, ledger, parts[0].mod.name, arriving)
-    plan = _Plan(steps=[secured] if secured else [], own_steps=[], warnings=[])
-    active = {mod.name for mod in mods_in(ledger.commits) if mod.state in ACTIVE_STATES}
+    plan = _Plan(steps=[], own_steps=[], warnings=[], discard=[])
+    for entry in absorbed:
+        removal = plan_removal(repo, layout, ledger, entry.mod, ModState.REMOVED, arriving)
+        plan.steps.extend(removal.steps)
+        plan.discard.extend(removal.kept)
+        plan.warnings.append(
+            Conflict(
+                kind="tracked-file",
+                severity="warning",
+                message=(
+                    f"{parts[0].mod.name} now comes with {entry.mod.source} itself, so the mod "
+                    f"{entry.mod.name} you had adopted from there is part of it and not listed any more"
+                ),
+                path=Path(entry.mod.source),
+                mod=entry.mod.name,
+            )
+        )
+    secured = secure_unmanaged(repo, layout, ledger, parts[0].mod.name, arriving, plan.discard)
+    plan.steps.extend([secured] if secured else [])
+    leaving = {file: content for step in plan.steps for file, content in step.changes.items()}
+    gone = {entry.mod.name for entry in absorbed}
+    active = {mod.name for mod in mods_in(ledger.commits) if mod.state in ACTIVE_STATES} - gone
     for part in parts:
         files = plan_file_update(ledger, layout, part.mod.name, part.files, active - {part.mod.name})
         plan.warnings.extend(files.warnings)
         plan.own_steps.append(len(plan.steps))
-        plan.steps.extend(_update_steps(ledger, part.mod, files, candidate, meta, secured))
+        plan.steps.extend(_update_steps(ledger, part.mod, files, candidate, meta, leaving))
     return plan
 
 
 def _update_steps(
-    ledger: Ledger, mod: ModInfo, files: FileUpdate, candidate: UpdateCandidate, meta: ModMeta, secured: Step | None
+    ledger: Ledger, mod: ModInfo, files: FileUpdate, candidate: UpdateCandidate, meta: ModMeta, leaving: TreeChanges
 ) -> list[Step]:
     """Return the step updating ``mod``, followed by the one carrying its settings over, if any."""
     draft = replace(
@@ -664,7 +719,7 @@ def _update_steps(
                     ledger,
                     mod.name,
                     files.changes,
-                    leaving=secured.changes if secured else None,
+                    leaving=leaving,
                     dropped=files.dropped,
                 ),
             },

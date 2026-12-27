@@ -619,6 +619,9 @@ managed, whatever `adopt` says; one odd mod never ends the setup.
 `adopt_mod` takes a mod folder or a loose file below the server mods,
 `BepInEx/plugins` or `BepInEx/patchers`. A prepatcher of SPT 5 that was put there by
 hand is a mod of its own, named by its folder, like the client half of a server mod.
+When an update of a mod ships files into that folder, the entry becomes part of the mod:
+the same switch removes it first, and a warning names it. That holds only for an active
+entry without a Forge link that has nothing else and that no other mod was put over.
 SPT's own client files are no mods. Name,
 version and GUID come from `package.json`. What is missing there comes from the folder
 or file name and the main DLL: what its plugin attribute declares goes before the version
@@ -644,9 +647,11 @@ mods that come back or were changed since, the profiles that change or come back
 (`profiles`) and the profiles that were not there at setup and go
 (`profiles_removed`). A folder an older version set up has no recorded state; the
 plan then gives that as the reason. The files new in SPT 5 stay as they are when an
-sptmod that did not know them recorded the state at setup. The same holds for server
-prepatchers that came with no archive; the trailer `Server-Patchers` of the recorded
-state says that the setup looked for them.
+sptmod that did not know them recorded the state at setup; when the programs of SPT
+changed since, the return refuses instead of mixing two versions, until SPT is back at
+the version of the setup. The same holds for server prepatchers that came with no
+archive, without the refusal; the trailer `Server-Patchers` of the recorded state
+(`Introduction.knows_spt5`) says that the setup looked for all of them.
 
 The return never refuses because of files sptmod does not manage. It does refuse,
 and the plan says so, while a recorded file that has changed cannot be read, because
@@ -898,7 +903,8 @@ download cache.
   server mods often ship WITHOUT package.json — metadata then falls back to
   `--name`/`--version` overrides or the plan entry's version.
 - `BepInEx/patchers/` is a recognized client anchor besides `plugins/`.
-- `user/patchers` with a trusted prefix is a server anchor for a folder of SPT 5
+- `user/patchers` with a trusted prefix, or next to an accepted bare `user/mods`, is a
+  server anchor for a folder of SPT 5
   only (`find_anchor(has_server_patchers=)`). For SPT 4 it is passed over: the
   rest of the archive is installed, and one with nothing else is refused.
 - Files outside every anchor, such as a program in the archive root, are not
@@ -1966,8 +1972,9 @@ that. It is the one rule: `apply_spt_release` raises its text as `SptReleaseUnav
 asks it before any prompt, and `list_spt_releases` carries it per release as `new_installation_reason`, which is all
 the UI looks at. Releases of a *newer* major version are listed beside the installed series; older ones are not.
 `latest` stays the newest release without a reason, so a new major version never hides an update of the installed line.
-With an unreadable installed version there is nothing to compare, so no release carries a reason and only the build and
-mod checks stand in the way. The undo is not affected.
+With an unreadable installed version there is nothing to compare, so no release carries a reason. A release of SPT 5 for
+a folder of SPT 4, or the reverse, is then refused after its download, by the names of its files (step 7 below). The undo
+is not affected, except that it never leads from SPT 5 to SPT 4 or back.
 
 **Applying a release** (`services.apply_spt_release`, one function for update and downgrade):
 

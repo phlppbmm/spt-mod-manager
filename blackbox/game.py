@@ -134,9 +134,10 @@ def _mono_loader_files(layout: Layout) -> dict[str, bytes]:
 
 
 def _il2cpp_loader_files(layout: Layout) -> dict[str, bytes]:
-    """Return the client files of SPT 5: BepInEx 6, a second proxy DLL, a .NET runtime and Unity's libraries."""
+    """Return what only SPT 5 has: the server library, BepInEx 6, a second proxy DLL, .NET and Unity's libraries."""
     version = layout.spt_version
     return {
+        f"{layout.runtime}/SPT.Server.dll": library(f"server program {version}"),
         "version.dll": library(f"SPT loader {version}"),
         "dotnet/.version": f"10.0.0 {version}\n".encode(),
         "dotnet/coreclr.dll": library(f"coreclr {version}"),

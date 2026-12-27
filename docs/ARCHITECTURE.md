@@ -641,9 +641,11 @@ mods that come back or were changed since, the profiles that change or come back
 (`profiles`) and the profiles that were not there at setup and go
 (`profiles_removed`). A folder an older version set up has no recorded state; the
 plan then gives that as the reason. The files new in SPT 5 stay as they are when an
-sptmod that did not know them recorded the state at setup. The same holds for server
-prepatchers that came with no archive; the trailer `Server-Patchers` of the recorded
-state says that the setup looked for them.
+sptmod that did not know them recorded the state at setup; when the programs of SPT
+changed since, the return refuses instead of mixing two versions, until SPT is back at
+the version of the setup. The same holds for server prepatchers that came with no
+archive, without the refusal; the trailer `Server-Patchers` of the recorded state
+(`Introduction.knows_spt5`) says that the setup looked for all of them.
 
 The return never refuses because of files sptmod does not manage. It does refuse,
 and the plan says so, while a recorded file that has changed cannot be read, because

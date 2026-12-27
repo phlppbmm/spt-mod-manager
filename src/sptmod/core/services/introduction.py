@@ -30,7 +30,8 @@ SPT_VERSION_TRAILER: Final = TRAILER_SPT_VERSION
 # The files and folders of mods that could not be read at setup, so only their
 # names are known.
 _UNREADABLE_TRAILER: Final = "Unreadable-Files"
-# Says that the prepatchers of server mods were looked for as well.
+# Says that the prepatchers of server mods and the other files new in SPT 5 were
+# looked for as well.
 _PATCHERS_TRAILER: Final = "Server-Patchers"
 _WHITELIST_FILE: Final = Path(".gitignore")
 
@@ -41,15 +42,15 @@ class Introduction:
 
     ``unreadable`` names the files and folders of mods that were there and
     could not be read, so what they hold is not part of ``files``.
-    ``knows_patchers`` says whether the prepatchers of server mods would be
-    part of it, which they are only since sptmod looks after them.
+    ``knows_spt5`` says whether the files new in SPT 5 and the prepatchers of
+    server mods would be part of it, which they are only since sptmod knows them.
     """
 
     date: datetime
     spt_version: str
     files: Tree
     unreadable: list[Path]
-    knows_patchers: bool
+    knows_spt5: bool
 
 
 def record_introduction(
@@ -101,7 +102,7 @@ def _introduction_in(repo: Repo, info: CommitInfo) -> Introduction:
         spt_version=info.trailers.get(SPT_VERSION_TRAILER, ""),
         files=repo.tree(info.hash),
         unreadable=[Path(name) for name in unreadable],
-        knows_patchers=_PATCHERS_TRAILER in info.trailers,
+        knows_spt5=_PATCHERS_TRAILER in info.trailers,
     )
 
 

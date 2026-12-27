@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Final
 
 from sptmod.core.change import Step, apply_change
-from sptmod.core.errors import NOT_SET_UP, GitError, ModFileWriteError
+from sptmod.core.errors import NOT_SET_UP, ConflictError, GitError, ModFileWriteError
 from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
     DOTNET_DIR,
@@ -21,6 +21,7 @@ from sptmod.core.game_dir import (
     GameLayout,
     detect_layout,
     ensure_game_not_running,
+    is_game_program_path,
     lacks_il2cpp_files,
     resolve_spt_version,
     store_spt_version,
@@ -58,6 +59,7 @@ NOTHING_CHANGED: Final = "Nothing has changed since the setup, so there is nothi
 
 _OPERATION: Final = "going back to the state at setup"
 _WHITELIST_FILE: Final = Path(".gitignore")
+_PROGRAM_SUFFIXES: Final = (".exe", ".dll")
 
 
 @dataclass(frozen=True)
@@ -163,7 +165,7 @@ def plan_restore_setup(path: Path) -> RestoreSetupPlan:
         return RestoreSetupPlan(available=False, reason=_unavailable(repo))
     try:
         way = _work_out(repo, layout, introduction, store=False)
-    except ModFileWriteError as error:
+    except (ConflictError, ModFileWriteError) as error:
         return RestoreSetupPlan(available=False, reason=str(error), date=introduction.date)
     return RestoreSetupPlan(
         available=True,
@@ -190,6 +192,7 @@ def restore_setup(path: Path) -> RestoreSetupResult:
         NotAGameDirError: ``path`` is no SPT game directory.
         GameRunningError: the SPT server or client is running.
         OperationInProgressError: another operation holds the game directory.
+        ConflictError: SPT changed since a setup that did not record all of it.
         ModFileWriteError: a file could not be read, copied or written; nothing
             has changed.
         GitError: the state at setup was not recorded, or git failed.
@@ -311,16 +314,18 @@ def _work_out(repo: Repo, layout: GameLayout, introduction: Introduction, *, sto
     """Return the way back to ``introduction``, without steps when nothing changed.
 
     Raises:
+        ConflictError: SPT changed since a setup that did not record all of it.
         ModFileWriteError: a recorded file cannot be read any more.
     """
     introduction, unknown_mods = _with_later_adoptions(repo, introduction)
     now = _read_present(repo, layout, introduction, store=store)
     # The whitelist of sptmod itself and what was unreadable at setup stay as they are.
     unknown = [_WHITELIST_FILE, *introduction.unreadable]
-    if lacks_il2cpp_files(introduction.files):
+    if not introduction.knows_spt5 and lacks_il2cpp_files(introduction.files):
         # They were there, and without them the game does not start.
+        _refuse_changed_spt(now, layout, introduction)
         unknown += [IL2CPP_PROXY_FILE, DOTNET_DIR, UNITY_LIBS_DIR]
-    if not introduction.knows_patchers:
+    if not introduction.knows_spt5:
         unknown += _patchers_of_the_player(now, layout)
     wanted = {file: entry for file, entry in now.files.items() if is_within(file, unknown)} | introduction.files
     entries = _by_entry(layout, wanted)
@@ -361,6 +366,27 @@ def _work_out(repo: Repo, layout: GameLayout, introduction: Introduction, *, sto
     way.profiles = [file for file in profiles if file in wanted]
     way.profiles_removed = [file for file in profiles if file not in wanted]
     return way
+
+
+def _refuse_changed_spt(now: _Present, layout: GameLayout, introduction: Introduction) -> None:
+    """Refuse to go back to an SPT that was not recorded whole when another one is in place now.
+
+    Its programs tell: settings are edited and files get lost without a change
+    of SPT, and a file a mod was put over goes with the mod.
+    """
+    if any(
+        file in now.files
+        and now.files[file].blob != entry.blob
+        and file.suffix.lower() in _PROGRAM_SUFFIXES
+        and is_game_program_path(file, layout)
+        and not now.ledger.owner(file)
+        for file, entry in introduction.files.items()
+    ):
+        raise ConflictError(
+            f"SPT has changed since the setup, and the older version of sptmod that set this folder up "
+            f"did not record all of its files, so two versions of SPT would be mixed. Change SPT back to "
+            f"{introduction.spt_version} first, then go back to the state at setup."
+        )
 
 
 def _patchers_of_the_player(now: _Present, layout: GameLayout) -> list[Path]:

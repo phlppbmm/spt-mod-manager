@@ -5,6 +5,7 @@ player's machine, so most tests here are about lists and answers that must not
 do any harm. Answers of the server come from respx; no test sleeps.
 """
 
+import gzip
 import json
 import os
 import shutil
@@ -362,6 +363,29 @@ def test_a_cache_that_was_moved_to_another_disk_is_used(root: Path, server: resp
     _fetch(root)
 
     assert (elsewhere / "bundles" / CRC / NAME).read_bytes() == CONTENT
+
+
+def test_packed_answers_are_never_unpacked_unseen(root: Path, server: respx.MockRouter) -> None:
+    """Send list and file packed twice, although plain ones were asked for.
+
+    A few hundred bytes could fill the memory before a limit sees the first
+    piece, so what arrives is judged as it is: such a list cannot be read and
+    such a file is damaged.
+    """
+    packing = {"Content-Encoding": "gzip, gzip"}
+    listed = json.dumps([_entry()]).encode()
+    lists = server.get(BUNDLES_PATH)
+    lists.respond(200, content=gzip.compress(gzip.compress(listed)), headers=packing)
+    assert "cannot be read" in _refusal(root)
+
+    lists.respond(200, content=listed)
+    files = server.get(path__startswith=BUNDLE_FILE_PATH)
+    files.respond(200, content=gzip.compress(gzip.compress(CONTENT)), headers=packing)
+    assert NAME in _refusal(root)
+
+    for route in (lists, files):
+        request: httpx.Request = route.calls.last.request
+        assert request.headers["Accept-Encoding"] == "identity"
 
 
 # --------------------------------------------------------------------------

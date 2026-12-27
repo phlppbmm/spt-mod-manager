@@ -42,6 +42,9 @@ _ANY_HOSTS: Final[tuple[str, ...]] = ("", "0.0.0.0", "::", "[::]")
 # Asks the server for a plain JSON answer instead of a zlib-deflated one.
 _RAW_RESPONSE_HEADERS: Final[dict[str, str]] = {"responsecompressed": "0"}
 
+# For answers read piece by piece as they arrive: a packed one from a stranger
+# could unpack to any size before its first piece is seen.
+_UNPACKED_HEADERS: Final[dict[str, str]] = _RAW_RESPONSE_HEADERS | {"Accept-Encoding": "identity"}
 _BUNDLE_LIST_LIMIT: Final = 64 << 20
 _PIECE: Final = 1 << 20
 
@@ -167,12 +170,12 @@ def bundle_list(base_url: str, timeout: float = BUNDLE_TIMEOUT) -> list[Json]:
     try:
         with (
             httpx.Client(verify=False, timeout=timeout) as client,
-            client.stream("GET", f"{base_url}{BUNDLES_PATH}", headers=_RAW_RESPONSE_HEADERS) as response,
+            client.stream("GET", f"{base_url}{BUNDLES_PATH}", headers=_UNPACKED_HEADERS) as response,
         ):
             if response.status_code == http.HTTPStatus.NOT_FOUND:
                 return []
             response.raise_for_status()
-            for piece in response.iter_bytes(_PIECE):
+            for piece in response.iter_raw(_PIECE):
                 body += piece
                 if len(body) > _BUNDLE_LIST_LIMIT:
                     break
@@ -214,14 +217,13 @@ def bundle_content(base_url: str, name: str, timeout: float = BUNDLE_TIMEOUT) ->
     Raises:
         LaunchError: The server stopped answering or does not have it.
     """
-    headers = _RAW_RESPONSE_HEADERS | {"Accept-Encoding": "identity"}
     try:
         with (
             httpx.Client(verify=False, timeout=timeout) as client,
-            client.stream("GET", f"{base_url}{BUNDLE_FILE_PATH}{quote(name)}", headers=headers) as response,
+            client.stream("GET", f"{base_url}{BUNDLE_FILE_PATH}{quote(name)}", headers=_UNPACKED_HEADERS) as response,
         ):
             response.raise_for_status()
-            yield from response.iter_bytes(_PIECE)
+            yield from response.iter_raw(_PIECE)
     except httpx.HTTPError as error:
         raise LaunchError(f"The server did not send it: {error}") from error
 

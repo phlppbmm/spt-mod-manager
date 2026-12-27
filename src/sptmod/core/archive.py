@@ -275,8 +275,9 @@ def find_anchor(extracted_root: Path, *, has_server_patchers: bool = False) -> A
     precedence over bare anchors of the same kind.
 
     ``has_server_patchers`` also recognizes ``SPT/user/patchers`` and
-    ``SPT_Runtime/user/patchers``, as a part of the server mod; there is no
-    bare form. Without it such a folder is passed over like any other content.
+    ``SPT_Runtime/user/patchers``, as a part of the server mod, and a bare
+    ``user/patchers`` next to an accepted bare ``user/mods``. Without it such
+    a folder is passed over like any other content.
 
     Raises:
         ArchiveError: no anchor was found, or the anchored trees hold no file
@@ -349,6 +350,12 @@ def _find_anchors(
                 trusted[kind].append(mapping)
             elif _looks_like_anchor_content(kind, child):
                 bare[kind].append(mapping)
+                if has_server_patchers and kind == "server":
+                    bare[kind].extend(
+                        AnchorMapping(source=sibling, target=SERVER_PATCHERS_TARGET)
+                        for sibling in directory.iterdir()
+                        if sibling.is_dir() and sibling.name.lower() == "patchers"
+                    )
             else:
                 pending.append(child)
     server_mappings = trusted["server"] or bare["server"]

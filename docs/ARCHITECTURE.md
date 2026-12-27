@@ -2313,7 +2313,8 @@ reached, the rest of the plan stands and `notice` says what was not checked.
 changed settings of mods are only listed, for the player to redo. Each step skips what is there, so the same call completes
 after a kill, and the app can call it once per mod. A profile with other content stays, unless it is in `replace_profiles`;
 then it is copied into the game's own backups folder first. A mod that fails is reported in `failed` and the rest goes on.
-Only an error about the folder itself ends the call. What is reported as moved is read from the folder afterwards.
+Only an error about the folder itself
+ends the call, and the Forge being out of reach, because every other mod would wait for the same answer. What is reported as moved is read from the folder afterwards.
 
 Everything it did are normal changes of the new folder, so removing a mod and going back to the state at setup undo it.
 

@@ -15,6 +15,7 @@ from sptmod.cli.base import handled as _handled
 from sptmod.cli.base import report_progress as _report_progress
 from sptmod.core import services
 from sptmod.core.errors import InvalidPathError, ModNotFoundError
+from sptmod.core.services.move import MODS_STEP
 
 INTERRUPTED: Final = 130
 _SOURCE_HELP: Final = "Folder of the older SPT installation; it is only read."
@@ -107,9 +108,11 @@ def _chosen_profiles(plan: services.MovePlan, choice: _Choice, yes: bool) -> tup
     replaced = [
         profile.profile_id
         for profile in left
-        if profile.state == "there" and (profile.profile_id in choice.replaced or (not yes and _may_replace(profile)))
+        if profile.profile_id in choice.replaced
+        or (profile.state == "there" and not yes and _may_replace(profile))
     ]
-    return [profile.profile_id for profile in left if profile.state in ("ready", "there")], replaced
+    # One that is the same can be half of an interrupted move, which is undone before anything else.
+    return [profile.profile_id for profile in left if profile.state != "unreadable"], replaced
 
 
 def _may_replace(profile: services.MoveProfile) -> bool:
@@ -221,17 +224,27 @@ def move_start(
         _print_plan(plan)
         mods = _chosen_mods(plan, choice)
         profiles, replaced = _chosen_profiles(plan, choice, yes)
-        staying = {profile.profile_id for profile in plan.profiles if profile.state == "there"}.difference(replaced)
+        staying = {
+            profile.profile_id
+            for profile in plan.profiles
+            if profile.state == "same" or (profile.state == "there" and profile.profile_id not in replaced)
+        }
         if not yes and not _confirmed(
             f"move {len(set(profiles) - staying)} profile(s) and {len(mods)} mod(s)? The old installation is only read"
         ):
             raise typer.Abort
+        steps: set[str] = set()
+
+        def report(step: str, percent: int, message: str) -> None:
+            steps.add(step)
+            _report_progress(step, percent, message)
+
         try:
-            result = services.apply_move(
-                Path.cwd(), source, profiles, mods, replaced, share_prefix, _report_progress
-            )
+            result = services.apply_move(Path.cwd(), source, profiles, mods, replaced, share_prefix, report)
         except KeyboardInterrupt:
-            command = _command_to_continue(source, choice, replaced, share_prefix)
+            # The profiles are done by then, and the player may play before going on.
+            left = [] if MODS_STEP in steps else replaced
+            command = _command_to_continue(source, choice, left, share_prefix)
             error_console.print(f"stopped; continue with: {command}", markup=False, soft_wrap=True)
             raise typer.Exit(INTERRUPTED) from None
         _print_result(plan, result)

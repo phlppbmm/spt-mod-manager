@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import respx
 
 from fault_injection import Fault, Scenario, problems_after_every_step
 from fixture_types import MakeArchive
@@ -21,6 +22,7 @@ from sptmod.core import game_dir, services
 from sptmod.core.errors import (
     CatalogUnavailableError,
     DirtyTreeError,
+    ForgeUnavailableError,
     GameRunningError,
     InvalidPathError,
     ModFileWriteError,
@@ -197,6 +199,56 @@ def test_a_mod_that_fails_does_not_stop_the_others(moving: Moving) -> None:
     assert [(failure.name, failure.forge_id) for failure in result.failed] == [("Broken", 1), ("Old", 2)]
     assert all(is_plain(failure.reason) for failure in result.failed)
     assert moving.waiting() == {"Broken": "ready", "Old": "waiting"}
+
+
+def test_a_forge_out_of_reach_ends_the_move(moving: Moving, respx_router: respx.MockRouter) -> None:
+    """Every other mod would only wait for the same answer. What is there stays, and the same call goes on."""
+    listings = [moving.list_mod(number, f"Mod{number}", *ONLY_OLD) for number in (1, 2, 3)]
+    routes = [
+        moving.forge.publish(listing, "2.0.0", mod_files(listing.name, "2.0.0"), spt=FITS_NEW)
+        for listing in listings
+    ]
+    working = routes[1].return_value
+    routes[1].mock(side_effect=httpx.ConnectError("no network"))
+    ping = respx_router.get(url__regex=r".*/ping").mock(side_effect=httpx.ConnectError("no network"))
+    moving.play_with(*listings)
+
+    with pytest.raises(ForgeUnavailableError):
+        moving.apply(*listings)
+    after = moving.mods()
+    routes[1].mock(return_value=working)
+
+    assert (after, routes[2].call_count, ping.call_count) == ({"Mod1": "2.0.0"}, 0, 1)
+    assert [mod.name for mod in moving.apply(*listings).mods] == ["Mod1", "Mod2", "Mod3"]
+
+
+def test_a_file_out_of_reach_stops_only_its_mod(moving: Moving, respx_router: respx.MockRouter) -> None:
+    """Mods are kept in many places, and one of them can be down while the Forge answers."""
+    lost, good = (moving.list_mod(number, name) for number, name in ((1, "Lost"), (2, "Good")))
+    route = moving.forge.publish(lost, "2.0.0", {}, spt=FITS_NEW)
+    moving.forge.publish(good, "2.0.0", mod_files("Good", "2.0.0"), spt=FITS_NEW)
+    route.mock(side_effect=httpx.ConnectError("no such host"))
+    respx_router.get(url__regex=r".*/ping").mock(return_value=httpx.Response(200))
+    moving.play_with(lost, good)
+
+    result = moving.apply(lost, good)
+
+    assert ([mod.name for mod in result.mods], [failure.name for failure in result.failed]) == (["Good"], ["Lost"])
+
+
+def test_a_mod_that_cannot_be_written_does_not_stop_the_others(moving: Moving) -> None:
+    """Its folder is where another file is, which only concerns this mod."""
+    blocked, good = (moving.list_mod(number, name, *BOTH) for number, name in ((1, "Blocked"), (2, "Good")))
+    first = moving.list_mod(3, "First")
+    moving.forge.publish(first, "2.0.0", {**mod_files("First", "2.0.0"), "BepInEx/plugins/Blocked": "x"}, spt=FITS_NEW)
+    moving.play_with(first, blocked, good)
+
+    result = moving.apply(first, blocked, good)
+
+    assert ([mod.name for mod in result.mods], [failure.name for failure in result.failed]) == (
+        ["First", "Good"],
+        ["Blocked"],
+    )
 
 
 def test_a_mod_whose_need_arrived_and_which_failed_itself_is_a_failure(moving: Moving) -> None:

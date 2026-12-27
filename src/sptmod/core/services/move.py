@@ -68,13 +68,14 @@ _FORGE_OUT_OF_REACH: Final = (
     "The Forge cannot be reached right now, so it was not checked whether everything the mods need is available."
 )
 
+MODS_STEP: Final = "mods"
+
 # What says that nothing can be done in the folder, whichever mod comes next.
 _FOLDER_ERRORS: Final = (
     DirtyTreeError,
     GameRunningError,
     GitError,
     GitMissingError,
-    ModFileWriteError,
     NotAGameDirError,
     OperationInProgressError,
 )
@@ -349,7 +350,10 @@ def apply_move(
         DirtyTreeError: the new folder holds files sptmod does not manage.
         GameRunningError: the SPT server or client is running.
         OperationInProgressError: another operation holds the new folder.
-        ModFileWriteError: a file could not be written.
+        ModFileWriteError: the settings, a profile or the record could not be
+            written.
+        ForgeUnavailableError: the Forge is out of reach. What was moved
+            before stays, and the same call goes on.
         InvalidMetadataError: the record of earlier moves cannot be read.
         GitError: git failed.
     """
@@ -802,13 +806,13 @@ def _install_mods(
                 continue
             try:
                 result = install_mod(path, mod_id, progress=report, db_path=db_path, client=forge)
-            except _FOLDER_ERRORS:
-                raise
-            except PartialInstallError as error:
-                if isinstance(error.cause, _FOLDER_ERRORS):
-                    raise error.cause from error
-                failures.append(MoveFailure(names[0], mod_id, str(error)))
             except SptmodError as error:
+                cause = error.cause if isinstance(error, PartialInstallError) else error
+                # One file can be out of reach while the Forge answers; without the Forge no other mod works either.
+                if isinstance(cause, _FOLDER_ERRORS) or (
+                    isinstance(cause, ForgeUnavailableError) and not forge.ping()
+                ):
+                    raise cause from error
                 failures.append(MoveFailure(names[0], mod_id, str(error)))
             else:
                 warnings += [warning.message for entry in result.installed for warning in entry.warnings]
@@ -827,6 +831,6 @@ def _counted(progress: Progress | None, done: int, total: int, name: str) -> Pro
         nonlocal furthest
         furthest = max(furthest, (100 * done + percent) // total)
         doing = "finishing" if step == InstallStep.COMMIT else message.replace("the working tree", "the game folder")
-        progress(step="mods", percent=furthest, message=f"{name} ({done + 1} of {total}): {doing}")
+        progress(step=MODS_STEP, percent=furthest, message=f"{name} ({done + 1} of {total}): {doing}")
 
     return report

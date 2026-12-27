@@ -1,6 +1,7 @@
 """The ``sptmod move`` commands and the RPC functions behind the app's screen."""
 
 import shlex
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -8,6 +9,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from conftest import invoke_rpc
+from fault_injection import Fault, Scenario, problems_after_every_step
 from fixtures_rpc import assert_progress_then_result
 from game_sequences import mod_archive
 from introduction import is_plain
@@ -214,7 +216,11 @@ def test_a_mod_that_fails_is_named(player: Moving) -> None:
 
 
 def test_stopping_names_the_command_that_goes_on(player: Moving) -> None:
-    """The command carries every choice, the answer about the profile included, and completes the move."""
+    """The command carries every choice and completes the move.
+
+    The profile was replaced before the stop, so the command does not do that
+    again: the player has played it in between.
+    """
     player.write_profile(player.old, STARTED, profile_text("Second"))
     player.write_profile(player.new, PLAYED, profile_text("Newer"))
 
@@ -231,12 +237,13 @@ def test_stopping_names_the_command_that_goes_on(player: Moving) -> None:
 
     assert stopped.exit_code == 130
     command = shlex.split(stopped.output.split("continue with: ")[1])
-    chosen = [*options[:6], "--replace-profile", PLAYED, *options[6:]]
-    assert command == ["sptmod", "move", "start", str(player.old), *chosen, "--yes"]
+    assert command == ["sptmod", "move", "start", str(player.old), *options, "--yes"]
     route.mock(return_value=working)
+    assert player.profile(player.new, PLAYED).read_text(encoding="utf-8") == profile_text()
+    player.write_profile(player.new, PLAYED, profile_text("Played on"))
     assert CliRunner().invoke(app, command[1:]).exit_code == 0
     assert _arrived(player) == ({PLAYED}, {"Tuned", "Extra"})
-    assert player.profile(player.new, PLAYED).read_text(encoding="utf-8") == profile_text()
+    assert player.profile(player.new, PLAYED).read_text(encoding="utf-8") == profile_text("Played on")
 
 
 def test_stopping_carries_the_general_choices_too(player: Moving, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,6 +257,49 @@ def test_stopping_carries_the_general_choices_too(player: Moving, monkeypatch: p
     stopped = _start(player, "--no-profiles", "--no-mods", "--yes")
 
     assert stopped.output.strip().endswith("--no-profiles --no-mods --yes")
+
+
+def test_a_stop_before_the_profiles_are_done_keeps_the_answer_about_them(
+    player: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The player agreed to replace the profile, and that has not happened yet."""
+    player.write_profile(player.new, PLAYED, profile_text("Newer"))
+
+    def interrupt(*_: object, **__: object) -> services.MoveResult:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(services, "apply_move", interrupt)
+
+    stopped = _start(player, "--yes", "--replace-profile", PLAYED)
+
+    assert stopped.output.strip().endswith(f"--replace-profile {PLAYED} --yes")
+
+
+@pytest.mark.parametrize("options", [[], ["--replace-profile", PLAYED]], ids=["new", "replaced"])
+def test_a_killed_move_is_completed_by_the_same_command(
+    moving: Moving, monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+    """Killed at any step, the profile is there after the next run.
+
+    Just before the end the profile already lies in the folder, but that
+    change is undone first, so the command has to copy it once more.
+    """
+    if options:
+        moving.write_profile(moving.new, PLAYED, profile_text("Newer"))
+    moving.sync()
+
+    def move(root: Path) -> services.MoveResult:
+        return replace(moving, new=root).apply(profiles=(PLAYED,), replace=(PLAYED,) if options else ())
+
+    def judge(root: Path, _: int) -> list[str]:
+        monkeypatch.chdir(root)
+        result = _start(moving, *options, "--yes")
+        there = replace(moving, new=root).profile(root, PLAYED)
+        is_complete = there.is_file() and there.read_text(encoding="utf-8") == profile_text()
+        return [] if is_complete and result.exit_code == 0 else [result.output]
+
+    scenario = Scenario(moving.new, move, move, moving.old.parent / "scratch")
+    assert not problems_after_every_step(scenario, Fault.KILLED, judge)
 
 
 def test_waiting_tells_the_three_cases_apart(player: Moving) -> None:

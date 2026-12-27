@@ -18,6 +18,7 @@ from game_sequences import PLUGINS, Files, capture, mod_archive, write_files
 from spt_installation import (
     BOTH_LAYOUTS,
     FIRST_START_FILES,
+    SERIES_4_0,
     SERIES_4_1,
     SERIES_5_0,
     Series,
@@ -192,6 +193,43 @@ def test_a_release_of_spt5_never_goes_into_a_folder_of_spt4(
 
     with pytest.raises(SptReleaseUnavailableError, match="SPT 4"):
         services.apply_spt_release(root, SERIES_5_0.newer)
+
+    assert not capture(root).differences(before)
+
+
+@pytest.mark.parametrize(
+    ("installed", "offered"),
+    [(SERIES_4_0, SERIES_5_0), (SERIES_4_1, SERIES_5_0), (SERIES_5_0, SERIES_4_1)],
+    ids=["5-for-4.0", "5-for-4.1", "4.1-for-5"],
+)
+def test_a_release_that_can_never_fit_is_not_downloaded(
+    tmp_path: Path, spt_release_source: SptReleaseSource, installed: Series, offered: Series
+) -> None:
+    """Without a readable version the folder still tells, and the archive has several hundred megabytes."""
+    root = build_installation(tmp_path / "game", installed)
+    write_files(root, {installed.server: "no version in here"})
+    record_everything(root)
+    archive = tmp_path / "never-asked-for.7z"
+    archive.write_bytes(b"no archive at all")
+    download = spt_release_source.offer(archive, version=offered.newer, client_build=BUILD)
+
+    with pytest.raises(SptReleaseUnavailableError, match="cannot go into this game folder"):
+        services.apply_spt_release(root, offered.newer)
+
+    assert not download.called
+
+
+def test_a_release_with_the_files_of_another_spt_is_refused_whatever_its_name(
+    tmp_path: Path, publish: Publish
+) -> None:
+    """The files of SPT 5 published as a version of SPT 4 would pass for a complete release."""
+    root = build_installation(tmp_path / "game", SERIES_4_1)
+    record_everything(root)
+    publish(SERIES_5_0.release(SERIES_5_0.newer), SERIES_4_1.newer)
+    before = capture(root)
+
+    with pytest.raises(SptReleaseUnavailableError, match="cannot go into this game folder"):
+        services.apply_spt_release(root, SERIES_4_1.newer)
 
     assert not capture(root).differences(before)
 

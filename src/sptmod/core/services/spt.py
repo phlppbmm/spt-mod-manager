@@ -67,6 +67,8 @@ from sptmod.core.workspace import game_lock, staging_dir
 # for it, so it stays free of trailers and of the mod vocabulary.
 SPT_COMMIT_PREFIX: Final = "spt: "
 INSTALLER_URL: Final = "https://sp-mod.com/installer"
+# The first version whose client is built with IL2CPP.
+FIRST_IL2CPP_VERSION: Final = (5, 0, 0)
 OTHER_GENERATION: Final = (
     "SPT 4 and SPT 5 need different versions of the game itself, and each one a "
     "game folder of its own."
@@ -392,6 +394,8 @@ def _apply_release(
     check_installable(repo)
     previous = resolve_spt_version(layout, repo) or ""
     release = _resolve_release(client, version, previous)
+    is_il2cpp = version_key(release.version) >= FIRST_IL2CPP_VERSION
+    _refuse_other_generation(release.version, is_il2cpp != layout.is_il2cpp)
     if not allow_incompatible_mods:
         _refuse_incompatible_mods(path, release.version, db_path)
     reporter = prefixed_progress(progress, f"SPT {release.version}")
@@ -406,7 +410,7 @@ def _apply_release(
             extract(archive, unpacked)
 
             report_step(reporter, InstallStep.CONFLICTS, "checking the game version")
-            _refuse_other_generation(layout, release.version, unpacked)
+            _refuse_other_generation(release.version, release_is_of_other_generation(unpacked, layout))
             _check_client_build(layout, release, unpacked)
             files = release_files(unpacked, layout)
             _refuse_incomplete_release(layout, release.version, files)
@@ -539,16 +543,16 @@ def _named_release(
     )
 
 
-def _refuse_other_generation(layout: GameLayout, version: str, unpacked: Path) -> None:
-    """Stop before SPT 5 goes into a folder of SPT 4 or the reverse.
+def _refuse_other_generation(version: str, is_other: bool) -> None:
+    """Stop before SPT 5 goes into a folder of SPT 4 or the reverse, which ``is_other`` says.
 
-    The series says so before the download, but only while the installed version
-    can be read. The download itself is fine and stays in the cache.
+    Asked before the download, where the version tells even while the installed
+    one cannot be read, and after it, where the files do.
 
     Raises:
         SptReleaseUnavailableError: the release needs the game of the other one.
     """
-    if release_is_of_other_generation(unpacked, layout):
+    if is_other:
         raise SptReleaseUnavailableError(
             f"SPT {version} cannot go into this game folder. {OTHER_GENERATION} "
             f"Nothing was changed."

@@ -292,7 +292,9 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   candidates; they belong to the baseline commit (constant
   `SPT_OWN_CLIENT_PATHS`, the same in every layout). A commit that adopted one
   of them, made by an sptmod that did not know SPT 5, counts as SPT's: the "mod"
-  is not listed (`mods_in`) and owns nothing (`ownership.py`).
+  is not listed (`mods_in`) and owns nothing (`ownership.py`). If that version
+  also switched it off and its files are gone, `ensure_installable` refuses with
+  a `ConflictError` that points to the return to setup.
 
 ## Git layer specifics
 

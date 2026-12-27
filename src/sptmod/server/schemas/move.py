@@ -19,6 +19,7 @@ class MoveProfile(CoreModel):
     state: MoveProfileState
     reason: str = ""
     unproven: bool = False
+    changed_since_move: bool = False
 
 
 class MoveMod(CoreModel):

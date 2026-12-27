@@ -150,6 +150,17 @@ def test_every_ready_mod_is_asked_about_once_and_reported(moving: Moving, respx_
     assert "First" in reports[0][2]
 
 
+def test_a_forge_that_does_not_answer_is_asked_only_once(moving: Moving, respx_router: respx.MockRouter) -> None:
+    """Every question would wait as long again, for each of many mods."""
+    moving.play_with(*(moving.list_mod(number, f"Mod{number}", *BOTH) for number in (1, 2)))
+    route = respx_router.get("/mods/dependencies").mock(side_effect=httpx.ReadTimeout("no answer"))
+
+    plan = services.plan_move(moving.new, moving.old)
+
+    assert (route.call_count, plan.checked) == (1, False)
+    assert [mod.state for mod in plan.mods] == ["ready", "ready"]
+
+
 def test_a_forge_out_of_reach_leaves_what_is_known(moving: Moving, respx_router: respx.MockRouter) -> None:
     """The mods stay ready, and the notice says what was not checked.
 

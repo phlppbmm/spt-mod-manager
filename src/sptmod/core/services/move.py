@@ -6,11 +6,12 @@ of a mod works in both. What was active there is remembered outside both
 folders, so mods that have no version yet can be moved later.
 """
 
+import hashlib
 import json
 import os
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal
@@ -63,12 +64,11 @@ _LEADING_VERSION: Final = re.compile(r"\s*(\d+(?:\.\d+)*)")
 
 _NO_PROFILE_ID: Final = "The server only loads profiles whose file name is a profile ID."
 _OTHER_CONTENT: Final = "The new installation has this profile already, with other content."
+_CHANGED_SINCE: Final = "This profile was moved before, and the one in the new installation has changed since."
 _NOT_LINKED: Final = "It is not linked to the Forge, so sptmod does not know which mod to install."
 _FORGE_OUT_OF_REACH: Final = (
     "The Forge cannot be reached right now, so it was not checked whether everything the mods need is available."
 )
-
-MODS_STEP: Final = "mods"
 
 # What says that nothing can be done in the folder, whichever mod comes next.
 _FOLDER_ERRORS: Final = (
@@ -89,6 +89,8 @@ class MoveProfile:
     profile, ``there`` when it has one of that ID with other content, or
     ``unreadable``; ``reason`` explains the last two. ``unproven`` is set when
     the profile was last used before SPT 4.1.7, or nobody knows when.
+    ``changed_since_move`` is set when the one in the new installation is not
+    what an earlier move replaced: the player may have played it.
     """
 
     file: str
@@ -99,6 +101,7 @@ class MoveProfile:
     state: MoveProfileState
     reason: str = ""
     unproven: bool = False
+    changed_since_move: bool = False
 
 
 @dataclass(frozen=True)
@@ -257,7 +260,8 @@ def plan_move(
     """
     new, old = _open_both(path, source)
     known = _known_mods(source)
-    groups = _grouped(known, _earlier_choices(load_move(store_path or default_moves_path(), path), source))
+    earlier = _earlier_move(store_path or default_moves_path(), path, source)
+    groups = _grouped(known, _earlier_choices(earlier))
     candidates = {item.name: item.candidates for item in suggest_links(source, db_path=db_path).suggestions}
     outlook = _outlook(
         db_path,
@@ -286,7 +290,10 @@ def plan_move(
     notice = outlook.notice
     if any(mod.state == "ready" for mod in mods):
         mods, notice = _check_needs(mods, present, new.version, progress, db_path, client)
-    profiles = [_judged_profile(summary, old, new.layout) for summary in profile_summaries(old.layout)]
+    profiles = [
+        _judged_profile(summary, old, new.layout, earlier.profiles.get(summary.profile_id))
+        for summary in profile_summaries(old.layout)
+    ]
     return MovePlan(
         source=source,
         source_version=old.version,
@@ -361,11 +368,15 @@ def apply_move(
     new, old = _open_both(path, source)
     contents = {profile_id: _profile_to_copy(old.layout, profile_id) for profile_id in profiles}
     store = store_path or default_moves_path()
-    wanted, active = _mods_to_install(source, mods, _earlier_choices(load_move(store, path), source), db_path)
+    earlier = _earlier_move(store, path, source)
+    wanted, active = _mods_to_install(source, mods, _earlier_choices(earlier), db_path)
     if progress is not None:
         progress(step="profiles", percent=0, message="Settings of the launcher and profiles")
     with game_lock(path, "moving your profiles", progress):
-        _remember(store, path, RecordedMove(source.resolve(), old.version, active))
+        replaced = _to_be_replaced(new, contents, replace_profiles)
+        _remember(
+            store, path, RecordedMove(source.resolve(), old.version, active, {**earlier.profiles, **replaced})
+        )
         messages = old_settings.carry_launcher_settings(source, path, share_prefix=share_prefix)
         kept, backups = _put_profiles(new, contents, replace_profiles, old.version)
     failures, warnings = _install_mods(path, wanted, progress, db_path, client)
@@ -501,10 +512,14 @@ def _grouped(mods: Iterable[ModInfo], choices: Mapping[str, int]) -> list[Record
     ]
 
 
-def _earlier_choices(move: RecordedMove | None, source: Path) -> dict[str, int]:
-    """Return which mods of the Forge the mods of ``source`` were taken for in earlier moves."""
-    if move is None or move.source != source.resolve():
-        return {}
+def _earlier_move(store: Path, path: Path, source: Path) -> RecordedMove:
+    """Return what was moved from ``source`` to ``path`` before, an empty record for nothing."""
+    move = load_move(store, path)
+    return move if move is not None and move.source == source.resolve() else RecordedMove(source.resolve(), "")
+
+
+def _earlier_choices(move: RecordedMove) -> dict[str, int]:
+    """Return which mods of the Forge the mods of the old installation were taken for in earlier moves."""
     return {name: mod.forge_id for mod in move.mods if mod.forge_id for name in mod.names}
 
 
@@ -571,7 +586,7 @@ def _check_needs(
     """
     judged = list(mods)
     ready = [number for number, mod in enumerate(mods) if mod.state == "ready"]
-    with open_catalog(db_path) as catalog, ForgeClient() if client is None else nullcontext(client) as forge:
+    with open_catalog(db_path) as catalog, _forge(client) as forge:
         for done, number in enumerate(ready):
             mod = mods[number]
             if progress is not None:
@@ -585,8 +600,18 @@ def _check_needs(
     return judged, ""
 
 
-def _judged_profile(summary: ProfileSummary, old: _Installation, new: GameLayout) -> MoveProfile:
-    """Say what copying the profile ``summary`` describes would do."""
+def _forge(client: ForgeClient | None) -> AbstractContextManager[ForgeClient]:
+    """Return ``client``, or one that gives up when the Forge does not answer once: many mods would wait."""
+    return ForgeClient(waits_again=False) if client is None else nullcontext(client)
+
+
+def _judged_profile(
+    summary: ProfileSummary, old: _Installation, new: GameLayout, replaced: str | None
+) -> MoveProfile:
+    """Say what copying the profile ``summary`` describes would do.
+
+    ``replaced`` is what an earlier move found in its place, ``None`` without one.
+    """
     judged = MoveProfile(
         file=summary.file,
         profile_id=summary.profile_id,
@@ -605,9 +630,16 @@ def _judged_profile(summary: ProfileSummary, old: _Installation, new: GameLayout
     target = new.root / new.profiles_dir / summary.file
     if not os.path.lexists(target):
         return judged
-    if _content_of(target) == content:
+    present = _content_of(target)
+    if present == content:
         return replace(judged, state="same")
-    return replace(judged, state="there", reason=_OTHER_CONTENT)
+    has_changed = replaced is not None and _digest(present) != replaced
+    return replace(
+        judged,
+        state="there",
+        reason=_CHANGED_SINCE if has_changed else _OTHER_CONTENT,
+        changed_since_move=has_changed,
+    )
 
 
 def _read_profile(file: Path) -> tuple[bytes, dict[str, Json]] | None:
@@ -627,6 +659,11 @@ def _content_of(file: Path) -> bytes | None:
         return file.read_bytes()
     except OSError:
         return None
+
+
+def _digest(content: bytes | None) -> str:
+    """Return the SHA-256 of ``content``, empty for nothing."""
+    return "" if content is None else hashlib.sha256(content).hexdigest()
 
 
 def _spt_of(profile: Mapping[str, Json]) -> str:
@@ -744,6 +781,19 @@ def _remember(store: Path, path: Path, move: RecordedMove) -> None:
         ) from error
 
 
+def _to_be_replaced(
+    new: _Installation, contents: Mapping[str, bytes], replaceable: Collection[str]
+) -> dict[str, str]:
+    """Return the digest of what the profiles ``contents`` will take the place of, empty for nothing."""
+    folder = new.layout.root / new.layout.profiles_dir
+    present = {profile_id: _content_of(folder / f"{profile_id}.json") for profile_id in contents}
+    return {
+        profile_id: _digest(content)
+        for profile_id, content in present.items()
+        if content != contents[profile_id] and (content is None or profile_id in replaceable)
+    }
+
+
 def _put_profiles(
     new: _Installation, contents: Mapping[str, bytes], replaceable: Collection[str], old_version: str
 ) -> tuple[list[str], list[Path]]:
@@ -778,7 +828,10 @@ def _put_profiles(
     try:
         apply_change(new.repo, "moving your profiles", [step], subject="player profiles")
     except BaseException:
-        drop_backups(root, backups)
+        # Stopped at the very end the change is complete, and the copies are all that is left of the old state.
+        pairs = zip(replaced, backups, strict=True)
+        if all(_content_of(root / file) == _content_of(root / copy) for file, copy in pairs):
+            drop_backups(root, backups)
         raise
     return kept, backups
 
@@ -797,7 +850,7 @@ def _install_mods(
     """
     failures: list[MoveFailure] = []
     warnings: list[str] = []
-    with ForgeClient() if client is None else nullcontext(client) as forge:
+    with _forge(client) as forge:
         for done, (mod_id, names) in enumerate(wanted.items()):
             report = _counted(progress, done, len(wanted), names[0])
             if report is not None:
@@ -831,6 +884,6 @@ def _counted(progress: Progress | None, done: int, total: int, name: str) -> Pro
         nonlocal furthest
         furthest = max(furthest, (100 * done + percent) // total)
         doing = "finishing" if step == InstallStep.COMMIT else message.replace("the working tree", "the game folder")
-        progress(step=MODS_STEP, percent=furthest, message=f"{name} ({done + 1} of {total}): {doing}")
+        progress(step="mods", percent=furthest, message=f"{name} ({done + 1} of {total}): {doing}")
 
     return report

@@ -38,6 +38,7 @@ function profile(id: string, overrides: Partial<MoveProfile> = {}): MoveProfile 
 		state: 'ready',
 		reason: '',
 		unproven: false,
+		changed_since_move: false,
 		...overrides
 	};
 }

@@ -120,9 +120,11 @@ class CliMove:
         )
 
     def start(self, replace: Sequence[str] = ()) -> RunningCall[CliResult]:
-        """Start ``move start --yes``."""
+        """Start ``move start``, with ``--yes`` or agreeing to every question."""
         options = [part for profile_id in replace for part in ("--replace-profile", profile_id)]
-        return self.new.start_cli("move", "start", str(self._old), *options, "--yes")
+        if not replace:
+            options.append("--yes")
+        return self.new.start_cli("move", "start", str(self._old), *options, answers="y\n" * (len(replace) + 1))
 
     def run(self, replace: Sequence[str] = ()) -> Moved:
         """Run ``move start --yes`` to its end."""

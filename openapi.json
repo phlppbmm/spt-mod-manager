@@ -6711,6 +6711,11 @@
             "default": false,
             "title": "Unproven",
             "type": "boolean"
+          },
+          "changed_since_move": {
+            "default": false,
+            "title": "Changed Since Move",
+            "type": "boolean"
           }
         },
         "required": [

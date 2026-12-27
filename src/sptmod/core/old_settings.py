@@ -34,6 +34,7 @@ _DEFAULT_VALUE: Final = "# Default value:"
 
 _SEPARATORS: Final = re.compile(r"[\\/]+")
 _BETWEEN_PATHS: Final = re.compile(r"[\s\"'=:;,]+")
+SETTINGS_STAY: Final = "The new installation already has settings of the SPT launcher. They stay as they are."
 _LINUX_SETTINGS: Final = "LinuxSettings"
 _PREFIX_PATH: Final = "PrefixPath"
 _DRIVE_C: Final = "drive_c"
@@ -125,7 +126,7 @@ def carry_launcher_settings(source: Path, target: Path, *, share_prefix: bool = 
     source, target = Path(os.path.abspath(source)), Path(os.path.abspath(target))
     place = target / detect_layout(target).launcher_settings_file
     if os.path.lexists(place):
-        return ["The new installation already has settings of the SPT launcher. They stay as they are."]
+        return [SETTINGS_STAY]
     try:
         text = (source / detect_layout(source).launcher_settings_file).read_text(encoding="utf-8-sig")
         old: Json = json.loads(text)

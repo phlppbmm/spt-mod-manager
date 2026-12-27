@@ -2348,7 +2348,11 @@ reached, the rest of the plan stands and `notice` says what was not checked.
 (`core/old_settings.py`), all profiles in one change, then one `install_mod` per mod. No file of a mod is ever copied, and
 changed settings of mods are only listed, for the player to redo. Each step skips what is there, so the same call completes
 after a kill, and the app can call it once per mod. A profile with other content stays, unless it is in `replace_profiles`;
-then it is copied into the game's own backups folder first. A mod that fails is reported in `failed` and the rest goes on.
+then it is copied into the game's own backups folder first.
+The record keeps the SHA-256 of what a moved profile took the place of. One that has another content later was
+changed since (`changed_since_move`), so `--replace-profile` with `--yes` leaves it alone: the player has to be asked
+again. The command line calls `apply_move` per mod as well and says after each call what was moved.
+A Forge that does not answer is asked only once (`waits_again`); the command line then moves the profiles alone. A mod that fails is reported in `failed` and the rest goes on.
 Only an error about the folder itself
 ends the call, and the Forge being out of reach, because every other mod would wait for the same answer. What is reported as moved is read from the folder afterwards.
 

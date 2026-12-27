@@ -1,9 +1,11 @@
 """Moving profiles and mods into a new installation, repeating it and taking it back."""
 
 import shutil
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -125,6 +127,28 @@ def test_a_refused_write_leaves_every_profile_as_it_was(moving: Moving) -> None:
     assert moving.profile(moving.new, PLAYED).read_text(encoding="utf-8") == profile_text("Newer")
     assert not moving.profile(moving.new, STARTED).exists()
     assert not list((folder / "backups").iterdir())
+
+
+def test_a_stop_while_tidying_up_keeps_the_copy_of_a_replaced_profile(
+    moving: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replacement is complete by then, so the copy is all the player has left of the other state."""
+    moving.write_profile(moving.new, PLAYED, profile_text("Newer"))
+    file = moving.profile(moving.new, PLAYED)
+    run: Callable[..., Any] = subprocess.run
+
+    def stop(command: list[str], *args: Any, check: bool = False, **kwargs: Any) -> Any:
+        if "gc" in command and file.read_text(encoding="utf-8") == profile_text():
+            raise KeyboardInterrupt
+        return run(command, *args, check=check, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", stop)
+    with pytest.raises(KeyboardInterrupt):
+        moving.apply(profiles=(PLAYED,), replace=(PLAYED,))
+
+    assert file.read_text(encoding="utf-8") == profile_text()
+    (copy,) = moving.new.rglob(f"backups/*/{PLAYED}.json")
+    assert copy.read_text(encoding="utf-8") == profile_text("Newer")
 
 
 def test_a_killed_move_of_profiles_is_completed_by_the_next_call(moving: Moving) -> None:

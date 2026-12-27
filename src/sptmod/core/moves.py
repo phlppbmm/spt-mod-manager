@@ -44,11 +44,16 @@ class RecordedMod:
 
 @dataclass(frozen=True)
 class RecordedMove:
-    """The installation a player moved from, as it was at the last move."""
+    """The installation a player moved from, as it was at the last move.
+
+    ``profiles`` holds, for each profile that was moved, the SHA-256 of what
+    the new installation had in its place right before, empty for nothing.
+    """
 
     source: Path
     source_version: str
     mods: list[RecordedMod] = field(default_factory=list[RecordedMod])
+    profiles: dict[str, str] = field(default_factory=dict[str, str])
 
 
 def default_moves_path() -> Path:
@@ -67,8 +72,19 @@ def load_move(store: Path, game_dir: Path) -> RecordedMove | None:
         return None
     if isinstance(raw, dict):
         source, version, mods = raw.get("source"), raw.get("source_version"), raw.get("mods")
-        if isinstance(source, str) and isinstance(version, str) and isinstance(mods, list):
-            return RecordedMove(Path(source), version, [_read_mod(store, mod) for mod in mods])
+        profiles = raw.get("profiles", {})
+        if (
+            isinstance(source, str)
+            and isinstance(version, str)
+            and isinstance(mods, list)
+            and isinstance(profiles, dict)
+        ):
+            return RecordedMove(
+                Path(source),
+                version,
+                [_read_mod(store, mod) for mod in mods],
+                {name: str(content) for name, content in profiles.items()},
+            )
     raise _damaged(store)
 
 
@@ -87,7 +103,12 @@ def save_move(store: Path, game_dir: Path, move: RecordedMove) -> None:
     ]
     games = {
         **_read_store(store),
-        _key(game_dir): {"source": str(move.source), "source_version": move.source_version, "mods": mods},
+        _key(game_dir): {
+            "source": str(move.source),
+            "source_version": move.source_version,
+            "mods": mods,
+            "profiles": dict[str, Json](move.profiles),
+        },
     }
     store.parent.mkdir(parents=True, exist_ok=True)
     descriptor, draft = tempfile.mkstemp(dir=store.parent, prefix=_TEMP_PREFIX)

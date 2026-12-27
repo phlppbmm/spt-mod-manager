@@ -14,8 +14,8 @@ from sptmod.cli.base import console, error_console, move_app
 from sptmod.cli.base import handled as _handled
 from sptmod.cli.base import report_progress as _report_progress
 from sptmod.core import services
-from sptmod.core.errors import InvalidPathError, ModNotFoundError
-from sptmod.core.services.move import MODS_STEP
+from sptmod.core.errors import InvalidPathError, ModNotFoundError, SptmodError
+from sptmod.core.old_settings import SETTINGS_STAY
 
 INTERRUPTED: Final = 130
 _SOURCE_HELP: Final = "Folder of the older SPT installation; it is only read."
@@ -93,6 +93,9 @@ def _print_unlinked(source: Path, mods: Sequence[services.MoveMod]) -> None:
 def _chosen_profiles(plan: services.MovePlan, choice: _Choice, yes: bool) -> tuple[list[str], list[str]]:
     """Return the profiles to move and which of them may replace the one in the new installation.
 
+    ``--replace-profile`` answers for the one that was there at the first move.
+    One that changed since then is asked about again, so ``--yes`` keeps it.
+
     One that may not is among the first, so that the result names it as left alone.
 
     Raises:
@@ -108,7 +111,7 @@ def _chosen_profiles(plan: services.MovePlan, choice: _Choice, yes: bool) -> tup
     replaced = [
         profile.profile_id
         for profile in left
-        if profile.profile_id in choice.replaced
+        if (profile.profile_id in choice.replaced and not profile.changed_since_move)
         or (profile.state == "there" and not yes and _may_replace(profile))
     ]
     # One that is the same can be half of an interrupted move, which is undone before anything else.
@@ -117,8 +120,8 @@ def _chosen_profiles(plan: services.MovePlan, choice: _Choice, yes: bool) -> tup
 
 def _may_replace(profile: services.MoveProfile) -> bool:
     return _confirmed(
-        f"the new installation has the profile {profile.profile_id} ({profile.nickname}) with other content; "
-        f"replace it by the old one? A copy is kept in the backups folder",
+        f"{profile.profile_id} ({profile.nickname}): {profile.reason} "
+        f"Replace it by the old one? A copy is kept in the backups folder",
         default=False,
     )
 
@@ -146,18 +149,26 @@ def _words(mod: services.MoveMod) -> set[str]:
     return {*(name.casefold() for name in mod.names), str(mod.forge_id or _label(mod))}
 
 
-def _print_result(plan: services.MovePlan, result: services.MoveResult) -> None:
-    """Say what was moved, what was not and what the player has to redo."""
+def _print_result(plan: services.MovePlan, result: services.MoveResult, said: set[str]) -> None:
+    """Say what one call moved, what it did not and what the player has to redo.
+
+    ``said`` are the messages the player knows; every call repeats the ones about the launcher.
+    """
     for profile_id in result.profiles:
         _say(f"moved profile {profile_id}")
     for profile_id in result.profiles_kept:
-        _say(f"left profile {profile_id} alone, the new installation has it with other content")
+        _say(
+            f"left profile {profile_id} alone, the new installation has it with other content; "
+            f"to be asked whether to replace it, run the command without --yes"
+        )
     for backup in result.backups:
         _say(f"kept a copy of the replaced profile in {backup}")
     for mod in result.mods:
         _say(f"moved {mod.name} {mod.version}")
     for message in result.messages:
-        _say(f"note: {message}")
+        if message not in said:
+            _say(f"note: {message}")
+    said.update(result.messages)
     moved = {mod.forge_id for mod in result.mods}
     for mod in plan.mods:
         if mod.settings and not moved.isdisjoint([mod.forge_id, *(found.mod_id for found in mod.candidates)]):
@@ -222,7 +233,7 @@ def move_start(
     with _handled():
         plan = services.plan_move(Path.cwd(), source, _report_progress)
         _print_plan(plan)
-        mods = _chosen_mods(plan, choice)
+        mods = _chosen_mods(plan, choice) if plan.checked else []
         profiles, replaced = _chosen_profiles(plan, choice, yes)
         staying = {
             profile.profile_id
@@ -233,22 +244,32 @@ def move_start(
             f"move {len(set(profiles) - staying)} profile(s) and {len(mods)} mod(s)? The old installation is only read"
         ):
             raise typer.Abort
-        steps: set[str] = set()
-
-        def report(step: str, percent: int, message: str) -> None:
-            steps.add(step)
-            _report_progress(step, percent, message)
-
         try:
-            result = services.apply_move(Path.cwd(), source, profiles, mods, replaced, share_prefix, report)
-        except KeyboardInterrupt:
-            # The profiles are done by then, and the player may play before going on.
-            left = [] if MODS_STEP in steps else replaced
-            command = _command_to_continue(source, choice, left, share_prefix)
+            # One call for the profiles and one per mod, so what is done is said before anything can go wrong.
+            result = services.apply_move(Path.cwd(), source, profiles, (), replaced, share_prefix, _report_progress)
+            said = set[str]()
+            _print_result(plan, result, said)
+            said.add(SETTINGS_STAY)
+            replaced = []
+            for number, mod_id in enumerate(mods, 1):
+                _say(f"mod {number} of {len(mods)}")
+                result = services.apply_move(Path.cwd(), source, mods=[mod_id], progress=_report_mod)
+                _print_result(plan, result, said)
+        except (KeyboardInterrupt, SptmodError) as error:
+            command = _command_to_continue(source, choice, replaced, share_prefix)
             error_console.print(f"stopped; continue with: {command}", markup=False, soft_wrap=True)
+            if isinstance(error, SptmodError):
+                raise
             raise typer.Exit(INTERRUPTED) from None
-        _print_result(plan, result)
+        if not plan.checked:
+            _say(f"no mod was moved: {plan.notice} Run the same command again later.")
         _print_waiting(services.list_waiting_mods(Path.cwd()))
+
+
+def _report_mod(step: str, percent: int, message: str) -> None:
+    """Print the progress of one mod; the step before it only looks at the profiles again."""
+    if step != "profiles":
+        _report_progress(step, percent, message.replace(" (1 of 1)", ""))
 
 
 def _command_to_continue(source: Path, choice: _Choice, replaced: Sequence[str], share_prefix: bool) -> str:

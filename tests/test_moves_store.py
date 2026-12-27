@@ -14,7 +14,10 @@ from sptmod.core.modmeta import InvalidMetadataError
 from sptmod.core.moves import RecordedMod, RecordedMove, load_move, save_move
 
 MOVE = RecordedMove(
-    Path("/old"), "4.1.7", [RecordedMod(["Cool", "Cool (client)"], 7, "1.0.0"), RecordedMod(["Homemade"], None, "")]
+    Path("/old"),
+    "4.1.7",
+    [RecordedMod(["Cool", "Cool (client)"], 7, "1.0.0"), RecordedMod(["Homemade"], None, "")],
+    {"a1": "9f"},
 )
 
 
@@ -43,6 +46,7 @@ def test_a_move_is_remembered_per_game_folder(tmp_path: Path) -> None:
         {"games": []},
         {"games": {"HERE": "x"}},
         {"games": {"HERE": {"source": 1, "source_version": "", "mods": []}}},
+        {"games": {"HERE": {"source": "/old", "source_version": "", "mods": [], "profiles": []}}},
         {"games": {"HERE": {"source": "/old", "source_version": None, "mods": []}}},
         {"games": {"HERE": {"source": "/old", "source_version": "", "mods": None}}},
         {"games": {"HERE": {"source": "/old", "source_version": "", "mods": ["x"]}}},

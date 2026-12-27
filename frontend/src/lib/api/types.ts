@@ -3278,6 +3278,11 @@ export interface components {
              * @default false
              */
             unproven: boolean;
+            /**
+             * Changed Since Move
+             * @default false
+             */
+            changed_since_move: boolean;
         };
         /** @enum {string} */
         MoveProfileState: "ready" | "there" | "same" | "unreadable";

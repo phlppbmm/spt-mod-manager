@@ -187,6 +187,7 @@ class ForgeClient:
         rate_per_minute: int = DEFAULT_RATE_PER_MINUTE,
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: float = DEFAULT_TIMEOUT,
+        waits_again: bool = True,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -199,6 +200,8 @@ class ForgeClient:
                 Defaults to 200.
             max_retries: Maximum number of retries on 429 or 5xx (default: 4).
             timeout: Request timeout in seconds (default: 30.0).
+            waits_again: Whether a request nobody answered in time is sent
+                again, which can take minutes (default: True).
             clock: Callable returning the current monotonic time
                 (default: time.monotonic). Injected for testing.
             sleep: Callable to sleep for a given duration in seconds
@@ -214,6 +217,7 @@ class ForgeClient:
         self.base_url = base_url.rstrip("/")
         self.rate_per_minute = rate_per_minute
         self.max_retries = max_retries
+        self._waits_again = waits_again
         self._clock = clock
         self._sleep = sleep
         self._tokens = float(rate_per_minute)
@@ -265,6 +269,8 @@ class ForgeClient:
                 response = self._http.get(url, params=params)
             except httpx.HTTPError as error:
                 reason = f"{url} failed: {error}"
+                if isinstance(error, httpx.TimeoutException) and not self._waits_again:
+                    break
             else:
                 if response.status_code != 429 and response.status_code < 500:
                     return response

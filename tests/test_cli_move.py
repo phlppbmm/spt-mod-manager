@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import respx
 from typer.testing import CliRunner, Result
 
 from conftest import invoke_rpc
@@ -115,6 +116,7 @@ def test_start_asks_and_reports_what_happened(player: Moving) -> None:
     assert "move 1 profile(s) and 2 mod(s)?" in declined.output
     assert accepted.exit_code == 0
     assert _arrived(player) == ({PLAYED}, {"First", "Tuned"})
+    assert accepted.output.count("no settings of the SPT launcher") == 1
     for expected in (f"moved profile {PLAYED}", "moved First 2.0.0", "set Tuned up again", CONFIG, "not here yet"):
         assert expected in accepted.output
     after = accepted.output[accepted.output.index("not here yet") :]
@@ -300,6 +302,55 @@ def test_a_killed_move_is_completed_by_the_same_command(
 
     scenario = Scenario(moving.new, move, move, moving.old.parent / "scratch")
     assert not problems_after_every_step(scenario, Fault.KILLED, judge)
+
+
+def test_a_profile_played_since_the_move_is_only_replaced_after_asking(player: Moving) -> None:
+    """The same command must not throw away what the player played in between, but the player can want it."""
+    command = ("--no-mods", "--replace-profile", PLAYED)
+    player.write_profile(player.new, PLAYED, profile_text("Newer"))
+    first = _start(player, *command, "--yes")
+    player.write_profile(player.new, PLAYED, profile_text("Played on"))
+
+    second = _start(player, *command, "--yes")
+    kept = player.profile(player.new, PLAYED).read_text(encoding="utf-8")
+    third = _start(player, *command, answer="y\ny\n")
+
+    assert "kept a copy of the replaced profile" in first.output
+    assert kept == profile_text("Played on")
+    assert "has changed since" in second.output
+    assert "run the command without --yes" in second.output
+    assert "kept a copy of the replaced profile" in third.output
+    assert player.profile(player.new, PLAYED).read_text(encoding="utf-8") == profile_text()
+
+
+def test_an_outage_says_what_was_moved_and_how_to_go_on(player: Moving, respx_router: respx.MockRouter) -> None:
+    """The plan still reached the Forge, and the first download does not any more."""
+    player.write_profile(player.new, PLAYED, profile_text("Newer"))
+    route = player.forge.publish(player.forge.list_mod(8, "Extra"), "2.0.0", {}, spt=FITS_NEW)
+    route.mock(side_effect=httpx.ConnectError("no network"))
+    respx_router.get(url__regex=r".*/ping").mock(side_effect=httpx.ConnectError("no network"))
+    player.sync()
+
+    result = _start(player, "--with-mod", "8", "--replace-profile", PLAYED, "--yes")
+
+    assert result.exit_code not in (0, 130)
+    for expected in (f"moved profile {PLAYED}", "kept a copy of the replaced profile", "moved First 2.0.0"):
+        assert expected in result.output
+    (command,) = (line for line in result.output.splitlines() if "continue with: " in line)
+    assert command.endswith("--with-mod 8 --yes")
+
+
+def test_without_the_forge_the_profiles_are_moved_nevertheless(
+    player: Moving, respx_router: respx.MockRouter
+) -> None:
+    """The mods wait for the next run instead of failing one by one."""
+    respx_router.get("/mods/dependencies").mock(side_effect=httpx.ReadTimeout("no answer"))
+
+    result = _start(player, "--yes")
+
+    assert result.exit_code == 0
+    assert _arrived(player) == ({PLAYED}, set())
+    assert "no mod was moved: The Forge cannot be reached" in result.output
 
 
 def test_waiting_tells_the_three_cases_apart(player: Moving) -> None:

@@ -405,7 +405,7 @@ def test_a_switched_off_part_of_spt_stops_operations_until_the_return_to_setup(
     assert _subjects(game) == recorded
     return_to_setup(game)
     after = managed_files(game)
-    assert {path for path in before if path != ".gitignore" and before[path] != after.get(path)} == set()
+    assert {path for path, entry in before.items() if path != ".gitignore" and entry != after.get(path)} == set()
     _install(game, tmp_path)
     for path in SPT_CLIENT_FILES:
         (game / path).unlink()

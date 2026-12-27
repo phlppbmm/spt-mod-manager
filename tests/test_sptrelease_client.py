@@ -533,10 +533,10 @@ def test_a_single_failing_source_lets_the_whole_call_fail(
 # The hourly limit for anonymous requests.
 # --------------------------------------------------------------------------
 
-# The moment the request budget of the hour is refilled, half an hour from
-# now, and one that went by an hour ago; both are relative to the run, because
-# whether a reset lies ahead is exactly what decides the wording.
-RESET_EPOCH = int(datetime.now(tz=UTC).timestamp()) + 1800
+# The moment the request budget of the hour is refilled, longer from now than a
+# run of the suite takes, and one that went by an hour ago; both are relative to
+# the run, because whether a reset lies ahead is exactly what decides the wording.
+RESET_EPOCH = int(datetime.now(tz=UTC).timestamp()) + 6 * 3600
 PASSED_EPOCH = int(datetime.now(tz=UTC).timestamp()) - 3600
 
 

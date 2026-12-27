@@ -193,9 +193,10 @@ def test_a_release_naming_the_newer_server_folder_fits_the_older_layout(
 def test_the_release_in_place_is_left_alone(sptmod: Sptmod, forge: FakeForge) -> None:
     """Apply the installed release, and ask the command line for a wrong direction.
 
-    The first changes nothing and leaves nothing to undo. The command line
-    refuses to update to the same or an older version, to downgrade to a newer
-    one, and to change anything when nobody can confirm.
+    Neither way of installing the same version again changes a whole
+    installation or leaves something to undo. The command line refuses to
+    update to an older version, to downgrade to a newer one, and to change
+    anything when nobody can confirm.
     """
     layout = sptmod.game.layout
     sptmod.arrange_rpc("init_game_dir")
@@ -210,8 +211,11 @@ def test_the_release_in_place_is_left_alone(sptmod: Sptmod, forge: FakeForge) ->
     assert (applied["version"], applied["files"]) == (layout.spt_version, [])
     assert sptmod.rpc("revert_spt_update").error.code == NOTHING_TO_UNDO.rpc_code
 
+    again = sptmod.cli("spt", "update", layout.spt_version, "--yes")
+    assert again.exit_code == 0, again.describe()
+    assert sptmod.rpc("revert_spt_update").error.code == NOTHING_TO_UNDO.rpc_code
+
     for command, version, code in [
-        ("update", layout.spt_version, 2),
         ("update", older, 2),
         ("downgrade", newer, 2),
         ("update", newer, 1),

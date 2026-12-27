@@ -183,9 +183,11 @@ class RunningCall[T]:
         """Kill the process at once, with every process it has started, and wait for them.
 
         Returning only once they are gone keeps a surviving ``git`` from
-        changing files while the scenario already looks at them.
+        changing files while the scenario already looks at them. The process
+        stands still first, or it could start another one after they are listed.
         """
         with contextlib.suppress(psutil.NoSuchProcess):
+            psutil.Process(self.process.pid).suspend()
             children = psutil.Process(self.process.pid).children(recursive=True)
             self.process.kill()
             for child in children:

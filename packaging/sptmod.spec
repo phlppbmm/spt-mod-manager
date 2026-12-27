@@ -6,7 +6,7 @@ analysis = Analysis(
     [os.path.join(SPECPATH, "sptmod_entry.py")],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[(os.path.join(SPECPATH, "..", "licenses"), "licenses")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

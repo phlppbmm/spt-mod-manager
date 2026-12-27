@@ -228,6 +228,25 @@ def test_undo_does_not_go_back_to_a_state_without_an_essential_file(
     assert NO_CHANGE not in _assert_refused(root)
 
 
+@LAYOUTS
+def test_undo_does_not_delete_a_server_program_that_was_brought_back(
+    tmp_path: Path, spt_release_source: SptReleaseSource, make_archive: MakeArchive, series: Series
+) -> None:
+    """Update, lose the Windows server to an antivirus program, install the same version again.
+
+    The other server program is still there before that, so the state looks
+    whole, but going back to it would delete the program once more.
+    """
+    root = build_installation(tmp_path / "game", series)
+    record_everything(root)
+    apply_release(spt_release_source, make_archive, root, series, series.newer)
+    (root / series.server).unlink()
+    apply_release(spt_release_source, make_archive, root, series, series.newer)
+    assert (root / series.server).is_file()
+
+    assert "SPT.Server.exe" in _assert_refused(root)
+
+
 def test_undo_does_not_skip_the_youngest_server_change(tmp_path: Path) -> None:
     """When the youngest change cannot be undone, the one before it is not offered instead.
 

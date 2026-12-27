@@ -203,7 +203,10 @@ def _work_out(repo: Repo, layout: GameLayout, pending: _Change | None) -> _Undo:
         return _Undo(problem=NOTHING_TO_UNDO)
     if is_of_other_generation(change.before, layout):
         return _Undo(problem=f"The last SPT change cannot be undone. {OTHER_GENERATION}")
-    missing = missing_parts(change.before, layout)
+    # A change that only adds server programs brought lost ones back; a new version changes the others too.
+    replaced = _replaced_servers(layout, change)
+    lost = [] if replaced & change.before.keys() else sorted(path.name for path in replaced)
+    missing = [*missing_parts(change.before, layout), *lost]
     if missing:
         return _Undo(
             problem=(

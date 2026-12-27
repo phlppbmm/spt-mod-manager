@@ -1,7 +1,8 @@
 """What the official SPT 5.0 launcher works out for a game that runs under Wine.
 
 Rebuilt from its ``LinuxHelper.cs``, ``ConfigHelper.cs`` and ``Paths.cs``, so
-SPT 5.0 starts without the launcher ever having run.
+SPT 5.0 starts without the launcher ever having run. That launcher is
+Copyright (c) 2026 SPT; its NCSA licence is in ``licenses/SPT-Launcher.txt``.
 """
 
 import os

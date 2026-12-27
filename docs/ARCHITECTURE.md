@@ -169,6 +169,7 @@ src-tauri/              Tauri v2 desktop app
   tauri.conf.json       bundle targets, updater endpoint and pubkey
   tauri.bundle.conf.json bundle-only overlay declaring the sidecar resource
   sidecar/              PyInstaller output, untracked, declared as bundle resource
+licenses/               notices of the projects sptmod rebuilds parts of; packed into the bundle
 packaging/              freezing the Python core for the desktop bundle
   sptmod_entry.py       PyInstaller entry point (calls sptmod.cli.main)
   sptmod.spec           one-dir build named sptmod, console mode, UPX off

@@ -421,8 +421,9 @@ def _refuse_changed_spt(now: _Present, layout: GameLayout, introduction: Introdu
     ):
         raise ConflictError(
             f"SPT has changed since the setup, and the older version of sptmod that set this folder up "
-            f"did not record all of its files, so two versions of SPT would be mixed. Change SPT back to "
-            f"{introduction.spt_version} first, then go back to the state at setup."
+            f"did not record all of its files, so two versions of SPT would be mixed. Install "
+            f"{f'SPT {introduction.spt_version}' if introduction.spt_version else 'the SPT version of the setup'} "
+            f"again first, then go back to the state at setup."
         )
 
 

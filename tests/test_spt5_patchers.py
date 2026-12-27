@@ -252,6 +252,8 @@ def test_an_update_takes_over_the_prepatcher_adopted_apart(
     assert [mod.name for mod in services.list_mods(game)] == ["Traders"]
     assert [warning.mod for warning in result.warnings] == [GUID]
     assert f"{PATCHERS}/{GUID}" in result.warnings[0].message
+    is_same = (name, content) == ("enums.json", "[1]")
+    assert ("replaced enums.json, with any changes of yours" in result.warnings[0].message) == (not is_same)
     assert not git(game, "status", "--porcelain")
     services.disable_mod(game, "Traders")
     assert not (game / DEFINITION).parent.exists()

@@ -262,14 +262,29 @@ describe('the SPT release list', () => {
 		expect(screen.getByText('Escape from Tarkov build 41000')).toBeInTheDocument();
 	});
 
-	it('offers no action for the release that is already installed', async () => {
+	it('puts the installed release in place again, which brings lost files back', async () => {
+		const user = userEvent.setup();
 		stubMount({ releases });
 		render(Page);
 
 		await screen.findByRole('link', { name: '4.2.0' });
 		const row = within(rowOf('4.1.0'));
 		expect(row.getByText('Installed')).toBeInTheDocument();
-		expect(row.queryByRole('button')).toBeNull();
+		await user.click(row.getByRole('button', { name: 'Install again' }));
+
+		expect(
+			await screen.findByRole('dialog', { name: 'Install SPT 4.1.0 again?' })
+		).toBeInTheDocument();
+	});
+
+	it('offers no action for the installed release without a download', async () => {
+		stubMount({
+			releases: { ...releases, releases: [release({ version: '4.1.0', downloadable: false })] }
+		});
+		render(Page);
+
+		await screen.findByRole('link', { name: '4.1.0' });
+		expect(within(rowOf('4.1.0')).queryByRole('button')).toBeNull();
 	});
 
 	it('offers an update for a newer release', async () => {

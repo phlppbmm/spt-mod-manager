@@ -446,17 +446,37 @@ def test_update_reports_a_release_that_is_already_in_place(
     assert _subjects(fake_game_dir_runtime) == ["chore: clean SPT 4.1.0"]
 
 
+def test_the_installed_version_can_be_put_in_place_again(
+    spt_game_dir: Path,
+    spt_release_source: SptReleaseSource,
+    make_spt_release: MakeSptRelease,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Antivirus programs delete files of SPT, and the same release brings them back.
+
+    The question says what happens instead of a change from a version to itself.
+    """
+    _offer(spt_release_source, make_spt_release, INSTALLED)
+    lost = spt_game_dir / "winhttp.dll"
+    lost.unlink(missing_ok=True)
+    monkeypatch.chdir(spt_game_dir)
+
+    exit_code, output, _ = _invoke(["spt", "update", INSTALLED], "y\n")
+
+    assert exit_code == 0
+    assert f"install SPT {INSTALLED} again?" in _text(output)
+    assert lost.is_file()
+
+
 @pytest.mark.parametrize(
     ("command", "version", "expected"),
     [
         ("update", OLDER, "is not newer than the installed 4.1.0"),
-        ("update", INSTALLED, "is not newer than the installed 4.1.0"),
         ("downgrade", NEW, "is not older than the installed 4.1.0"),
-        ("downgrade", INSTALLED, "is not older than the installed 4.1.0"),
+        ("downgrade", INSTALLED, "is not older than the installed 4.1.0; install it"),
     ],
     ids=[
         "update-to-older",
-        "update-to-installed",
         "downgrade-to-newer",
         "downgrade-to-installed",
     ],

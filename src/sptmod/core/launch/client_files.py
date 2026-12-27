@@ -231,6 +231,7 @@ def _patch(layout: GameLayout, build: str, wanted: str, progress: Progress | Non
         new_note[target.name] = judged
         if not judged.original or _sum_of_backup(target.backup) != judged.original:
             log(root, f"No original of {target.name} is kept, so it cannot be put back or patched anew.")
+    _refuse_unproven(jobs, targets, wanted)
     patched = {target.name for target in targets}
     dropped = {name: entry for name, entry in note.items() if name not in patched}
     moves = _way_back(root, dropped, build, wanted, listed)
@@ -251,6 +252,34 @@ def _patch(layout: GameLayout, build: str, wanted: str, progress: Progress | Non
     finally:
         _remove_leftovers(root, targets)
     return bool(moves)
+
+
+def _refuse_unproven(jobs: list[_Job], targets: list[_Target], wanted: str) -> None:
+    """Refuse a game file only its size speaks for when another SPT version patched this folder.
+
+    The official launcher patches one file after the other. When it was killed
+    in between, the other file is the result of the installed patch, and the
+    one without a backup is a true original.
+
+    Raises:
+        LaunchError: Such a file may be patched as well.
+    """
+    for job in jobs:
+        evidence = job.target.evidence
+        proven = job.source == job.target.backup or evidence.listed or job.original == evidence.entry.original
+        if not proven and any(_is_patched_by_another(target) for target in targets if target != job.target):
+            raise _refusal(job.target.name, wanted)
+
+
+def _is_patched_by_another(target: _Target) -> bool:
+    """Whether a file with an original beside it is missing, or patched by a version neither installed nor noted."""
+    original = _sum_of_backup(target.backup)
+    if not original or not _is_usable(target, target.backup, original):
+        return False
+    current = _sum_of(target.file)
+    if not current:
+        return True
+    return current not in (original, target.evidence.entry.result) and not is_result_of(target.delta, target.file)
 
 
 def _way_back(
@@ -344,11 +373,16 @@ def _judged(target: _Target, build: str, wanted: str) -> _Entry | _Job:
         return replace(known, listed=evidence.listed) if evidence.same_client else known
     places = [(target.backup, _sum_of_backup(target.backup)), (target.file, current)]
     for path, content in sorted(places, key=lambda place: place[1] != known.original):
-        if content and path.stat().st_size == target.header.old_size and _is_original(path, content, evidence):
+        if content and _is_usable(target, path, content):
             return _Job(target, path, content, current)
     if current and is_result_of(target.delta, target.file):
         return _Entry(target.delta_sum, "", current, evidence.listed, build)
     raise _refusal(target.name, wanted if current else None)
+
+
+def _is_usable(target: _Target, path: Path, content: str) -> bool:
+    """Whether ``target`` can be made from ``path``: an original of the size the patch expects."""
+    return path.stat().st_size == target.header.old_size and _is_original(path, content, target.evidence)
 
 
 def _refusal(name: str, wanted: str | None) -> LaunchError:

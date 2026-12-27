@@ -18,16 +18,21 @@ from client_folder import (
     ASSEMBLY,
     BUILD,
     CLIENT,
+    FIRST_SPT,
+    LARGER_CLIENT,
     LISTED,
     METADATA,
     NEXT_BUILD,
     NEXT_CLIENT,
     PATCHES,
+    SECOND_SPT,
     SIZE,
+    Change,
     ClientFolder,
     Disk,
     Release,
     make_delta,
+    official_launcher,
     patched_by,
 )
 from sptmod.core.game_dir import detect_layout
@@ -168,3 +173,104 @@ def test_a_file_judged_without_a_version_is_not_tied_to_the_client(tmp_path: Pat
     assert game.prepare()
     assert (game / BACKUP).read_bytes() == OTHER
     assert not (game / LISTED).exists()
+
+
+@pytest.fixture(name="unlisted")
+def fixture_unlisted(tmp_path: Path) -> ClientFolder:
+    """An untouched client without a file list, so that nothing proves its files, and the first SPT version."""
+    game = ClientFolder(tmp_path / "game")
+    (game / "BepInEx").mkdir(parents=True)
+    for name in ("version.dll", "winhttp.dll"):
+        game.write(name, b"MZ")
+    game.install_client(CLIENT, listed=False)
+    game.install_spt(CLIENT, FIRST_SPT)
+    return game
+
+
+@pytest.mark.parametrize("other_file", ["patched", "missing"])
+def test_a_file_without_backup_is_refused_next_to_one_of_another_spt_version(
+    unlisted: ClientFolder, other_file: str
+) -> None:
+    """Start with the official launcher, lose one backup and update SPT; the other file, or
+    only its backup, shows that another version patched this folder, so the file without a
+    backup is refused. A new copy with the file list is accepted."""
+    official_launcher(unlisted.root)
+    (unlisted / BACKUP).unlink()
+    if other_file == "missing":
+        (unlisted / METADATA).unlink()
+    unlisted.install_spt(CLIENT, SECOND_SPT)
+    assert ASSEMBLY in unlisted.refusal()
+    unlisted.write(ASSEMBLY, CLIENT.assembly)
+    unlisted.list_files(CLIENT)
+    assert unlisted.prepare()
+    assert (unlisted.files(), unlisted.backups()) == (SECOND_SPT, CLIENT)
+
+
+def _killed_before(name: str) -> Change:
+    """The official launcher, killed after it patched every file but ``name``."""
+
+    def change(game: ClientFolder) -> None:
+        official_launcher(game.root)
+        (game / f"{name}{BACKUP_SUFFIX}").replace(game / name)
+
+    return change
+
+
+def _killed_after_a_backup(game: ClientFolder) -> None:
+    """The official launcher, killed when it had made its first backup."""
+    game.write(f"{METADATA}{BACKUP_SUFFIX}", CLIENT.metadata)
+
+
+def _copied_over_patched_files(game: ClientFolder) -> None:
+    """An untouched client copied over a folder of another SPT version that kept one backup."""
+    game.install_spt(CLIENT, SECOND_SPT)
+    official_launcher(game.root)
+    (game / BACKUP).unlink()
+    game.install_client(CLIENT, listed=False)
+    game.install_spt(CLIENT, FIRST_SPT)
+
+
+def _copied_over_another_client(game: ClientFolder) -> None:
+    """An untouched client copied over a patched one of another version, whose backups are left."""
+    game.install_client(LARGER_CLIENT, NEXT_BUILD, listed=False)
+    game.install_spt(LARGER_CLIENT, patched_by(LARGER_CLIENT, 3), NEXT_BUILD)
+    official_launcher(game.root)
+    (game / BACKUP).unlink()
+    game.install_client(CLIENT, listed=False)
+    game.install_spt(CLIENT, FIRST_SPT)
+
+
+def _patch_added(game: ClientFolder) -> None:
+    """A start with an SPT version that patches one file, then one that patches both."""
+    game.install_spt(CLIENT, SECOND_SPT)
+    (game / f"{PATCHES}/{ASSEMBLY}.delta").unlink()
+    game.prepare()
+    game.install_spt(CLIENT, FIRST_SPT)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _killed_before(ASSEMBLY),
+        _killed_before(METADATA),
+        _killed_after_a_backup,
+        _copied_over_patched_files,
+        _copied_over_another_client,
+        _patch_added,
+    ],
+    ids=[
+        "launcher-killed-before-the-assembly",
+        "launcher-killed-before-the-metadata",
+        "launcher-killed-after-a-backup",
+        "client-copied-over-patched-files",
+        "client-copied-over-another-one",
+        "spt-patches-one-more-file",
+    ],
+)
+def test_an_original_without_backup_is_accepted_in_a_healthy_folder(unlisted: ClientFolder, change: Change) -> None:
+    """Bring about the states in which one file is a true original without a backup while the
+    other one has a backup or is patched; nothing there comes from another SPT version
+    that sptmod does not know about, so the start goes on and keeps the originals."""
+    change(unlisted)
+    assert unlisted.prepare()
+    assert (unlisted.files(), unlisted.backups()) == (FIRST_SPT, CLIENT)

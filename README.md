@@ -20,7 +20,7 @@ part of it. This does not replace your own backup.
   `.gitignore` that includes `<runtime>/user/mods/**`,
   `<runtime>/user/profiles/*.json`, `BepInEx/plugins/**`, `BepInEx/config/**`,
   and `BepInEx/patchers/**` (where `<runtime>` is detected per game version:
-  `SPT_Runtime/` for 4.1+ or `SPT/` for 4.0).
+  `SPT_Runtime/` for 4.1+ or `SPT/` for 4.0), and for SPT 5 `<runtime>/user/patchers/**`.
 - **Every install can be taken back.** Each mod is one commit with `Mod-*` trailers. Removing or
   disabling a mod deletes every file it owns, whichever of its versions brought it, and enabling
   it again puts the last active version back, edited settings included. Nothing is moved into a

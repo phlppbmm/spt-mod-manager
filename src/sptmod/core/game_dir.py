@@ -127,6 +127,17 @@ class GameLayout:
         return self.runtime_dir / "user" / "mods"
 
     @property
+    def server_mod_dirs(self) -> tuple[Path, ...]:
+        """The directories the server loads mods from.
+
+        In SPT 5 that is also the one of the prepatchers, a folder per mod
+        named by its GUID. The server applies all of them, whether the mod is
+        there or not. SPT 4.1 has them too, but sptmod leaves them alone there:
+        files that are there already would count as mods copied in by hand.
+        """
+        return (self.mods_dir, self.runtime_dir / "user" / "patchers") if self.is_il2cpp else (self.mods_dir,)
+
+    @property
     def profiles_dir(self) -> Path:
         """The directory holding the player profiles."""
         return self.runtime_dir / "user" / "profiles"

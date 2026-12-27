@@ -339,7 +339,7 @@ def _read_offer(archive: Path, layout: GameLayout) -> OfferedMod | None:
         with tempfile.TemporaryDirectory(prefix="sptmod-", dir=staging_dir()) as name:
             temp = Path(name)
             extract(archive, temp)
-            extracted = for_game_layout(find_anchor(temp), layout)
+            extracted = for_game_layout(find_anchor(temp, has_server_patchers=layout.is_il2cpp), layout)
             meta = read_meta(extracted, layout.mods_dir, None, None, archive)
     except (ArchiveError, InvalidMetadataError):
         return None

@@ -55,7 +55,7 @@ def gitignore_whitelist(runtime_dir_name: str, *, is_il2cpp: bool = False) -> st
     detected layout of the installation. ``is_il2cpp`` adds what only SPT 5 and
     newer has.
     """
-    return WHITELIST.format(runtime_dir_name=runtime_dir_name) + (WHITELIST_IL2CPP if is_il2cpp else "")
+    return (WHITELIST + (WHITELIST_IL2CPP if is_il2cpp else "")).format(runtime_dir_name=runtime_dir_name)
 
 
 GIT_MISSING_MESSAGE: Final = (

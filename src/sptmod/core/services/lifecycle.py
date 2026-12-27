@@ -306,7 +306,7 @@ def adopt_mod(
     Files that were recorded without belonging to a mod, because another one was
     put over them, are taken along.
 
-    ``target`` is a mod folder or a single file below the server mod directory,
+    ``target`` is a mod folder or a single file below a server mod directory,
     ``BepInEx/plugins`` or ``BepInEx/patchers``, given absolute or relative to
     the game directory. Name and version come from its ``package.json``. What
     that does not say is taken from the folder or file name and the version
@@ -336,7 +336,9 @@ def adopt_mod(
         layout = detect_layout(path)
         repo = Repo(path)
         relative = adoption_target(path, layout, target)
-        ledger = present_ledger(repo, layout, read_history(repo))
+        commits = read_history(repo)
+        repo.write_whitelist(layout)
+        ledger = present_ledger(repo, layout, commits)
         known = mods_in(ledger.commits)
         active = {mod.name for mod in known if mod.state in ACTIVE_STATES}
         owner = next(

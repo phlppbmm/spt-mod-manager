@@ -4,7 +4,7 @@ import json
 import os
 import struct
 import sys
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -15,7 +15,7 @@ import psutil
 from sptmod.core.errors import GameRunningError, NotAGameDirError
 from sptmod.core.models import Json
 from sptmod.core.repo import Repo
-from sptmod.core.whitelist import RUNTIME_DIR_NAMES
+from sptmod.core.whitelist import IL2CPP_CORE_FILE, RUNTIME_DIR_NAMES, is_il2cpp_dir
 
 BEPINEX_DIR: Final = Path("BepInEx")
 PLUGINS_DIR: Final = Path("BepInEx/plugins")
@@ -31,10 +31,13 @@ SPT_DATA_DIR_NAME: Final = "SPT_Data"
 LEGACY_FLAT_DIR_NAMES: Final[tuple[str, ...]] = (SPT_DATA_DIR_NAME, "user")
 
 # Client files SPT itself ships below BepInEx; they are part of the
-# installation, never mods, and must survive every mod operation.
+# installation, never mods, and must survive every mod operation. SPT 4 comes
+# first; the names of SPT 5 are its own in every folder too.
 SPT_OWN_CLIENT_PATHS: Final[tuple[Path, ...]] = (
     Path("BepInEx/plugins/spt"),
     Path("BepInEx/patchers/spt-prepatch.dll"),
+    Path("BepInEx/plugins/sptushonka"),
+    Path("BepInEx/patchers/sptushonka-prepatch.dll"),
 )
 
 # The BepInEx runtime an SPT release ships, and the loader files it puts in the
@@ -48,6 +51,12 @@ LOADER_ROOT_FILES: Final[tuple[str, ...]] = (
     ".doorstop_version",
 )
 LOADER_ROOT_LICENSE_GLOB: Final = "LICENSE-*.txt"
+
+# What a release of SPT 5 and newer ships besides: a second proxy DLL, the .NET
+# runtime and the Unity libraries, of which only the zip belongs to it.
+IL2CPP_PROXY_FILE: Final = Path("version.dll")
+DOTNET_DIR: Final = Path("dotnet")
+UNITY_LIBS_DIR: Final = Path("BepInEx/unity-libs")
 
 SPT_VERSION_FIELD: Final = "sptVersion"
 SPT_VERSION_CONFIG_KEY: Final = "sptmod.sptversion"
@@ -95,7 +104,8 @@ class GameLayout:
     ``runtime_dir_name`` is the name of the runtime directory below ``root``:
     ``SPT_Runtime`` for SPT 4.1 and newer, ``SPT`` for 4.0.x. ``warning``
     carries a human-readable note about the detection, empty when there is
-    nothing to report.
+    nothing to report. ``is_il2cpp`` tells SPT 5 and newer, whose client is
+    built with IL2CPP, from SPT 4.
 
     Every path accessor is relative to ``root``, so it compares directly with
     the repository-relative paths of :class:`~sptmod.core.repo.Repo`.
@@ -104,6 +114,7 @@ class GameLayout:
     root: Path
     runtime_dir_name: str
     warning: str = ""
+    is_il2cpp: bool = False
 
     @property
     def runtime_dir(self) -> Path:
@@ -173,7 +184,8 @@ def detect_layout(path: Path) -> GameLayout:
 
     Accepts either runtime directory name and prefers ``SPT_Runtime`` over
     ``SPT`` when both exist, reporting that ambiguity in
-    :attr:`GameLayout.warning`.
+    :attr:`GameLayout.warning`. SPT 5 has the runtime directory of 4.1 and is
+    told apart by the files of its client.
 
     Raises:
         NotAGameDirError: ``path`` is missing, is no directory, or holds
@@ -210,7 +222,9 @@ def detect_layout(path: Path) -> GameLayout:
             f"{path} holds both {' and '.join(present)}; "
             f"using {present[0]} as the runtime directory"
         )
-    return GameLayout(root=path, runtime_dir_name=present[0], warning=warning)
+    return GameLayout(
+        root=path, runtime_dir_name=present[0], warning=warning, is_il2cpp=is_il2cpp_dir(path)
+    )
 
 
 def _is_flat_legacy_dir(path: Path) -> bool:
@@ -244,16 +258,38 @@ def _is_loader_root_file(entry: Path) -> bool:
     )
 
 
+def _is_il2cpp_program_file(entry: Path) -> bool:
+    """Return whether ``entry`` is a file only a release of SPT 5 and newer ships.
+
+    The names are matched exactly, for the reason :func:`_is_loader_root_file` gives.
+    """
+    return (
+        entry == IL2CPP_PROXY_FILE
+        or entry.is_relative_to(DOTNET_DIR)
+        or (entry.parent == UNITY_LIBS_DIR and entry.name.endswith(".zip"))
+    )
+
+
+def lacks_il2cpp_files(recorded: Container[Path]) -> bool:
+    """Return whether ``recorded`` is an SPT 5 an sptmod recorded that did not know it.
+
+    Such a version recorded the BepInEx core, but not the files that are new in
+    SPT 5, although they were there.
+    """
+    return IL2CPP_CORE_FILE in recorded and IL2CPP_PROXY_FILE not in recorded
+
+
 def is_game_program_path(entry: Path, layout: GameLayout) -> bool:
     """Return whether ``entry`` belongs to the SPT program set of ``layout``.
 
     ``entry`` is relative to the game directory. The program set is everything
     an SPT release ships: the executables, libraries and JSON files directly in
     the runtime directory, the whole ``SPT_Data`` tree, SPT's own client files
-    below ``BepInEx``, the BepInEx runtime in ``BepInEx/core`` and the loader
-    files in the game root. Those paths belong to the installation, never to a
-    mod, so they are both the set a release writes and the set a changed file
-    is attributed to when no mod accounts for it.
+    below ``BepInEx``, the BepInEx runtime in ``BepInEx/core``, the loader
+    files in the game root and, in a folder of SPT 5, the files new there.
+    Those paths belong to the installation, never to a mod, so they are both
+    the set a release writes and the set a changed file is attributed to when
+    no mod accounts for it.
     """
     return (
         entry.parent == layout.runtime_dir
@@ -261,6 +297,7 @@ def is_game_program_path(entry: Path, layout: GameLayout) -> bool:
         or is_spt_own_path(entry)
         or entry.is_relative_to(BEPINEX_CORE_DIR)
         or _is_loader_root_file(entry)
+        or (layout.is_il2cpp and _is_il2cpp_program_file(entry))
     )
 
 

@@ -1,9 +1,15 @@
 """What sptmod looks after in a game directory, as the text of its ignore file."""
 
+import os
+from pathlib import Path
 from typing import Final
 
 # The runtime directory of an installation, the newer layout first.
 RUNTIME_DIR_NAMES: Final[tuple[str, ...]] = ("SPT_Runtime", "SPT")
+# What only a folder of SPT 5 and newer has, whose client is built with IL2CPP:
+# the code of the game, the BepInEx core made for it and SPT's own plugins.
+IL2CPP_CORE_FILE: Final = Path("BepInEx/core/BepInEx.Unity.IL2CPP.dll")
+_IL2CPP_MARKS: Final = (Path("GameAssembly.dll"), IL2CPP_CORE_FILE, Path("BepInEx/plugins/sptushonka"))
 # How every whitelist sptmod ever wrote starts; any other file is the player's.
 WHITELIST_START: Final = b"*\n!.gitignore\n"
 
@@ -50,3 +56,21 @@ BepInEx/*
 !BepInEx/patchers/
 !BepInEx/patchers/**
 """
+# Follows the lines above in a folder of SPT 5: the second proxy DLL, the .NET
+# runtime and the zip of Unity libraries. BepInEx unpacks that zip next to it at
+# the first start, so nothing else in "unity-libs/" is part of the release.
+WHITELIST_IL2CPP: Final = """\
+!/version.dll
+!/dotnet/
+!/dotnet/**
+!BepInEx/unity-libs/
+!BepInEx/unity-libs/*.zip
+"""
+
+
+def is_il2cpp_dir(root: Path) -> bool:
+    """Return whether the game directory ``root`` holds SPT 5 or newer.
+
+    Any one trace of the IL2CPP client is enough; no version is asked.
+    """
+    return any(os.path.exists(root / mark) for mark in _IL2CPP_MARKS)

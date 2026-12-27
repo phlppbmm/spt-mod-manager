@@ -17,6 +17,8 @@ from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
     BEPINEX_CORE_DIR,
     BEPINEX_DIR,
+    DOTNET_DIR,
+    UNITY_LIBS_DIR,
     GameLayout,
 )
 from sptmod.core.models import TRAILER_MOD_SOURCE, TRAILER_SPT_VERSION, CommitInfo
@@ -133,6 +135,8 @@ def find_closed_folders(layout: GameLayout) -> list[Path]:
     """
     listed = (layout.runtime_dir, BEPINEX_DIR, layout.profiles_dir, *mod_prefixes(layout))
     searched = (layout.spt_data_dir, BEPINEX_CORE_DIR, BEPINEX_CONFIG_DIR)
+    if layout.is_il2cpp:
+        searched = (*searched, DOTNET_DIR, UNITY_LIBS_DIR)
     for folder in (*listed, *searched, layout.mods_dir.parent):
         if (layout.root / folder).is_symlink() or (layout.root / folder).is_junction():
             raise ConflictError(

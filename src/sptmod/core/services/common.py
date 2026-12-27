@@ -132,6 +132,9 @@ def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
             # Every install writes the full trailer set, so a mod without a
             # descriptive commit exists only in histories written by hand.
             continue
+        if is_spt_own_path(Path(detail.source)):
+            # An older version adopted a part of SPT it did not know as such.
+            continue
         state = _state_of(head)
         mods.append(
             replace(

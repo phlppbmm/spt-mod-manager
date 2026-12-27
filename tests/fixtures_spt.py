@@ -17,11 +17,12 @@ from github_json import asset_json, release_json, release_without_asset_json
 from pe_builder import build_synthetic_exe, write_server_exe
 from spt_database import database_files, write_vanilla_database
 from sptmod.core import services
-from sptmod.core.sptrelease.client import DEFAULT_RELEASES_URLS
+from sptmod.core.sptrelease.client import DEFAULT_MIRROR_HOSTS, DEFAULT_RELEASES_URLS
 
 # The mocked release source; every SPT-release test points the client at it
 # through SPTMOD_SPT_RELEASE_URL, so the real GitHub host is never reached.
 SPT_RELEASE_URL_ENV = "SPTMOD_SPT_RELEASE_URL"
+SPT_MIRROR_URL_ENV = "SPTMOD_SPT_MIRROR_URL"
 SPT_RELEASE_LIST_URL = "https://spt-releases.invalid/releases"
 SPT_RELEASE_DOWNLOAD_URL = "https://spt-releases.invalid/download"
 CLIENT_EXE = "EscapeFromTarkov.exe"
@@ -234,6 +235,7 @@ def spt_release_source(monkeypatch: pytest.MonkeyPatch) -> Iterator[SptReleaseSo
     client a service or the CLI builds for itself lands on this router.
     """
     monkeypatch.setenv(SPT_RELEASE_URL_ENV, SPT_RELEASE_LIST_URL)
+    monkeypatch.delenv(SPT_MIRROR_URL_ENV, raising=False)
     with respx.mock(assert_all_called=False) as router:
         yield SptReleaseSource(router, SPT_RELEASE_LIST_URL)
 
@@ -247,11 +249,19 @@ def spt_release_sources(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[SptRe
     the first source of the returned tuple is the one read first. Lets a test
     publish different releases per repository -- what the current one carries
     and what the archived one stopped at -- without any of them reaching
-    GitHub.
+    GitHub. SPT's mirrors answer with a manifest that names nothing.
     """
     monkeypatch.delenv(SPT_RELEASE_URL_ENV, raising=False)
+    monkeypatch.delenv(SPT_MIRROR_URL_ENV, raising=False)
     with respx.mock(assert_all_called=False) as router:
+        mock_empty_manifests(router)
         yield tuple(SptReleaseSource(router, url) for url in DEFAULT_RELEASES_URLS)
+
+
+def mock_empty_manifests(router: respx.MockRouter) -> None:
+    """Let every default mirror manifest name no release, so none is asked for real."""
+    for host in DEFAULT_MIRROR_HOSTS:
+        router.get(f"{host}/release.json").mock(return_value=httpx.Response(200, json={"Releases": []}))
 
 
 def write_loader_and_core(root: Path, version: str = INSTALLED) -> None:

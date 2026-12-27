@@ -28,6 +28,7 @@ from fixtures_spt import (
     OTHER_SERIES,
     SPT_RELEASE_URL_ENV,
     SptReleaseSource,
+    mock_empty_manifests,
     offer,
     unversioned_game_dir,
     write_client_exe,
@@ -365,6 +366,7 @@ def test_the_listing_of_a_named_source_is_kept_apart_from_the_default_ones(
     with respx.mock(assert_all_called=False) as router:
         defaults = [SptReleaseSource(router, url) for url in DEFAULT_RELEASES_URLS]
         mirror = SptReleaseSource(router, MIRROR_URL)
+        mock_empty_manifests(router)
         defaults[0].announce(NEW)
         mirror.announce(NEWEST)
         monkeypatch.delenv(SPT_RELEASE_URL_ENV, raising=False)

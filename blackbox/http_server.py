@@ -21,6 +21,7 @@ class Request:
     path: str
     query: Mapping[str, str]
     headers: Mapping[str, str]
+    method: str = "GET"
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ class RecordingServer:
         self.requests.append(request)
         reply = self._route(request)
         if reply is None:
-            self.unexpected.append(f"GET {request.path} {dict(request.query)}")
+            self.unexpected.append(f"{request.method} {request.path} {dict(request.query)}")
             return Reply(404), Fault()
         fault = self._due_fault(request.path)
         if fault.status is not None:
@@ -228,19 +229,22 @@ class _Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """Answer one GET request."""
+        self._respond()
+
+    def do_HEAD(self) -> None:
+        """Answer one HEAD request, which the route has to know as such."""
+        self._respond()
+
+    def _respond(self) -> None:
         address = urlsplit(self.path)
         headers = {name.lower(): value for name, value in self.headers.items()}
-        request = Request(address.path, dict(parse_qsl(address.query, keep_blank_values=True)), headers)
+        request = Request(address.path, dict(parse_qsl(address.query, keep_blank_values=True)), headers, self.command)
         try:
             reply, fault = self._recorder.answer(request)
         except Exception as error:
-            self._recorder.failures.append(f"GET {self.path}: {error!r}")
+            self._recorder.failures.append(f"{self.command} {self.path}: {error!r}")
             raise
         self._deliver(reply, fault)
-
-    def do_HEAD(self) -> None:
-        """Refuse HEAD, which no service is documented to support."""
-        self.send_error(405)
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """Record a request the server cannot even route, such as a POST."""
@@ -263,6 +267,8 @@ class _Handler(SimpleHTTPRequestHandler):
         if limit < size:
             self.send_header("Connection", "close")
         self.end_headers()
+        if self.command == "HEAD":
+            return
         pause = limit if fault.hold_after is None else min(limit, fault.hold_after)
         self._send(reply.body, 0, pause, fault)
         if fault.hold_after is not None:

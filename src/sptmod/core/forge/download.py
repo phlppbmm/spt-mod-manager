@@ -4,8 +4,9 @@ import errno
 import os
 import tempfile
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from email.message import Message
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
@@ -218,6 +219,7 @@ def download_cached(
     *,
     progress: Progress | None = None,
     expected_length: int | None = None,
+    check: Callable[[Path], None] | None = None,
     cache_dir: Path | None = None,
 ) -> Path:
     """Download an archive once and keep it for later runs.
@@ -237,6 +239,10 @@ def download_cached(
             continued download from where it stopped.
         expected_length: The size in bytes the finished file must have, or
             None to skip the size check.
+        check: Optional look at the content, raising :class:`ArchiveError` for
+            a wrong one. An archive joins the cache only after it, and one
+            from the cache that fails it is downloaded again. Anything else it
+            raises is passed on, and the next call only checks again.
         cache_dir: The cache to use; defaults to the user's download cache.
 
     Returns:
@@ -245,19 +251,27 @@ def download_cached(
     Raises:
         ForgeUnavailableError: The URL is unreachable or answered with an HTTP
             error status.
-        ArchiveError: The downloaded size differs from ``expected_length``; the
-            file is discarded, so the next attempt fetches all of it.
+        ArchiveError: The downloaded size differs from ``expected_length``, or
+            ``check`` refused the file; it is discarded, so the next attempt
+            fetches all of it.
     """
     cached = cache.find(key, expected_length, cache_dir)
-    if cached is not None:
+    if cached is not None and _is_usable(cached, key, check, cache_dir):
         if progress is not None:
             progress(DOWNLOAD_STEP, 100, CACHE_HIT_MESSAGE)
         return cached
     state = cache.claim(key, expected_length, url, cache_dir)
     try:
-        name, downloaded = _fetch(client, url, state, progress, expected_length)
+        if check is not None and 0 < state.offset == state.expected_length:
+            # Everything had arrived; only the check was stopped.
+            name, downloaded = state.name or _file_name(url, None), state.offset
+        else:
+            name, downloaded = _fetch(client, url, state, progress, expected_length)
         try:
             _verify(name, downloaded, expected_length)
+            if check is not None:
+                state = replace(state, name=name, expected_length=downloaded)
+                check(state.work)
         except ArchiveError:
             cache.discard(state)
             raise
@@ -267,6 +281,19 @@ def download_cached(
         raise
     cache.sweep(key, cache_dir)
     return archive
+
+
+def _is_usable(
+    cached: Path, key: str, check: Callable[[Path], None] | None, cache_dir: Path | None
+) -> bool:
+    """Return whether a cached archive passes ``check``, removing it when it does not."""
+    try:
+        if check is not None:
+            check(cached)
+    except ArchiveError:
+        cache.remove(key, cache_dir)
+        return False
+    return True
 
 
 @contextmanager

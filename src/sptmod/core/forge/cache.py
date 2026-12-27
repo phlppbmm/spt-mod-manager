@@ -98,6 +98,11 @@ def find(
     return archive
 
 
+def holds_part(key: str, cache_dir: Path | None = None) -> bool:
+    """Return whether a download of ``key`` would continue an earlier one."""
+    return _size(_directory(cache_dir) / f"{key}{_PART_SUFFIX}") > 0
+
+
 def remove(key: str, cache_dir: Path | None = None) -> None:
     """Remove the complete archive stored for ``key``, if there is one."""
     _remove(_directory(cache_dir) / key)
@@ -145,7 +150,7 @@ def claim(
         work=work,
         offset=offset,
         name=name,
-        expected_length=expected_length,
+        expected_length=recorded if expected_length is None else expected_length,
         url=url,
     )
 

@@ -19,7 +19,7 @@ from fixture_types import MakeArchive
 from fixtures_spt import SptReleaseSource
 from game_sequences import Files, capture, write_files
 from spt_installation import (
-    BOTH_LAYOUTS,
+    ALL_LAYOUTS,
     SERIES_4_1,
     Series,
     apply_release,
@@ -30,7 +30,7 @@ from spt_installation import (
 )
 from sptmod.core import services
 
-LAYOUTS = pytest.mark.parametrize("series", BOTH_LAYOUTS)
+LAYOUTS = pytest.mark.parametrize("series", ALL_LAYOUTS)
 NO_CHANGE = "There is no SPT version change to undo."
 WHEN = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 

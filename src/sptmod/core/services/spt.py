@@ -52,6 +52,7 @@ from sptmod.core.sptrelease.apply import (
     installed_program_files,
     missing_from_release,
     release_files,
+    release_is_of_other_generation,
     required_client_build,
     same_version_line,
     version_key,
@@ -65,6 +66,10 @@ from sptmod.core.workspace import game_lock, staging_dir
 # for it, so it stays free of trailers and of the mod vocabulary.
 SPT_COMMIT_PREFIX: Final = "spt: "
 INSTALLER_URL: Final = "https://sp-mod.com/installer"
+OTHER_GENERATION: Final = (
+    "SPT 4 and SPT 5 need different versions of the game itself, and each one a "
+    "game folder of its own."
+)
 # What the mod check reports instead of an all-clear when the local mod list
 # cannot answer for a single mod.
 CATALOG_MISSING_NOTICE: Final = (
@@ -287,7 +292,8 @@ def apply_spt_release(
         NotAGameDirError: ``path`` is no SPT game directory.
         SptReleaseUnavailableError: the release source cannot be read, names
             no such version, publishes no download for it, or the version
-            belongs to another SPT series than the installed one.
+            belongs to another SPT series than the installed one, which its
+            files tell when the installed version cannot be read.
         SptModsIncompatibleError: installed mods have no version for the
             wanted SPT version and ``allow_incompatible_mods`` is not set.
         ClientBuildMismatchError: the installed game has another Escape from
@@ -392,6 +398,7 @@ def _apply_release(
             extract(archive, unpacked)
 
             report_step(reporter, InstallStep.CONFLICTS, "checking the game version")
+            _refuse_other_generation(layout, release.version, unpacked)
             _check_client_build(layout, release, unpacked)
             files = release_files(unpacked, layout)
             _refuse_incomplete_release(layout, release.version, files)
@@ -514,6 +521,22 @@ def _named_release(
         ),
         None,
     )
+
+
+def _refuse_other_generation(layout: GameLayout, version: str, unpacked: Path) -> None:
+    """Stop before SPT 5 goes into a folder of SPT 4 or the reverse.
+
+    The series says so before the download, but only while the installed version
+    can be read. The download itself is fine and stays in the cache.
+
+    Raises:
+        SptReleaseUnavailableError: the release needs the game of the other one.
+    """
+    if release_is_of_other_generation(unpacked, layout):
+        raise SptReleaseUnavailableError(
+            f"SPT {version} cannot go into this game folder. {OTHER_GENERATION} "
+            f"Nothing was changed."
+        )
 
 
 def _check_client_build(

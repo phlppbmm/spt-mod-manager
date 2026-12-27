@@ -23,7 +23,7 @@ from fixture_types import MakeArchive
 from fixtures_spt import BUILD, SptReleaseSource
 from game_sequences import GameState, capture, git, managed_files
 from spt_installation import (
-    BOTH_LAYOUTS,
+    ALL_LAYOUTS,
     OLD_STYLE_SUBJECT,
     SERIES_4_1,
     Series,
@@ -64,7 +64,7 @@ def _undo_by_confirmed_cli(root: Path) -> str:
 SURFACES = pytest.mark.parametrize(
     "undo", [undo_by_service, _undo_by_rpc, _undo_by_confirmed_cli], ids=["service", "rpc", "cli"]
 )
-LAYOUTS = pytest.mark.parametrize("series", BOTH_LAYOUTS)
+LAYOUTS = pytest.mark.parametrize("series", ALL_LAYOUTS)
 
 
 def _assert_nothing_to_undo(root: Path, before: GameState, told: str) -> None:

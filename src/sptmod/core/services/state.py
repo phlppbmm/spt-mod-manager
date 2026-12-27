@@ -347,15 +347,17 @@ def secure_updated_files(repo: Repo, report: StatusReport) -> None:
     Game files come first and the SPT version is read again and stored right
     after them, because an update usually raises it. Program files a repository
     from an older version never tracked are recorded on their own, because
-    recording them is no update.
+    recording them is no update. They come after an update found at the same
+    time: they may be files of the new version, and in the state before it they
+    would pass for the old one.
     """
     if report.game_files_changed:
         first_recorded = _first_recorded(repo, report.game_files_changed)
         updated = [file for file in report.game_files_changed if file not in first_recorded]
-        if first_recorded:
-            repo.commit(PROGRAM_FILES_SNAPSHOT, paths=first_recorded)
         if updated:
             repo.commit(GAME_FILES_SNAPSHOT, paths=updated)
+        if first_recorded:
+            repo.commit(PROGRAM_FILES_SNAPSHOT, paths=first_recorded)
         _store_detected_version(repo)
     if report.modified_mod_settings:
         repo.commit(_MOD_SETTINGS_MESSAGE, paths=report.modified_mod_settings)

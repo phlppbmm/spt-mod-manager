@@ -19,7 +19,7 @@ from fixture_types import MakeArchive
 from fixtures_spt import BUILD, SptReleaseSource
 from game_sequences import capture, git, write_files
 from spt_installation import (
-    BOTH_LAYOUTS,
+    ALL_LAYOUTS,
     SERIES_4_1,
     Series,
     apply_release,
@@ -31,7 +31,7 @@ from spt_installation import (
 from sptmod.core import services
 from sptmod.core.errors import ArchiveError
 
-LAYOUTS = pytest.mark.parametrize("series", BOTH_LAYOUTS)
+LAYOUTS = pytest.mark.parametrize("series", ALL_LAYOUTS)
 NO_CHANGE = "There is no SPT version change to undo."
 WHEN = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 CORE_LIBRARY = "SPTarkov.Server.Core.dll"
@@ -202,7 +202,9 @@ def test_a_release_without_the_core_library_of_the_server_is_refused(
     library = f"{series.runtime}/{CORE_LIBRARY}"
     write_files(root, {library: "core of the installed version"})
     record_everything(root)
-    release = series.release(series.newer) | ({} if content is None else {library: content})
+    release = series.release(series.newer)
+    release.pop(library, None)
+    release |= {} if content is None else {library: content}
     spt_release_source.offer(make_archive(release, "zip"), version=series.newer, client_build=BUILD)
     before = capture(root)
 
@@ -234,6 +236,7 @@ def test_a_release_with_the_core_library_applies(
 def test_undo_does_not_go_back_to_a_state_without_the_core_library(tmp_path: Path, series: Series) -> None:
     """The update brought the missing library back, so the state before it does not run."""
     root = build_installation(tmp_path / "game", series)
+    (root / series.runtime / CORE_LIBRARY).unlink(missing_ok=True)
     record_everything(root)
     update_outside(root, series, series.installed, series.newer)
     write_files(root, {f"{series.runtime}/{CORE_LIBRARY}": "core of the new version"})

@@ -108,6 +108,7 @@ def spt5_release_members(version: str, client_build: str) -> dict[str, str | byt
     }
     return {
         **shared,
+        "SPT_Runtime/SPTarkov.Server.Core.dll": f"server core of {version}",
         "version.dll": f"proxy of {version}",
         "doorstop_config.ini": (
             f"[General]\n# {version}\ntarget_assembly = BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\n"

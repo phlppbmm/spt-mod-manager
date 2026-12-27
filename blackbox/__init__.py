@@ -37,5 +37,8 @@ Modules:
 - :mod:`blackbox.interruption_sweep` -- interrupting an operation at every step
 - :mod:`blackbox.interrupted_scenario` -- the operations that get interrupted
   and the state they may leave
+- :mod:`blackbox.live_game` -- the player's own game and where it is found
+- :mod:`blackbox.new_installation` -- creating a new installation from it,
+  interrupting that, and the state it may leave
 - :mod:`blackbox.known_bugs` -- markers for scenarios exposing an open bug
 """

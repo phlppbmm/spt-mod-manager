@@ -5,6 +5,7 @@ programs of :mod:`blackbox.stub_programs`, and tells which of them run.
 """
 
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -92,7 +93,9 @@ class LaunchStubs:
         self._write_program(directory / "EscapeFromTarkov.exe", "run_game")
         self.behave()
 
-    def behave(self, *, server: str = "answers", client: str = "plays", visible: bool = False) -> None:
+    def behave(
+        self, *, server: str = "answers", client: str = "plays", visible: bool = False, runner: int | None = None
+    ) -> None:
         """Choose how the programs started from now on behave.
 
         Args:
@@ -103,8 +106,10 @@ class LaunchStubs:
             client: ``plays``, ``exits`` with an error at once, or
                 ``prepares-files`` until :meth:`let_game_finish_its_files`.
             visible: Whether server and game carry the process names of SPT.
+            runner: The process the programs end with; by default this test run.
         """
-        behaviour = {"server": server, "client": client, "names": "visible" if visible else "hidden"}
+        names = "visible" if visible else "hidden"
+        behaviour = {"server": server, "client": client, "names": names, "runner": str(runner or os.getpid())}
         (self._directory / stub_programs.BEHAVIOUR).write_text(json.dumps(behaviour), encoding="utf-8")
 
     def let_server_answer(self) -> None:

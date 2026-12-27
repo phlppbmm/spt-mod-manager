@@ -222,10 +222,31 @@ def test_spt5_uses_the_proton_folders_of_the_launcher_settings(
     assert environment["WINEPREFIX"] == "/prefix"
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["none-named", "named-by-the-player"])
+def test_spt5_outside_of_any_prefix_uses_the_one_umu_would(
+    fake_launchable_dir: LaunchableGameDir, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """A new installation lies in any folder and has no launcher settings, and still has to start.
+
+    umu takes the prefix the player's environment names and its own default
+    otherwise, which it creates when it is not there.
+    """
+    d = fake_launchable_dir
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("WINEPREFIX", raising=False)
+    if own:
+        monkeypatch.setenv("WINEPREFIX", "/games/mine")
+    _set(d, UmuPath=str(d.umu_path), ProtonVersion="/proton")
+
+    prefix = _started(d, d.umu_path)["WINEPREFIX"]
+
+    assert prefix == ("/games/mine" if own else str(tmp_path / "home" / "Games" / "umu" / "umu-default"))
+
+
 def test_spt5_names_everything_that_cannot_be_found(
     fake_launchable_dir: LaunchableGameDir, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One refusal before anything starts names prefix, umu-run and Proton, and what to do about each."""
+    """One refusal before anything starts names umu-run and Proton, and what to do about each."""
     d = fake_launchable_dir
     d.launcher_settings_file.unlink()
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
@@ -234,7 +255,6 @@ def test_spt5_names_everything_that_cannot_be_found(
         check_spt5_ready(detect_layout(d.root), starts_server=False, proton_roots=[tmp_path / "none"])
 
     text = str(caught.value)
-    assert "drive_c" in text
     assert "Install umu-launcher" in text
     assert "Install a Proton build" in text
     assert str(d.launcher_settings_file) in text

@@ -23,7 +23,7 @@ from typing import Final
 import platformdirs
 
 from sptmod.core.change import recover
-from sptmod.core.errors import GitError, OperationInProgressError
+from sptmod.core.errors import GitError, NotAGameDirError, OperationInProgressError
 from sptmod.core.game_dir import detect_layout
 from sptmod.core.models import Json, Progress
 from sptmod.core.repo import Repo
@@ -34,6 +34,9 @@ else:
     import fcntl
 
 LOCK_FILE_NAME: Final = ".sptmod-lock"
+# Where a new installation is built, and the note in it that lasts until it is finished.
+UNFINISHED_DIR_NAME: Final = "sptmod-unfinished"
+UNFINISHED_STATE_NAME: Final = "state.json"
 
 _APP_NAME: Final = "sptmod"
 _STAGING_DIR_NAME: Final = "staging"
@@ -128,7 +131,8 @@ def game_lock(
         is_setup: The folder is being set up, so its history is judged there.
 
     Raises:
-        NotAGameDirError: ``game_dir`` is no SPT game directory.
+        NotAGameDirError: ``game_dir`` is no SPT game directory, or a new
+            installation in it is not finished.
         OperationInProgressError: another operation still held the game
             directory after the maximum waiting time.
         GameRunningError: an interrupted operation has to be undone first and
@@ -140,6 +144,7 @@ def game_lock(
     detect_layout(game_dir)
     repo = Repo(game_dir)
     if not is_setup:
+        refuse_unfinished(game_dir)
         refuse_other_history(repo)
     handle = acquire_lock(
         game_dir / LOCK_FILE_NAME,
@@ -154,6 +159,19 @@ def game_lock(
         yield
     finally:
         release_lock(handle)
+
+
+def refuse_unfinished(path: Path) -> None:
+    """Make sure ``path`` holds no new installation that is still being created.
+
+    Raises:
+        NotAGameDirError: it does; only creating it again completes it.
+    """
+    if (path / UNFINISHED_DIR_NAME / UNFINISHED_STATE_NAME).exists():
+        raise NotAGameDirError(
+            f"The new installation in {path} is not finished yet. Continue it with "
+            f"\"New installation\" in the app, or with 'sptmod new create' and the same folder."
+        )
 
 
 def refuse_other_history(repo: Repo) -> None:

@@ -28,7 +28,9 @@ SERVER_GATE = "server-may-answer"
 SERVER_CLOSING = "server-is-closing"
 SERVER_CLOSE_GATE = "server-may-close"
 GAME_GATE = "game-may-finish-its-files"
-# A stub a crashed test run left behind ends on its own after this time.
+# No stub outlives the test run it belongs to: it looks for that process this
+# often, and ends in any case after the time no scenario takes.
+_RUNNER_POLL_SECONDS = 0.5
 _LIFETIME_SECONDS = 600
 _POLL_SECONDS = 0.01
 
@@ -132,6 +134,13 @@ def run_git(directory: Path) -> None:
     os.execv(program, ["git", *sys.argv[1:]])
 
 
+def _end_with(runner: Path) -> None:
+    """End this stub once the process of the test run is gone, however that was stopped."""
+    while runner.exists():
+        time.sleep(_RUNNER_POLL_SECONDS)
+    os._exit(1)
+
+
 def _start(directory: Path, role: str) -> dict[str, str]:
     """Note how this stub was started and return how it has to behave.
 
@@ -141,6 +150,7 @@ def _start(directory: Path, role: str) -> dict[str, str]:
     """
     signal.alarm(_LIFETIME_SECONDS)
     behaviour: dict[str, str] = json.loads((directory / BEHAVIOUR).read_text(encoding="utf-8"))
+    threading.Thread(target=_end_with, args=(Path("/proc", behaviour["runner"]),), daemon=True).start()
     if behaviour["names"] == "hidden":
         Path("/proc/self/comm").write_text(f"stub-{role}", encoding="utf-8")
     note = {"role": role, "arguments": sys.argv, "folder": os.getcwd(), "environment": dict(os.environ)}

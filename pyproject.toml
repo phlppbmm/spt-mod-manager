@@ -75,7 +75,8 @@ stubPath = "typings"
 [tool.pylint.main]
 load-plugins = ["pylint_pytest"]
 source-roots = ["src", "tests"]
-# workspace.py and launch/dotnet.py import these under a sys.platform == "win32" guard (Windows-only).
+# workspace.py, launch/dotnet.py and installation/live_client.py import these under a
+# sys.platform == "win32" guard (Windows-only).
 ignored-modules = ["msvcrt", "winreg"]
 
 [tool.pylint.imports]

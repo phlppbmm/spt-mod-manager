@@ -54,7 +54,7 @@ from sptmod.core.services.common import (
 )
 from sptmod.core.services.introduction import files_left_alone
 from sptmod.core.services.removal import mod_folders, remove_leftovers
-from sptmod.core.workspace import game_lock
+from sptmod.core.workspace import game_lock, refuse_unfinished
 
 _SNAPSHOT_TIME_FORMAT: Final = "%Y-%m-%d %H:%M:%S"
 _MOD_SETTINGS_MESSAGE: Final = f"{SNAPSHOT_PREFIX}mod settings changed"
@@ -126,6 +126,7 @@ def list_mods(path: Path, include_all: bool = False) -> list[ModInfo]:
             far as possible; the next call works.
         GitError: git failed.
     """
+    refuse_unfinished(path)
     mods = mods_in(_commits(Repo(path)))
     if include_all:
         return mods
@@ -160,6 +161,7 @@ def history(path: Path, name: str | None = None) -> list[CommitInfo]:
         AmbiguousModError: several mods match ``name``; the error lists them.
         GitError: git failed.
     """
+    refuse_unfinished(path)
     repo = Repo(path)
     if name is None:
         return repo.log()
@@ -205,9 +207,11 @@ def read_history(repo: Repo) -> list[CommitInfo]:
     """Return the history of a folder that is set up, newest first.
 
     Raises:
+        NotAGameDirError: a new installation in the folder is not finished.
         GitMissingError: git is not installed.
         GitError: the folder is not set up, or git failed.
     """
+    refuse_unfinished(repo.path)
     if not (repo.path / ".git").exists():
         ensure_git_available()
         raise GitError(NOT_SET_UP)

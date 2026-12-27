@@ -6,6 +6,7 @@ without pytest too.
 
 import shutil
 from collections.abc import Callable, Generator, Iterator
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,12 @@ from blackbox.isolation import IsolatedEnvironment
 from blackbox.launch_scenario import LaunchScenario
 from blackbox.launch_stubs import LaunchStubs, create_certificate
 from blackbox.layouts import SPT_40, SPT_41, SPT_50, Layout
+from blackbox.live_game import LiveGame, assert_untouched, build_live_game, fingerprint, folder_elsewhere
+from blackbox.new_installation import Creation, Offer, offer
 from blackbox.operations import CliOperations, Operations, RpcOperations
 
 type Connect = Callable[[GameFolder], Sptmod]
+type Prepare = Callable[[], Creation]
 
 # One scenario runs many processes; only a hang ever gets here.
 TEST_TIMEOUT_SECONDS = 180
@@ -194,3 +198,51 @@ def played_games(
 def played_game(played_games: PlayedGames) -> PlayedGame:
     """Return one copy of the played game."""
     return played_games.copy()
+
+
+@pytest.fixture(scope="session")
+def live_games(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[Layout, LiveGame]]:
+    """Build one live game per SPT series, which every scenario of this run only reads."""
+    with folder_elsewhere(tmp_path_factory.getbasetemp()) as folder:
+        yield {
+            layout: build_live_game(folder / layout.spt_version, layout.client_build) for layout in (SPT_41, SPT_50)
+        }
+
+
+@pytest.fixture
+def live_game(live_games: dict[Layout, LiveGame]) -> Iterator[LiveGame]:
+    """Return the live game for SPT 4.1; the scenario fails when it changed the smallest thing in it."""
+    own = live_games[SPT_41]
+    before = fingerprint(own.root)
+    yield own
+    assert_untouched(own.root, before)
+
+
+@pytest.fixture
+def offered(forge: FakeForge) -> Offer:
+    """Publish the SPT 4.1 release that fits :func:`live_game`."""
+    return offer(forge, SPT_41)
+
+
+@pytest.fixture
+def prepare(
+    tmp_path: Path, sptmod_binary: SptmodBinary, forge: FakeForge, live_game: LiveGame, offered: Offer
+) -> Iterator[Prepare]:
+    """Return a source of new installations to create; none of their processes is left afterwards."""
+    prepared: list[Creation] = []
+    numbers = count()
+
+    def create() -> Creation:
+        new = Creation(tmp_path / f"new-{next(numbers)}", sptmod_binary, forge, live_game, offered)
+        prepared.append(new)
+        return new
+
+    yield create
+    for started in prepared:
+        started.close()
+
+
+@pytest.fixture
+def creation(prepare: Prepare) -> Creation:
+    """Return one new installation to create."""
+    return prepare()

@@ -77,6 +77,13 @@ export type FikaInstallPlan = Schemas['FikaInstallPlan'];
 export type LocalSourceInfo = Schemas['LocalSourceInfo'];
 export type OfferedMod = Schemas['OfferedMod'];
 export type InstallLocalSourceResponse = Schemas['InstallLocalSourceResponse'];
+export type LiveClient = Schemas['LiveClient'];
+export type InstallableRelease = Schemas['InstallableRelease'];
+export type InstallationVerdict = Schemas['InstallationVerdict'];
+export type PlannedStep = Schemas['PlannedStep'];
+export type NewInstallationPlan = Schemas['NewInstallationPlan'];
+export type CreateNewInstallationResponse = Schemas['CreateNewInstallationResponse'];
+export type CancelResult = Schemas['CancelResult'];
 
 export function listDirectories(path: string | null = null): Promise<DirectoryListing> {
 	return call<DirectoryListing>('list_directories', {
@@ -571,4 +578,50 @@ export function planFikaInstall(path: string): Promise<FikaInstallPlan> {
 	return call<FikaInstallPlan>('plan_fika_install', {
 		path
 	} satisfies Schemas['PlanFikaInstallRequest']);
+}
+
+export function findLiveClients(): Promise<LiveClient[]> {
+	return call<LiveClient[]>(
+		'find_live_clients',
+		{} satisfies Schemas['FindLiveClientsRequest']
+	);
+}
+
+export function listInstallableReleases(): Promise<InstallableRelease[]> {
+	return call<InstallableRelease[]>(
+		'list_installable_releases',
+		{} satisfies Schemas['ListInstallableReleasesRequest']
+	);
+}
+
+export function planNewInstallation(
+	source: string,
+	target: string | null = null,
+	sptVersion: string | null = null
+): Promise<NewInstallationPlan> {
+	return call<NewInstallationPlan>('plan_new_installation', {
+		source,
+		target,
+		spt_version: sptVersion
+	} satisfies Schemas['PlanNewInstallationRequest']);
+}
+
+export function createNewInstallation(
+	source: string,
+	target: string,
+	sptVersion: string,
+	operationId: string | null = null
+): Promise<CreateNewInstallationResponse> {
+	return call<CreateNewInstallationResponse>('create_new_installation', {
+		source,
+		target,
+		spt_version: sptVersion,
+		operation_id: operationId
+	} satisfies Schemas['CreateNewInstallationRequest']);
+}
+
+export function cancelNewInstallation(target: string): Promise<CancelResult> {
+	return call<CancelResult>('cancel_new_installation', {
+		target
+	} satisfies Schemas['CancelNewInstallationRequest']);
 }

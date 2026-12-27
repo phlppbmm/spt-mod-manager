@@ -21,9 +21,13 @@ from sptmod.core.errors import (
     GameRunningError,
     GitError,
     GitMissingError,
+    InstallationCancelledError,
+    InstallationFailedError,
+    InstallationTargetError,
     InvalidPathError,
     LaunchError,
     LauncherSettingsError,
+    LiveClientError,
     LocalSourceNotBuiltError,
     LocalSourceNotFoundError,
     LoginFailedError,
@@ -74,6 +78,10 @@ class ErrorCode(StrEnum):
     SERVER_PORT_BUSY = "SERVER_PORT_BUSY"
     LOGIN_FAILED = "LOGIN_FAILED"
     LAUNCHER_SETTINGS_MISSING = "LAUNCHER_SETTINGS_MISSING"
+    LIVE_CLIENT_UNUSABLE = "LIVE_CLIENT_UNUSABLE"
+    INSTALLATION_TARGET_UNUSABLE = "INSTALLATION_TARGET_UNUSABLE"
+    INSTALLATION_CANCELLED = "INSTALLATION_CANCELLED"
+    INSTALLATION_FAILED = "INSTALLATION_FAILED"
     FIKA_HOST_UNREACHABLE = "FIKA_HOST_UNREACHABLE"
     LOCAL_SOURCE_NOT_FOUND = "LOCAL_SOURCE_NOT_FOUND"
     LOCAL_SOURCE_NOT_BUILT = "LOCAL_SOURCE_NOT_BUILT"
@@ -119,6 +127,10 @@ ERROR_MAPPING: dict[type[Exception], ErrorCode] = {
     ServerPortBusyError: ErrorCode.SERVER_PORT_BUSY,
     LoginFailedError: ErrorCode.LOGIN_FAILED,
     LauncherSettingsError: ErrorCode.LAUNCHER_SETTINGS_MISSING,
+    LiveClientError: ErrorCode.LIVE_CLIENT_UNUSABLE,
+    InstallationTargetError: ErrorCode.INSTALLATION_TARGET_UNUSABLE,
+    InstallationCancelledError: ErrorCode.INSTALLATION_CANCELLED,
+    InstallationFailedError: ErrorCode.INSTALLATION_FAILED,
     FikaHostUnreachableError: ErrorCode.FIKA_HOST_UNREACHABLE,
     LocalSourceNotFoundError: ErrorCode.LOCAL_SOURCE_NOT_FOUND,
     LocalSourceNotBuiltError: ErrorCode.LOCAL_SOURCE_NOT_BUILT,

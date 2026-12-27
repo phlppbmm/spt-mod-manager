@@ -13,7 +13,6 @@ import json
 import sys
 import traceback
 from collections.abc import Callable, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from typing import Final
 from uuid import uuid4
@@ -21,6 +20,7 @@ from uuid import uuid4
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from sptmod.core import services
+from sptmod.core.errors import InstallationCancelledError
 from sptmod.core.models import Progress
 from sptmod.server import schemas
 from sptmod.server.errors import ErrorCode, error_code, error_details
@@ -36,6 +36,8 @@ class RpcSpec:
 
     ``wrap`` names the response field a bare result value is put under, and
     ``operation_id`` marks the responses echoing the progress operation ID.
+    ``needs_reader`` ends the call at the next progress report once nobody
+    reads its output any more; every other function finishes its work.
     """
 
     function: Callable[..., object]
@@ -43,6 +45,7 @@ class RpcSpec:
     response: type[schemas.CoreModel] | type[Sequence[schemas.CoreModel]]
     wrap: str | None = None
     operation_id: bool = False
+    needs_reader: bool = False
 
 
 RPC_FUNCTIONS: Final[dict[str, RpcSpec]] = {
@@ -369,6 +372,33 @@ RPC_FUNCTIONS: Final[dict[str, RpcSpec]] = {
         schemas.PlanFikaInstallRequest,
         schemas.FikaInstallPlan,
     ),
+    "find_live_clients": RpcSpec(
+        services.find_live_clients,
+        schemas.FindLiveClientsRequest,
+        list[schemas.LiveClient],
+    ),
+    "list_installable_releases": RpcSpec(
+        services.list_installable_releases,
+        schemas.ListInstallableReleasesRequest,
+        list[schemas.InstallableRelease],
+    ),
+    "plan_new_installation": RpcSpec(
+        services.plan_new_installation,
+        schemas.PlanNewInstallationRequest,
+        schemas.NewInstallationPlan,
+    ),
+    "create_new_installation": RpcSpec(
+        services.create_new_installation,
+        schemas.CreateNewInstallationRequest,
+        schemas.CreateNewInstallationResponse,
+        operation_id=True,
+        needs_reader=True,
+    ),
+    "cancel_new_installation": RpcSpec(
+        services.cancel_new_installation,
+        schemas.CancelNewInstallationRequest,
+        schemas.CancelResult,
+    ),
 }
 
 
@@ -429,7 +459,7 @@ def _call(spec: RpcSpec, request: schemas.CoreModel, operation_id: str) -> JsonV
     """
     kwargs = request.service_kwargs()
     if "progress" in inspect.signature(spec.function).parameters:
-        kwargs["progress"] = _progress(operation_id)
+        kwargs["progress"] = _progress(operation_id, spec.needs_reader)
     try:
         result = spec.function(**kwargs)
         return _serialise(spec, result, operation_id)
@@ -458,8 +488,14 @@ def _operation_id(request: schemas.CoreModel) -> str:
     return requested if isinstance(requested, str) and requested else uuid4().hex
 
 
-def _progress(operation_id: str) -> Progress:
-    """Return a core progress callback writing one NDJSON line per report."""
+def _progress(operation_id: str, needs_reader: bool) -> Progress:
+    """Return a core progress callback writing one NDJSON line per report.
+
+    With ``needs_reader`` it stops the work when the line reaches nobody, the
+    way a player who cancels does.
+    """
+
+    unread = OSError if needs_reader else BrokenPipeError
 
     def report(step: str, percent: int, message: str) -> None:
         event = schemas.ProgressEvent(
@@ -468,8 +504,11 @@ def _progress(operation_id: str) -> Progress:
             percent=percent,
             message=message,
         )
-        with suppress(BrokenPipeError):
+        try:
             _write({"event": "progress", **event.model_dump(mode="json")})
+        except unread as error:
+            if needs_reader:
+                raise InstallationCancelledError("sptmod was closed. The work can be continued later.") from error
 
     return report
 

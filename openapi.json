@@ -2409,6 +2409,204 @@
           }
         }
       }
+    },
+    "/api/find_live_clients": {
+      "post": {
+        "summary": "Find Live Clients",
+        "operationId": "find_live_clients_api_find_live_clients_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindLiveClientsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LiveClient"
+                  },
+                  "title": "Response Find Live Clients Api Find Live Clients Post"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/list_installable_releases": {
+      "post": {
+        "summary": "List Installable Releases",
+        "operationId": "list_installable_releases_api_list_installable_releases_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListInstallableReleasesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InstallableRelease"
+                  },
+                  "title": "Response List Installable Releases Api List Installable Releases Post"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plan_new_installation": {
+      "post": {
+        "summary": "Plan New Installation",
+        "operationId": "plan_new_installation_api_plan_new_installation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanNewInstallationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewInstallationPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/create_new_installation": {
+      "post": {
+        "summary": "Create New Installation",
+        "operationId": "create_new_installation_api_create_new_installation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNewInstallationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateNewInstallationResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cancel_new_installation": {
+      "post": {
+        "summary": "Cancel New Installation",
+        "operationId": "cancel_new_installation_api_cancel_new_installation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelNewInstallationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2838,6 +3036,35 @@
           "available"
         ],
         "type": "string"
+      },
+      "CancelNewInstallationRequest": {
+        "description": "Parameters of ``cancel_new_installation``.",
+        "properties": {
+          "target": {
+            "format": "path",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "CancelNewInstallationRequest",
+        "type": "object"
+      },
+      "CancelResult": {
+        "description": "Outcome of ``cancel_new_installation``.",
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "CancelResult",
+        "type": "object"
       },
       "CatalogEntry": {
         "description": "A cached mod joined with the installed state of the game repository.\n\n``local`` marks an entry standing for an installed mod the catalog knows\nnothing about.",
@@ -3619,6 +3846,81 @@
         ],
         "type": "string"
       },
+      "CreateNewInstallationRequest": {
+        "description": "Parameters of ``create_new_installation``.\n\n``operation_id`` names the progress stream; a generated one is used and\nechoed back when the caller sends none.",
+        "properties": {
+          "source": {
+            "format": "path",
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "format": "path",
+            "title": "Target",
+            "type": "string"
+          },
+          "spt_version": {
+            "title": "Spt Version",
+            "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "spt_version"
+        ],
+        "title": "CreateNewInstallationRequest",
+        "type": "object"
+      },
+      "CreateNewInstallationResponse": {
+        "description": "Outcome of ``create_new_installation`` plus its progress operation ID.",
+        "properties": {
+          "game_dir": {
+            "format": "path",
+            "title": "Game Dir",
+            "type": "string"
+          },
+          "spt_version": {
+            "title": "Spt Version",
+            "type": "string"
+          },
+          "client_build": {
+            "title": "Client Build",
+            "type": "integer"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "game_dir",
+          "spt_version",
+          "client_build",
+          "operation_id"
+        ],
+        "title": "CreateNewInstallationResponse",
+        "type": "object"
+      },
       "DeleteModSetRequest": {
         "description": "Parameters of ``delete_mod_set``.",
         "properties": {
@@ -4040,6 +4342,12 @@
           "deleted"
         ],
         "type": "string"
+      },
+      "FindLiveClientsRequest": {
+        "description": "Parameters of ``find_live_clients``, which takes none.",
+        "properties": {},
+        "title": "FindLiveClientsRequest",
+        "type": "object"
       },
       "GetFikaSettingsRequest": {
         "description": "Parameters of ``get_fika_settings``.",
@@ -4867,6 +5175,44 @@
         "title": "InstallResult",
         "type": "object"
       },
+      "InstallableRelease": {
+        "description": "A published SPT release a new installation can be made with.",
+        "properties": {
+          "spt_version": {
+            "title": "Spt Version",
+            "type": "string"
+          },
+          "client_build": {
+            "title": "Client Build",
+            "type": "integer"
+          },
+          "download_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Size"
+          }
+        },
+        "required": [
+          "spt_version",
+          "client_build"
+        ],
+        "title": "InstallableRelease",
+        "type": "object"
+      },
+      "InstallationVerdict": {
+        "enum": [
+          "fits",
+          "newer",
+          "too_old"
+        ],
+        "type": "string"
+      },
       "LaunchProfileRequest": {
         "description": "Parameters of ``launch_profile``.\n\n``operation_id`` names the progress stream of this launch; a generated one\nis used and echoed back when the caller sends none.",
         "properties": {
@@ -5234,6 +5580,12 @@
         "title": "ListHostProfilesRequest",
         "type": "object"
       },
+      "ListInstallableReleasesRequest": {
+        "description": "Parameters of ``list_installable_releases``, which takes none.",
+        "properties": {},
+        "title": "ListInstallableReleasesRequest",
+        "type": "object"
+      },
       "ListLocalSourcesRequest": {
         "description": "Parameters of ``list_local_sources``.",
         "properties": {
@@ -5341,6 +5693,41 @@
           "path"
         ],
         "title": "ListSptReleasesRequest",
+        "type": "object"
+      },
+      "LiveClient": {
+        "description": "A game of the player a new installation can be made from.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "build": {
+            "title": "Build",
+            "type": "integer"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "build",
+          "size",
+          "origin"
+        ],
+        "title": "LiveClient",
         "type": "object"
       },
       "LocalSourceInfo": {
@@ -5827,6 +6214,106 @@
         "title": "ModType",
         "type": "string"
       },
+      "NewInstallationPlan": {
+        "description": "What creating a new installation would do, and whether it can start.\n\n``problem`` says why while ``ready`` is false. ``needed_space`` is an\nestimate, and it is what is still missing when ``continues`` is set.\n``warnings`` are sentences to show before the player starts.",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/LiveClient"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "spt_version": {
+            "title": "Spt Version",
+            "type": "string"
+          },
+          "client_build": {
+            "title": "Client Build",
+            "type": "integer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/InstallationVerdict"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PlannedStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "copy_size": {
+            "default": 0,
+            "title": "Copy Size",
+            "type": "integer"
+          },
+          "shares_data": {
+            "default": false,
+            "title": "Shares Data",
+            "type": "boolean"
+          },
+          "download_size": {
+            "default": 0,
+            "title": "Download Size",
+            "type": "integer"
+          },
+          "needed_space": {
+            "default": 0,
+            "title": "Needed Space",
+            "type": "integer"
+          },
+          "free_space": {
+            "default": 0,
+            "title": "Free Space",
+            "type": "integer"
+          },
+          "continues": {
+            "default": false,
+            "title": "Continues",
+            "type": "boolean"
+          },
+          "ready": {
+            "default": false,
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "problem": {
+            "default": "",
+            "title": "Problem",
+            "type": "string"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "spt_version",
+          "client_build",
+          "verdict",
+          "message"
+        ],
+        "title": "NewInstallationPlan",
+        "type": "object"
+      },
       "NotAdoptedMod": {
         "description": "A mod that was there at setup and cannot be managed, and why.",
         "properties": {
@@ -6067,6 +6554,44 @@
         "title": "PlanModSetRequest",
         "type": "object"
       },
+      "PlanNewInstallationRequest": {
+        "description": "Parameters of ``plan_new_installation``.\n\nWithout ``target`` only the game is judged; without ``spt_version`` the\nnewest release is planned.",
+        "properties": {
+          "source": {
+            "format": "path",
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "spt_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spt Version"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "PlanNewInstallationRequest",
+        "type": "object"
+      },
       "PlanProfileCleanupRequest": {
         "description": "Parameters of ``plan_profile_cleanup``.",
         "properties": {
@@ -6115,6 +6640,30 @@
           "path"
         ],
         "title": "PlanSptUndoRequest",
+        "type": "object"
+      },
+      "PlannedStep": {
+        "description": "One step of creating a new installation.\n\n``name`` is the step the progress events carry; ``size`` is in bytes and\nzero when there is nothing to say about it.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "size": {
+            "default": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "title"
+        ],
+        "title": "PlannedStep",
         "type": "object"
       },
       "ProfileBinding": {

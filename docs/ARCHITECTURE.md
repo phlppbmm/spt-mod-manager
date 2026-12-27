@@ -70,6 +70,12 @@ src/sptmod/
     modsets.py          mod set store: one JSON document per user, keyed by game directory
     localsources.py     local mod source store: the project folders of one user
     fika.py             Fika role store (tolerant), canonical host address
+    installation/       a new installation from the player's own game
+      __init__.py       package docstring only
+      live_client.py    finding and reading the live game, its ConsistencyInfo
+      copying.py        copying it, sharing data where the file system can
+      unfinished.py     the folder it is built in: state, lock, cancel, publishing
+      release.py        unpacking and checking the release for it
     services/           all user-facing operations as pure functions
       __init__.py       facade: the service functions and their result types
       common.py         shared constants, repo mod lookups, layout path translation
@@ -94,6 +100,7 @@ src/sptmod/
       fika.py           Fika role of a game folder, profiles of its host
       spt.py            list and apply a published SPT release
       spt_undo.py       describe and undo the last SPT change
+      new_installation.py  find the live game, plan, create, continue and cancel a new installation
     workspace.py        staging dir for downloads/extraction, apply lock
     favorites.py        list and persist per-user favorited mod IDs
     forge/
@@ -131,6 +138,7 @@ src/sptmod/
     spt.py              the `sptmod spt` group: list, update, downgrade
     local.py            the `sptmod local` group: add, list, remove, install
     gamedir.py          version, init, restore-setup
+    new_installation.py the `sptmod new` group: games, create, cancel
     reports.py          check and history
     rpc.py              hidden `sptmod rpc <name>` entry point
     watch.py            hidden `sptmod watch <dir>`, the watcher of the packaged build
@@ -146,6 +154,7 @@ src/sptmod/
       localsources.py   local mod source models and the models of their service functions
       links.py          Forge link models and the models of their service functions
       runtime.py        Fika, game launch and SPT release models
+      installation.py   new installation models and the models of their service functions
     errors.py           RPC error mapping and exit codes
     dump_openapi.py     python -m sptmod.server.dump_openapi openapi.json
 src-tauri/              Tauri v2 desktop app
@@ -221,6 +230,7 @@ frontend/               SvelteKit, Svelte 5 runes, adapter-static, no SSR
   src/lib/thumbnails.ts      thumbnail loading: session cache, coalesced batches, in-memory LRU
   src/lib/warnings.ts        what operations that worked still have to say
   src/lib/forgelinks.ts      selection, search and texts of the Forge link dialog
+  src/lib/newinstallation.ts the one running creation of an installation, which outlives its screen
   src/lib/components/        SetupScreen, ModsView, UnmanagedMods, LinkDialog, UnlinkDialog, ModRow,
                              Dialog, ModSetEditor, ModSetDialog
   src/routes/+layout.svelte  app shell: top bar, nav tabs, window controls
@@ -1746,7 +1756,9 @@ launched without any of it.
 - *Check before anything starts* (`_prepare_spt5` in `launcher.py`, inside the
   launch lock): the .NET the server asks for, if this launch starts one, and on
   Linux the prefix, `umu-run` and a Proton build. What the official launcher did
-  not write is worked out, so it need not have run once. A launch on a Fika host
+  not write is worked out, so it need not have run once: the prefix is the one the
+  game lies in, else the one umu itself would use (`WINEPREFIX`, `~/Games/umu/umu-default`),
+  which it creates. A new installation in any folder can so be launched. A launch on a Fika host
   checks as soon as the host is known to have the profile. A bound mod set has
   been applied by then, as in every launch.
 - *Client files* (`client_files.py`, right after that check): the patches of the
@@ -2164,6 +2176,76 @@ anonymous budget. The libarchive fallback
 needs the system library (`libarchive` on Arch, `libarchive13` on Debian/Ubuntu); on Windows it would need a shipped
 DLL. The `ProductVersion` layout of a real `EscapeFromTarkov.exe` was derived from the official installer's source,
 not read from a live install — the first live run should confirm it.
+
+## Creating a new installation
+
+A player creates a complete SPT installation in a new or empty folder from their own live Escape from Tarkov
+(`services/new_installation.py`, `core/installation/`). The live game is only read, and sptmod never downloads the game:
+without the player's own copy it stops with a plain message. An existing installation is never changed; another major
+version of SPT always gets a folder of its own.
+
+### Finding and reading the live game
+
+`live_client.py` looks in every Steam library (app 3932890, subfolder `build`; native, Flatpak and Snap Steam), then in the
+registry entry of the Battlestate launcher, on Linux read from the `system.reg` of each prefix: `WINEPREFIX`, `~/.wine`,
+the Proton prefixes of every Steam library, `~/Games/umu` and the prefixes Lutris names. A place that is missing,
+unreadable or malformed is skipped. A folder picked by hand always works. An SPT folder is refused, and so is a game whose
+exe and `ConsistencyInfo` name different builds, because an update is under way. Links inside the game are refused too: they
+could lead anywhere.
+
+`ConsistencyInfo` lists the files of the client with size and `Checksum`, the sum of all bytes as a signed 32-bit number;
+clients up to 0.16.x carry `Hash`, an MD5. It proves completeness against damage, not against tampering. The file lists
+itself with a wrong size; `read_consistency` leaves that entry out for everybody.
+
+Names (in any casing) and sizes are compared with that list; contents are not read. A listed file the game cannot do without
+is a refusal when it is missing or has another size: one marked `IsCritical`, one directly in the game folder, or anything
+below `EscapeFromTarkov_Data/il2cpp_data`. Any other is one sentence in `warnings` of the plan and the result, which the
+player can accept. So is a game without a readable list. Files the game does not list are normal and never mentioned.
+
+The game and the new installation must not lie in one another. Folders are compared by device and inode and not by path, so
+a mounted folder or another casing is recognised. A mount of a folder *inside* the game is not.
+
+The verdict compares builds: `fits`, `newer`, or `too_old`. A game that is too old cannot be used; SPT's patches only lead
+back in time, so the player has to update it first.
+
+### The steps
+
+| Step | What happens |
+|---|---|
+| `check` | The game, the folder and the space. `plan_new_installation` does the same without writing and names steps, download size, needed and free space. |
+| `copy` | Everything except `Logs/` and `*.bak`. On Linux files share their data with the original where the file system can (`FICLONE`), on Windows the system's own copy does. Never a hard link: a later write would change both. |
+| `download` | The release archive, from `sptrelease/download.py`, kept in the download cache. Checking its checksum is reported as this step too, so progress never goes back in the plan. |
+| `extract` | Unpacked beside the copy, checked to be a whole SPT for the needed build, then moved over it. The *whole* release is taken, `BepInEx/config` included, because updates never write that. Links, a `.git` and archives over 20 GB unpacked are refused. Nothing downloaded is run. |
+| `setup` | Everything moves to its place, then the folder is set up in sptmod. |
+
+The releases come from `sptrelease/listing.py`; offered are those from 4.0.0 on that name their client build.
+`list_installable_releases` and a plan without a version ask the source. A plan or creation with a version uses the stored
+listing and asks only when the version is not in it. An archive nobody names the size of (5.0) counts as 1.0 GB.
+
+Progress percentages count within a step. The steps are a plain list, so later stages add theirs to it.
+
+### Interruption
+
+Everything is built in `<target>/sptmod-unfinished/`. Its `state.json` names the game, the version and the finished steps,
+and is written only after what it speaks of is on the disk. The entries move up at the very end, the server folder last.
+
+- While `state.json` exists the folder is unfinished: setup, status, launching and every operation on mods refuse it and say how
+  to continue. Only `create_new_installation` works in it, one call at a time (operating-system lock).
+- Calling it again with the same game, version and folder goes on. A copied file counts as done with the size and time of
+  the original, so an update of the game in between copies what changed.
+- `begin_setup` records that `.git`, `.gitignore` and `.sptmod-lock` are ours before setup creates them. One that was there
+  already is refused and stays untouched.
+- `cancel_new_installation` leaves a request in the folder, which the running call finds before every file and every 16 MiB.
+  It ends with `InstallationCancelledError` and can be continued. During a stalled download, and on Windows during one large
+  file, that takes until the system returns. Unpacking the release cannot be cancelled in the middle; the request counts
+  once it is unpacked.
+- Closing the app stops the creation at its next progress report (`needs_reader` of its `RpcSpec`): it can take an hour, and
+  nobody could see or stop it any more. Every other RPC function finishes its work.
+- A link or junction anywhere in `sptmod-unfinished` is refused by name before anything is changed, because going on behind
+  it would change something else.
+
+Accepted limits: a kill at the very last step can leave an empty `sptmod-unfinished` beside a complete installation. Windows
+does not tell whether a copy shares data, so the needed space is estimated without it. Tested with synthetic games only.
 
 ## Desktop app (Tauri) and RPC
 

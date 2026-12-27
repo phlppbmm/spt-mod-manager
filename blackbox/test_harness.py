@@ -4,6 +4,8 @@ Every other scenario trusts the snapshot comparison and the fake Forge, so a
 blind spot there would let all of them pass.
 """
 
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -13,6 +15,7 @@ import pytest
 from blackbox.errors import HarnessError
 from blackbox.forge import FakeForge
 from blackbox.game import GameFolder
+from blackbox.launch_stubs import LaunchStubs
 from blackbox.snapshot import assert_same_tree
 
 
@@ -61,6 +64,22 @@ def test_an_unknown_request_fails_the_verification(path: str) -> None:
             pass
         with pytest.raises(HarnessError, match="do not know"):
             forge.verify()
+
+
+def test_no_stub_outlives_its_test_run(game: GameFolder, stubs: LaunchStubs) -> None:
+    """Kill the test run of a server that takes its time to close.
+
+    A run that is stopped halfway cleans nothing up, and such a server ignores
+    the signal that would end others, so it has to notice by itself.
+    """
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"]) as runner:
+        stubs.behave(server="closes-slowly", runner=runner.pid)
+        stubs.prepare(game)
+        server = stubs.start_server(game)
+        assert stubs.running("server") == [server]
+        runner.kill()
+
+    stubs.wait_until(lambda: not stubs.running("server"), "the server has ended with its test run")
 
 
 def test_harness_and_scenarios_import_nothing_of_sptmod() -> None:

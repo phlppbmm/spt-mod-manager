@@ -7,16 +7,19 @@ import {
 	applySptRelease,
 	bindProfileSet,
 	browseCatalog,
+	cancelNewInstallation,
 	checkProfiles,
 	checkSptCompatibility,
 	checkUpdates,
 	cleanProfile,
 	clearCatalogCache,
+	createNewInstallation,
 	deleteModSet,
 	disableMod,
 	enableMod,
 	exportMods,
 	exportModSet,
+	findLiveClients,
 	getFikaSettings,
 	getModDetails,
 	getThumbnails,
@@ -32,6 +35,7 @@ import {
 	listDirectories,
 	listFavorites,
 	listHostProfiles,
+	listInstallableReleases,
 	listLocalSources,
 	listMods,
 	listModSets,
@@ -42,6 +46,7 @@ import {
 	planFikaInstall,
 	planModInstall,
 	planModSet,
+	planNewInstallation,
 	planProfileCleanup,
 	planRestoreSetup,
 	planSptUndo,
@@ -696,6 +701,48 @@ const wrapperCases: Array<{
 		call: () => planFikaInstall('/game'),
 		command: 'plan_fika_install',
 		payload: { path: '/game' }
+	},
+	{
+		id: 'findLiveClients sends an empty request',
+		call: () => findLiveClients(),
+		command: 'find_live_clients',
+		payload: {}
+	},
+	{
+		id: 'listInstallableReleases sends an empty request',
+		call: () => listInstallableReleases(),
+		command: 'list_installable_releases',
+		payload: {}
+	},
+	{
+		id: 'planNewInstallation defaults the folder and the version to null',
+		call: () => planNewInstallation('/live'),
+		command: 'plan_new_installation',
+		payload: { source: '/live', target: null, spt_version: null }
+	},
+	{
+		id: 'planNewInstallation forwards the chosen folder and version',
+		call: () => planNewInstallation('/live', '/spt', '5.0.0'),
+		command: 'plan_new_installation',
+		payload: { source: '/live', target: '/spt', spt_version: '5.0.0' }
+	},
+	{
+		id: 'createNewInstallation defaults operationId to null',
+		call: () => createNewInstallation('/live', '/spt', '5.0.0'),
+		command: 'create_new_installation',
+		payload: { source: '/live', target: '/spt', spt_version: '5.0.0', operation_id: null }
+	},
+	{
+		id: 'createNewInstallation forwards an explicit operationId',
+		call: () => createNewInstallation('/live', '/spt', '5.0.0', 'op-5'),
+		command: 'create_new_installation',
+		payload: { source: '/live', target: '/spt', spt_version: '5.0.0', operation_id: 'op-5' }
+	},
+	{
+		id: 'cancelNewInstallation forwards the folder',
+		call: () => cancelNewInstallation('/spt'),
+		command: 'cancel_new_installation',
+		payload: { target: '/spt' }
 	}
 ];
 

@@ -192,6 +192,22 @@ class ClientBuildMismatchError(SptmodError):
     """The installed Escape from Tarkov build does not match the SPT release."""
 
 
+class LiveClientError(SptmodError):
+    """A folder holds no Escape from Tarkov a new installation can be made from."""
+
+
+class InstallationTargetError(SptmodError):
+    """A new installation cannot be created in the chosen folder."""
+
+
+class InstallationCancelledError(SptmodError):
+    """The player stopped the creation of a new installation; it can be continued."""
+
+
+class InstallationFailedError(SptmodError):
+    """A new installation could not be completed; it can be continued."""
+
+
 class SptModsIncompatibleError(SptmodError):
     """Installed mods have no version for the SPT version that was asked for.
 

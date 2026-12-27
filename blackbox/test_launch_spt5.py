@@ -13,12 +13,16 @@ import pytest
 
 from blackbox.client_files import ORIGINALS, backups, patched_files
 from blackbox.conftest import Connect
-from blackbox.game import build_game, game_client_files, profile_document
+from blackbox.driver import SptmodBinary
+from blackbox.forge import FakeForge
+from blackbox.game import GameFolder, build_game, game_client_files, profile_document
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.json_values import as_object
 from blackbox.launch_scenario import LaunchScenario
 from blackbox.launch_stubs import LaunchStubs, ReservedPort
-from blackbox.layouts import SPT_50
+from blackbox.layouts import SPT_50, Layout
+from blackbox.live_game import LiveGame
+from blackbox.new_installation import Creation, offer
 
 # What the official launcher removes before a start, as far as the synthetic game has it.
 _CLEANED_UP = ("BattlEye", "ConsistencyInfo", "Logs")
@@ -143,6 +147,53 @@ def test_joining_a_host_brings_its_mod_files(spt5: LaunchScenario, tmp_path: Pat
     assert again.succeeded, again.describe()
     assert not any("big rifle" in event.message for event in again.progress)
     port.release()
+
+
+@pytest.mark.usefixtures("dotnet")
+def test_a_new_installation_can_be_launched_without_the_official_launcher(
+    tmp_path: Path,
+    sptmod_binary: SptmodBinary,
+    forge: FakeForge,
+    live_games: dict[Layout, LiveGame],
+    connect: Connect,
+    stubs: LaunchStubs,
+    environment: IsolatedEnvironment,
+) -> None:
+    """Make a new installation of the own game and launch it, then go back to its setup.
+
+    Nothing the official launcher writes is there: umu-run and Proton are
+    found, and umu gets its own prefix. The file list copied with the game
+    proves the originals, so the game finds its files patched, and the
+    settings of BepInEx that came with SPT stay as they are.
+    """
+    creation = Creation(tmp_path / "new", sptmod_binary, forge, live_games[SPT_50], offer(forge, SPT_50))
+    created = creation.run()
+    assert created.succeeded, created.describe()
+    sptmod = connect(GameFolder(creation.target, SPT_50))
+    stubs.prepare(sptmod.game)
+    sptmod.game.path(f"{SPT_50.runtime}/user/Launcher/LauncherSettings.json").unlink()
+    sptmod.game.write_profile(profile_document("Nikita"))
+    environment.search_path.append(stubs.umu.parent)
+    proton = environment.home / ".local/share/umu/compatibilitytools/GE-Proton10-1"
+    proton.mkdir(parents=True)
+    for name in ("compatibilitytool.vdf", "toolmanifest.vdf", "proton"):
+        (proton / name).touch()
+    scenario = LaunchScenario(sptmod, stubs)
+    settings = sptmod.game.path("BepInEx/config/BepInEx.cfg").read_bytes()
+
+    launched = scenario.launch()
+
+    assert launched.succeeded, launched.describe()
+    game = stubs.wait_for("game")
+    assert stubs.seen_by(game) == patched_files(SPT_50.spt_version)
+    assert game.environment["WINEPREFIX"] == str(environment.home / "Games/umu/umu-default")
+    assert game.environment["PROTONPATH"] == str(proton)
+    assert game.environment["WINEDLLOVERRIDES"] == "winhttp=n,b;version=n,b"
+    assert not sptmod.game.path("ConsistencyInfo").exists()
+    assert sptmod.game.path("BepInEx/config/BepInEx.cfg").read_bytes() == settings
+    scenario.stop()
+    sptmod.arrange_rpc("restore_setup")
+    assert {name: sptmod.game.path(name).read_bytes() for name in ORIGINALS} == ORIGINALS
 
 
 @pytest.mark.usefixtures("dotnet")

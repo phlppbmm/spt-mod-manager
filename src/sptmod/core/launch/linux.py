@@ -51,6 +51,11 @@ def prefix_of(game_dir: Path) -> str:
     return ""
 
 
+def umu_prefix() -> str:
+    """Return the Wine prefix umu uses when nobody tells it one; it creates a missing one."""
+    return child_environment().get("WINEPREFIX") or str(Path.home() / "Games" / "umu" / "umu-default")
+
+
 def umu_program() -> str:
     """Return the full path of ``umu-run`` on the player's PATH, empty when it is not there."""
     found = shutil.which("umu-run", path=child_environment().get("PATH"))

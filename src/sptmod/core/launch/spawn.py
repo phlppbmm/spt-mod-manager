@@ -16,7 +16,7 @@ from sptmod.core.child_environment import child_environment
 from sptmod.core.errors import LaunchError, LauncherSettingsError
 from sptmod.core.game_dir import GameLayout
 from sptmod.core.launch.dotnet import check_server_runtimes
-from sptmod.core.launch.linux import prefix_of, proton_builds, umu_program, with_game_dlls
+from sptmod.core.launch.linux import prefix_of, proton_builds, umu_prefix, umu_program, with_game_dlls
 from sptmod.core.launch.process import process_ref, spawn_detached, terminate
 from sptmod.core.launch.state import LAUNCH_LOG_FILE_NAME, ProcessRef, log, log_stream
 from sptmod.core.models import Json
@@ -291,24 +291,20 @@ def _completed(
     """Fill in the empty settings the way the official launcher detects them.
 
     The launcher picks a Proton build only when there is a single one and asks
-    otherwise; here the newest is taken. Nothing is written back.
+    otherwise; here the newest is taken. A game outside of any prefix, as a new
+    installation is, gets the one of umu. Nothing is written back.
     """
     if not settings.proton_version:
         builds = proton_builds(proton_folders, roots=proton_roots)
         settings = replace(settings, proton_version=str(builds[0]) if builds else "", detected_proton=True)
     settings = replace(
         settings,
-        prefix_path=settings.prefix_path or prefix_of(layout.root),
+        prefix_path=settings.prefix_path or prefix_of(layout.root) or umu_prefix(),
         umu_path=settings.umu_path or umu_program(),
     )
     missing = [
         advice
         for value, advice in (
-            (
-                settings.prefix_path,
-                "No Wine prefix is set, and the game folder is not inside the drive_c folder of one. "
-                "Set the prefix in the official SPT launcher.",
-            ),
             (settings.umu_path, "The program umu-run was not found. Install umu-launcher."),
             (
                 settings.proton_version,

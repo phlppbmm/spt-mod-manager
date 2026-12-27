@@ -13,6 +13,7 @@ import os
 import shutil
 from collections.abc import Iterator
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,6 +26,7 @@ from fault_injection import Fault, Scenario, problems_after_every_step
 from fixture_types import MakeArchive
 from fixtures_spt import SPT_MIRROR_URL_ENV, SPT_RELEASE_LIST_URL, SPT_RELEASE_URL_ENV, SptReleaseSource
 from live_clients import make_live_client
+from moving import BOTH, PLAYED, Moving
 from new_installations import (
     BUILD,
     MIRROR_HOST,
@@ -174,6 +176,22 @@ def test_a_newer_game_becomes_the_version_spt_needs(name: str, request: pytest.F
     assert not (used.target / "sptmod-unfinished").exists()
     assert services.status(used.target).spt_version == SPT
     assert fingerprint(used.live) == before
+
+
+def test_the_player_moves_into_an_installation_made_from_a_newer_game(world: World, moving: Moving) -> None:
+    """Nothing the patches left behind is in the way of the profiles and mods, and going back works as well."""
+    world.create()
+    moving = replace(moving, new=world.target)
+    listing = moving.list_mod(1, "First", *BOTH)
+    moving.play_with(listing)
+
+    result = moving.apply(listing, profiles=(PLAYED,))
+
+    assert (result.profiles, moving.mods(), result.failed) == ([PLAYED], {"First": "2.0.0"}, [])
+    assert services.status(world.target) == services.StatusReport(spt_version=SPT)
+    services.restore_setup(world.target)
+    assert (world.target / "GameAssembly.dll").read_bytes() == (world.wanted / "GameAssembly.dll").read_bytes()
+    assert not moving.mods()
 
 
 def test_messages_name_which_of_several_patches_is_applied(chain: World) -> None:

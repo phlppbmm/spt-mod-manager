@@ -24,10 +24,10 @@ OLDER_BUILD = 46911
 NEWER_BUILD = 49581
 SERVER = "SPT_Runtime"
 
-# What lies in the game but is never copied.
 MIRROR_HOST = "http://localhost"
 MIRROR_NAMES = ("first", "second")
 
+# What lies in the game but is never copied.
 LEFTOVERS = ("Logs/log_2026.12.27/application.log", "EscapeFromTarkov_Data/globalgamemanagers.bak")
 
 type Contents = dict[str, bytes]

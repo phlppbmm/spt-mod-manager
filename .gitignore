@@ -5,6 +5,14 @@
 .beads-credential-key
 .beads/proxieddb/
 
+# Beads settings of this machine: bd saves server connections in these files,
+# so none of them belongs in a public repository (see .beads/README.md)
+.beads/.env
+.beads/config.local.yaml
+.beads/config.yaml
+.beads/dolt-config.log
+.beads/metadata.json
+
 # Python
 .venv/
 __pycache__/

@@ -113,7 +113,8 @@ def plan_install(
 ) -> InstallPlan:
     """Build the install plan for a mod and its missing dependencies.
 
-    The target version comes from the local catalog. Its dependency tree is
+    The target version comes from the local catalog, which asks the Forge again
+    while it does not know the builds of every version. Its dependency tree is
     queried once from ``/mods/dependencies`` with the ``identifier:version``
     pair of the target; the response holds the direct dependencies of the
     target, which are walked recursively, so dependencies of dependencies end
@@ -162,6 +163,8 @@ def plan_install(
         raise NoCompatibleVersionError(
             f"{mod_id_or_name!r} is not in the local catalog"
         )
+    if any(known.builds is None for known in catalog.get_versions(mod.id)):
+        catalog.fetch_versions(client, mod.id)
     version = catalog.resolve_version(
         mod.id, wanted=wanted_version, spt_version=spt_version
     )

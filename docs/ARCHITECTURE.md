@@ -56,7 +56,7 @@ src/sptmod/
     ownership.py        who owns which file, replayed from the history
     change.py           switching the game directory to a new state, rollback, recovery
     archive.py          extraction (.7z/.zip/.rar), traversal guard, anchor search
-    assembly.py         identifier, name and version a mod's DLL declares
+    assembly.py         identifier, name, version and SPT range a mod's DLL declares
     modmeta.py          package.json parsing, trailer mapping, npm-style semver
     conflicts.py        file/DLL/dependency/SPT-version checks (HANDOFF §6)
     profile/
@@ -68,6 +68,7 @@ src/sptmod/
       categories.py     the residue category table: finder/remover pair per container
       scan.py           residue detection over mods and profiles, document cleanup
     modsets.py          mod set store: one JSON document per user, keyed by game directory
+    moves.py            what was moved into a new installation, in the same shape and place
     localsources.py     local mod source store: the project folders of one user
     fika.py             Fika role store (tolerant), canonical host address
     installation/       a new installation from the player's own game
@@ -101,6 +102,7 @@ src/sptmod/
       spt.py            list and apply a published SPT release
       spt_undo.py       describe and undo the last SPT change
       new_installation.py  find the live game, plan, create, continue and cancel a new installation
+      move.py           plan and carry out the move from an older installation, what is still missing
     workspace.py        staging dir for downloads/extraction, apply lock
     favorites.py        list and persist per-user favorited mod IDs
     forge/
@@ -139,6 +141,7 @@ src/sptmod/
     local.py            the `sptmod local` group: add, list, remove, install
     gamedir.py          version, init, restore-setup
     new_installation.py the `sptmod new` group: games, create, cancel
+    move.py             the `sptmod move` group: plan, start, waiting
     reports.py          check and history
     rpc.py              hidden `sptmod rpc <name>` entry point
     watch.py            hidden `sptmod watch <dir>`, the watcher of the packaged build
@@ -155,6 +158,7 @@ src/sptmod/
       links.py          Forge link models and the models of their service functions
       runtime.py        Fika, game launch and SPT release models
       installation.py   new installation models and the models of their service functions
+      move.py           models of the move to a new installation and of its service functions
     errors.py           RPC error mapping and exit codes
     dump_openapi.py     python -m sptmod.server.dump_openapi openapi.json
 src-tauri/              Tauri v2 desktop app
@@ -181,6 +185,7 @@ tests/                  Python test suite
   fixture_types.py      fixture Protocols for typing
   fixtures_forge.py     Forge client/catalog fixtures (pytest_plugins)
   fixtures_launch.py    launch stubs and process helpers (pytest_plugins)
+  fixtures_moving.py    an old and a new installation with a Forge (pytest_plugins)
   fixtures_profile.py   profile document builders (pytest_plugins)
   fixtures_rpc.py       `sptmod rpc` round-trip fixtures (pytest_plugins)
   fixtures_spt.py       SPT release source and archives (pytest_plugins)
@@ -189,6 +194,7 @@ tests/                  Python test suite
   fault_injection.py    kills or hinders an operation at every step it takes
   game_sequences.py     whole-folder comparison, a multi-release Forge, legacy histories
   introduction.py       calls setup and the return to it through `sptmod rpc`
+  moving.py             the old and the new installation behind `fixtures_moving`
   modded_installations.py  installations with one specimen of every kind of mod
   github_json.py        SPT release source mock payload builders
   launch_helpers.py     launch respx routes, progress capture, poll-until helper
@@ -232,6 +238,7 @@ frontend/               SvelteKit, Svelte 5 runes, adapter-static, no SSR
   src/lib/warnings.ts        what operations that worked still have to say
   src/lib/forgelinks.ts      selection, search and texts of the Forge link dialog
   src/lib/newinstallation.ts the one running creation of an installation, which outlives its screen
+  src/lib/moveinstallation.ts the one running move into the open installation, which outlives its screen
   src/lib/components/        SetupScreen, ModsView, UnmanagedMods, LinkDialog, UnlinkDialog, ModRow,
                              Dialog, ModSetEditor, ModSetDialog
   src/routes/+layout.svelte  app shell: top bar, nav tabs, window controls
@@ -302,6 +309,13 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   its mod. SPT 4.1 loads them too, but there sptmod leaves the folder alone:
   files that are there already would count as copied in by hand and block the
   next operation.
+- The server of SPT 5 loads no server mod at all when one of them declares a range
+  of SPT versions the installed one is not in. Installing or updating such a mod is
+  therefore refused there unless forced (`conflicts.check_server_mods`), whatever the
+  Forge says. The range is the literal behind the property `SptVersion` in the DLL;
+  `core/assembly.py` finds its field by name in the .NET metadata. A DLL that sets the
+  property in another way counts as unknown and is installed. In folders of SPT 4 a
+  range that does not fit stays a warning and is read from `package.json` only.
 - 4.x `core.json` has NO `sptVersion` field. Version chain:
   core.json → PE version resource of `SPT.Server.exe` (stdlib reader, 8 MB
   read cap) → stored answer in the game repo's git config key
@@ -878,8 +892,11 @@ not-yet-committed files would look like manual installs.
 
 A persistent cache for downloaded mod archives lives sibling to the staging
 directory under `user_cache_path("sptmod")/downloads`. Each archive is keyed by
-its Forge `version_id` (globally unique object id); the download `link` is a
-redirecting CDN URL and not identity. On-disk layout: `<id>/meta.json` +
+its Forge `version_id` (globally unique object id), followed by `-<build id>` when
+the link ends in one, which it does for a version with several builds
+(`download_key`): two installations on different SPT versions share this cache,
+and the size does not tell two builds apart when it is equal or unknown. The
+rest of the `link` is a redirecting CDN URL and not identity. On-disk layout: `<id>/meta.json` +
 `<id>/<archive name>` for complete files, `<id>.part` + `<id>.part.json` for
 unclaimed partials, `<id>.<token>.part` for one claimed by a process.
 
@@ -958,19 +975,29 @@ download cache.
   summaries carry none; `_merge_version` preserves stored values). Delta sync
   via `filter[updated_between]` (one-day overlap, idempotent upserts); a FULL
   sync prunes rows the API no longer returns — but never on an empty response.
-  `DATA_VERSION` stays "2" (no resync forced). Unicode-correct casefold search;
+  `DATA_VERSION` is "3": the first sync after the builds were added runs full. Unicode-correct casefold search;
   `%`/`_` literal. Both `CatalogMod` and `CatalogVersion` schemas expose all fields.
 - `browse_catalog` judges the entries against the SPT version of the game
   directory unless a caller passes `spt_version=`, which lets the UI ask what
   is ready for a release the player has not installed yet.
+- Builds: a version can have one file per SPT range (`CatalogVersion.builds`, a JSON column; NULL = the Forge has
+  not said). `rows.supports` judges compatibility by the builds and falls back to the version's own constraint, and
+  `rows.download_of` picks the link. A version with several builds carries a joined constraint
+  (`~5.0.0 || ~4.1.2`) that `version_matches` does not read, so before builds were known such a version fitted no SPT
+  at all. Its own link is the build for the newest SPT and is never used. `plan_install` asks the Forge for the
+  versions of the target again while the builds of any of them are unknown. Every plan entry, dependencies
+  included, has its versions fetched before its download is chosen, because the version's own link moves to a new
+  build as soon as there is one; the link of the dependency answer counts only for a version the Forge does not
+  list. `merge_version` keeps known builds when an
+  answer has none and drops a stored link when the builds changed. `/mods/updates` names the right build itself.
 - Compatibility filter: an EMPTY `spt_version_constraint` counts as
   INCOMPATIBLE (old hub imports would otherwise flood the filter — 749 false
   positives measured). Install-time §6 checks stay tolerant (warning).
 - `resolve.plan_install`: `/mods/dependencies` per-pair value IS the direct
   dependency-node list (`[]` = none; an OMITTED pair = unresolvable target).
   Dependencies-first ordering, diamond dedup, cycle detection, fail-closed
-  `_is_satisfied` on unparseable versions. Plan entries with `link=None`
-  (sync-only cache) get links via `catalog.fetch_versions` automatically.
+  `_is_satisfied` on unparseable versions. Every plan entry gets its
+  link via `catalog.fetch_versions` (see "Builds").
 - `install_mod`: one commit per plan entry with `Mod-Forge-Id`,
   `Mod-Forge-Version-Id`, `Mod-Source`=URL; `Mod-Version` falls back to the
   plan entry's version for metadata-less archives (check_updates needs valid
@@ -2051,7 +2078,7 @@ declared for the target SPT version; `incompatible` — it holds versions of the
 the warning and the only verdict that refuses anything; `skipped` — the list knows nothing about the mod, so there is
 nothing to judge, which is reported but on its own refuses nothing. Mods are linked to list entries the way they are
 everywhere else, by the Forge id of the install commit first and by name otherwise, and the verdict itself comes from
-the catalog's own `is_compatible(spt_version_constraint, target)` rather than a second matching rule — so the catalog
+the catalog's own `supports(version, target)` rather than a second matching rule — so the catalog
 rule that an *empty* constraint counts as incompatible holds here too. Two cases leave `checked=False` with a
 plain-language `notice` and refuse nothing: the mod list was never downloaded (`Catalog.last_synced_at()` is `None`,
 and the notice asks for the mod list to be downloaded), and it cannot be opened at all (`CatalogUnavailableError`,
@@ -2248,6 +2275,63 @@ and is written only after what it speaks of is on the disk. The entries move up 
 
 Accepted limits: a kill at the very last step can leave an empty `sptmod-unfinished` beside a complete installation. Windows
 does not tell whether a copy shares data, so the needed space is estimated without it. Tested with synthetic games only.
+
+## Moving to a new installation
+
+A player with an SPT 4 installation moves into a new one of a higher version (`services/move.py`). Both have to be set up in
+sptmod. In every function `path` is the new folder and `source` the old one.
+
+**The old installation is only read.** `status()` and the repair of a damaged history would write there, so a folder with an
+interrupted change or a lost newest commit is refused with "open it in sptmod once". No lock is taken in it. The two folders
+are compared by device and inode (`refuse_overlap`), and the new SPT has to be higher, because a profile cannot go back. An
+old version nobody can read counts as older only between SPT 4 and SPT 5, which their files tell apart.
+
+**`plan_move`** changes nothing in either folder and judges:
+
+| Profile | Meaning |
+|---|---|
+| `ready` | Can be copied. |
+| `same` / `there` | The new installation has it, identical / with other content. |
+| `unreadable` | No valid JSON object, or a name that is no profile ID: the server would not load it. |
+
+`unproven` marks a profile last used before SPT 4.1.7, or nobody knows when: only from there on is it known that the content
+of missing mods is kept aside.
+
+| Mod | Meaning |
+|---|---|
+| `ready` | The mod list has a version for the new SPT. |
+| `installed` | The new installation has it, by link, or by name while one of the two has no link. |
+| `waiting` | Linked, but no version for the new SPT, or not known without a mod list (`checked` false). |
+| `blocked` | There is a version, but `plan_install` fails, for example because a mod it needs has none. |
+| `unlinked` | No link; `candidates` are the suggestions that have a version for the new SPT. |
+
+The parts of one mod that share a link are one entry. The Forge is asked once per mod that has a version. When it cannot be
+reached, the rest of the plan stands and `notice` says what was not checked.
+
+**`apply_move`** checks every ID first and then works in this order: the record, the settings of the launcher
+(`core/old_settings.py`), all profiles in one change, then one `install_mod` per mod. No file of a mod is ever copied, and
+changed settings of mods are only listed, for the player to redo. Each step skips what is there, so the same call completes
+after a kill, and the app can call it once per mod. A profile with other content stays, unless it is in `replace_profiles`;
+then it is copied into the game's own backups folder first. A mod that fails is reported in `failed` and the rest goes on.
+Only an error about the folder itself
+ends the call, and the Forge being out of reach, because every other mod would wait for the same answer. What is reported as moved is read from the folder afterwards.
+
+Everything it did are normal changes of the new folder, so removing a mod and going back to the state at setup undo it.
+
+**The record** (`core/moves.py`, `moves.json` beside `modsets.json`) holds the old folder, its version and the mods active
+there at the last move, with the Forge mod the player chose for one without a link. That choice is never written into the old
+folder. `list_waiting_mods` judges the record by the cached mod list as it is now, without a request, so it works when the old
+folder is gone. It cannot say `blocked`, and it has no candidates for unlinked mods; `plan_move` has both.
+
+**The screen** is `MoveInstallation.svelte`, a section of the Settings page. It updates the mod list before it plans; when
+that fails, it plans anyway and says so. The run (`src/lib/moveinstallation.ts`) calls `apply_move` once with all profiles
+and then once per mod, so "Stop" takes effect after the current mod. It keeps the folders it began with, whichever folder is
+opened meanwhile, and counts as a run in `operations.ts`. A failed mod is listed and the rest goes on. An error of the call
+stops the run, and "Continue" repeats that call, for the profiles with their replacements. Once the profile call worked,
+neither is sent again. Profiles that are `same` are always sent along, because the next call may first take back what an
+interrupted one wrote. The sentence that the launcher
+settings were there already is dropped from every call after the first, which has just written them. The screen does not
+offer `share_prefix` or the candidates of unlinked mods: those mods have to be linked in the old installation first.
 
 ## Desktop app (Tauri) and RPC
 

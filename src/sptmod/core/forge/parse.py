@@ -13,6 +13,7 @@ from sptmod.core.forge.models import (
     CurrentVersion,
     DependencyNode,
     FikaCompatibility,
+    ForgeBuild,
     ForgeCategory,
     ForgeLicense,
     ForgeMod,
@@ -103,6 +104,20 @@ def _parse_source_code_link(data: Mapping[str, Json]) -> SourceCodeLink:
     return SourceCodeLink(url=text(data.get("url")), label=text(data.get("label")))
 
 
+def _parse_build(data: Mapping[str, Json]) -> ForgeBuild:
+    return ForgeBuild(
+        id=_number(data.get("id")),
+        link=_optional_text(data.get("link")),
+        content_length=_optional_number(data.get("content_length")),
+        spt_version_constraint=text(data.get("spt_version_constraint")),
+    )
+
+
+def parse_builds(data: Json) -> tuple[ForgeBuild, ...] | None:
+    """Parse the builds of a version; None when the API left them out."""
+    return tuple(_parse_build(item) for item in mappings(data)) if isinstance(data, list) else None
+
+
 def _parse_version_summary(data: Mapping[str, Json]) -> ForgeVersionSummary:
     return ForgeVersionSummary(
         id=_number(data.get("id")),
@@ -110,6 +125,7 @@ def _parse_version_summary(data: Mapping[str, Json]) -> ForgeVersionSummary:
         spt_version_constraint=text(data.get("spt_version_constraint")),
         downloads=_number(data.get("downloads")),
         published_at=_optional_text(data.get("published_at")),
+        builds=parse_builds(data.get("builds")),
     )
 
 
@@ -206,6 +222,7 @@ def parse_version(data: Mapping[str, Json]) -> ForgeVersion:
             for item in mappings(data.get("dependencies"))
         ],
         virus_total_links=_texts(data.get("virus_total_links")),
+        builds=parse_builds(data.get("builds")),
     )
 
 

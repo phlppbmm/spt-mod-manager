@@ -23,6 +23,7 @@ from sptmod.core.conflicts import (
     check_disabled_files,
     check_dll_duplicates,
     check_file_conflicts,
+    check_server_mods,
     check_spt_compat,
     report_settings_left_out,
 )
@@ -31,8 +32,9 @@ from sptmod.core.errors import (
     ConflictError,
     DependencyError,
 )
+from sptmod.core.forge.catalog import download_of
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
-from sptmod.core.forge.download import dropping_unusable_download
+from sptmod.core.forge.download import download_key, dropping_unusable_download
 from sptmod.core.forge.matching import are_halves
 from sptmod.core.forge.models import UpToDateMod
 from sptmod.core.game_dir import (
@@ -425,7 +427,7 @@ def _updates_report(
     for current in result.up_to_date:
         for mod in reported.get(str(current.mod_id), ()):
             if _is_older(mod.version, current.version, unknown=False):
-                link, content_length = _published_download(current, client, db_path)
+                link, content_length = _published_download(current, client, db_path, result.spt_version)
                 report.available.append(
                     UpdateCandidate(
                         name=mod.name,
@@ -452,14 +454,15 @@ def _updates_report(
 
 
 def _published_download(
-    current: UpToDateMod, client: ForgeClient, db_path: Path | None
+    current: UpToDateMod, client: ForgeClient, db_path: Path | None, spt_version: str
 ) -> tuple[str, int | None]:
-    """Return the download link and the size of the version ``current`` is about."""
+    """Return the link and the size of the version ``current`` is about, for ``spt_version``."""
     with open_catalog(db_path) as catalog:
         versions = catalog.fetch_versions(client, current.mod_id)
-    return next(
-        ((known.link or "", known.content_length) for known in versions if known.id == current.id), ("", None)
-    )
+    link, content_length = next(
+        (download_of(known, spt_version) for known in versions if known.id == current.id), None
+    ) or (None, None)
+    return link or "", content_length
 
 
 def _has_already(mod: ModInfo, asked: str, new: str) -> bool:
@@ -501,19 +504,19 @@ def _apply_update(
     reporter = prefixed_progress(progress, f"{mod.name} {candidate.new_version}")
 
     with tempfile.TemporaryDirectory(prefix="sptmod-", dir=staging_dir()) as temp_name:
-        temp = Path(temp_name)
         report_step(reporter, InstallStep.CHECK, "downloading the new version")
+        key = download_key(candidate.version_id, candidate.new_version, candidate.link)
         archive = download_entry(
             client,
             candidate.link,
             candidate.content_length,
-            candidate.version_id,
+            key,
             mod.name,
             reporter,
         )
-        unpacked = temp / "unpacked"
+        unpacked = Path(temp_name, "unpacked")
         unpacked.mkdir()
-        with dropping_unusable_download(str(candidate.version_id)):
+        with dropping_unusable_download(key):
             report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
             extract(archive, unpacked)
 
@@ -546,7 +549,7 @@ def _apply_update(
             warnings = _check_update_conflicts(
                 repo,
                 ledger,
-                [file for file in layout.files if file in arriving],
+                {file: source for file, source in layout_sources(layout).items() if file in arriving},
                 meta,
                 [*parts, *absorbed],
                 force,
@@ -739,7 +742,7 @@ def _update_steps(
 def _check_update_conflicts(
     repo: Repo,
     ledger: Ledger,
-    arriving: Sequence[Path],
+    sources: Mapping[Path, Path],
     meta: ModMeta,
     parts: Sequence[_Part],
     force: bool,
@@ -751,6 +754,7 @@ def _check_update_conflicts(
     findings, and neither are the files a mod written over it has just the same.
     ``force`` does not count against a mod without a Forge ID.
     """
+    arriving = list(sources)
     updated = {part.mod.name for part in parts}
     agreed = {file for part in parts for file in agreed_files(ledger, part.mod.name, part.files)}
     mods = mods_in(ledger.commits)
@@ -769,6 +773,7 @@ def _check_update_conflicts(
             *check_spt_compat(
                 resolve_spt_version(detect_layout(repo.path), repo) or "", meta.spt_range
             ),
+            *check_server_mods(repo, sources),
         ],
         force,
         protected,

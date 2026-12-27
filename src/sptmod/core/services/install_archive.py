@@ -23,6 +23,7 @@ from sptmod.core.conflicts import (
     check_disabled_files,
     check_dll_duplicates,
     check_file_conflicts,
+    check_server_mods,
     check_spt_compat,
     report_settings_left_out,
 )
@@ -378,6 +379,7 @@ def _check_install_conflicts(
             *check_spt_compat(
                 resolve_spt_version(detect_layout(repo.path), repo) or "", meta.spt_range
             ),
+            *check_server_mods(repo, layout_sources(layout)),
         ],
         options.force,
         protected,

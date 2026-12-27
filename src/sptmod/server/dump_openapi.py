@@ -139,6 +139,9 @@ ROUTES: Final[list[tuple[str, type[BaseModel], Any]]] = [
         schemas.CancelNewInstallationRequest,
         schemas.CancelResult,
     ),
+    ("plan_move", schemas.PlanMoveRequest, schemas.PlanMoveResponse),
+    ("apply_move", schemas.ApplyMoveRequest, schemas.ApplyMoveResponse),
+    ("list_waiting_mods", schemas.ListWaitingModsRequest, schemas.WaitingMods),
 ]
 
 STANDALONE: Final[list[tuple[str, Any]]] = [

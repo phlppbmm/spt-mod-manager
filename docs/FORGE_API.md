@@ -42,7 +42,7 @@ This file supersedes the provisional endpoint/field names in docs/HANDOFF.md §3
 
 - `query` — Meilisearch full-text (name/slug/description)
 - `fields` — sparse fieldset (comma-separated)
-- `include` — `versions` (latest 6 only: `{id,version,spt_version_constraint,downloads,published_at}`),
+- `include` — `versions` (latest 6 only: `{id,version,spt_version_constraint,downloads,published_at,builds}`),
   `license` (`{id,name,link}`), `category` (`{id,hub_id,title,slug,description}`), `source_code_links`.
   `owner` and `additional_authors` are always included.
 - Filters: `filter[id]`, `filter[hub_id]`, `filter[guid]`, `filter[name]`, `filter[slug]`,
@@ -72,7 +72,18 @@ stores it in lower case and matches it case-insensitively.
 `id`, `hub_id`, `version`, `description`, `link` (download URL), `content_length` (bytes,
 **may be null** for old versions), `spt_version_constraint` (e.g. `^3.8.0`), `downloads`,
 `fika_compatibility` (`compatible`|`incompatible`|`unknown`), `published_at`, `created_at`,
-`updated_at`.
+`updated_at`, `builds`.
+
+`builds` (verified 2026-12-27, here and in `include=versions` without `fields=`):
+`[{id, link, content_length, spt_version_constraint, verification_status}]`, one file per SPT range, in no
+particular order. It can be missing; then the version's own fields are all there is.
+- With several builds the version's `link` and `content_length` are those of the build for the newest SPT, while its
+  `spt_version_constraint` joins all of them (`~5.0.0 || ~4.1.2`).
+- Constraints of builds are spelled `~5.0.0`, `5.0.*`, `5.0.X`, `4.1.x`, `5.0.0`, `5` or `~4.1`; a version can have
+  many builds with one exact SPT version each.
+- The link of a build ends in its id (`.../2.0.0/33499`), also when it is the only one; the version's own link does so
+  only when there are several.
+
 Params: `fields`, `sort`, `page`, `per_page`, `include` = `dependencies` | `virus_total_links`;
 filters: `id`, `hub_id`, `version` (SemVer constraint), `description`, `published_between`,
 `created_between`, `updated_between`, `spt_version`, `fika_compatibility`.
@@ -97,6 +108,8 @@ Common query params (both required):
 - `up_to_date`: `[{id,mod_id,guid,name,version,spt_versions}]`
 - `incompatible_with_spt`: `[{id,mod_id,guid,name,version,reason,latest_compatible_version}]`
 - Prerelease-aware: stable installs never get prerelease recommendations.
+- `link` and `content_length` are those of the build for the asked `spt_version`; the link ends in the build id when
+  the version has several.
 - A pair whose version is not exactly a published one (`1.2.0.0` for `1.2.0`) is in none of
   the four lists, without an error.
 
@@ -105,7 +118,7 @@ Common query params (both required):
 `{id, guid, name, slug, latest_compatible_version {id,version,link,content_length,fika_compatibility} | null,
 conflict: bool, dependencies: [recursive]}`.
 Version selection is global across the request; `conflict: true` when no single version
-satisfies all queried mods.
+satisfies all queried mods. Unproven: whether `link` is the one of the build for `spt_version`.
 
 ## Misc
 

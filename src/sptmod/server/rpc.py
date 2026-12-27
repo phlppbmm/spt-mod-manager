@@ -399,6 +399,23 @@ RPC_FUNCTIONS: Final[dict[str, RpcSpec]] = {
         schemas.CancelNewInstallationRequest,
         schemas.CancelResult,
     ),
+    "plan_move": RpcSpec(
+        services.plan_move,
+        schemas.PlanMoveRequest,
+        schemas.PlanMoveResponse,
+        operation_id=True,
+    ),
+    "apply_move": RpcSpec(
+        services.apply_move,
+        schemas.ApplyMoveRequest,
+        schemas.ApplyMoveResponse,
+        operation_id=True,
+    ),
+    "list_waiting_mods": RpcSpec(
+        services.list_waiting_mods,
+        schemas.ListWaitingModsRequest,
+        schemas.WaitingMods,
+    ),
 }
 
 

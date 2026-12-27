@@ -146,13 +146,24 @@ def seed_target_without_fetch_versions(
 
 
 def echo_dependencies(respx_router: respx.MockRouter, nodes: list[dict[str, Any]]) -> None:
-    """Mock ``/mods/dependencies`` echoing the queried pair as the response key."""
+    """Mock ``/mods/dependencies`` echoing the queried pair as the response key.
+
+    The versions of the mods in ``nodes`` are mocked with the same downloads.
+    """
 
     def _handler(request: httpx.Request) -> httpx.Response:
         pair = request.url.params["mods"]
         return httpx.Response(200, json={"success": True, "data": {pair: nodes}})
 
     respx_router.get("/mods/dependencies").mock(side_effect=_handler)
+    for node in nodes:
+        mock_node_versions(respx_router, node)
+
+
+def mock_node_versions(respx_router: respx.MockRouter, node: dict[str, Any]) -> None:
+    """Mock the versions of the mod behind a dependency ``node`` with the one the node names."""
+    page = page_envelope([version_json(**node["latest_compatible_version"])])
+    respx_router.get(f"/mod/{node['id']}/versions").mock(return_value=httpx.Response(200, json=page))
 
 
 def dep_node(

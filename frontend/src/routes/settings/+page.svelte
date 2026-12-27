@@ -46,6 +46,7 @@
 	import { ApiError, subscribe, type ProgressEvent } from '$lib/api/transport';
 	import Dialog from '$lib/components/Dialog.svelte';
 	import NewInstallation from '$lib/components/NewInstallation.svelte';
+	import MoveInstallation from '$lib/components/MoveInstallation.svelte';
 	import ModSetDialog from '$lib/components/ModSetDialog.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import { addressError, FIKA_ROLES, hostLabel } from '$lib/fika';
@@ -104,6 +105,7 @@
 	const SECTIONS = [
 		{ id: 'game-directory', label: 'Game directory' },
 		{ id: 'new-installation', label: 'New installation' },
+		{ id: 'move-installation', label: 'Move from an older installation' },
 		{ id: 'spt-version', label: 'SPT version' },
 		{ id: 'appearance', label: 'Appearance' },
 		{ id: 'launching', label: 'Launching' },
@@ -1215,6 +1217,11 @@
 						</button>
 					</div>
 				{/if}
+			</section>
+
+			<section class="section panel">
+				<h2 id="move-installation">Move from an older installation</h2>
+				<MoveInstallation {path} />
 			</section>
 
 			<section class="section panel">

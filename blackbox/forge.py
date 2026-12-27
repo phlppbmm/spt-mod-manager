@@ -27,6 +27,7 @@ from math import ceil
 from blackbox.forge_catalog import (
     Dependency,
     Document,
+    PublishedBuild,
     PublishedMod,
     PublishedVersion,
     dependencies_document,
@@ -143,6 +144,7 @@ class FakeForge(RecordingServer):
         spt: str = ">=4.0.0",
         needs: Mapping[str, str] | None = None,
         announce_size: bool = True,
+        older_builds: Mapping[str, bytes] | None = None,
     ) -> PublishedVersion:
         """Publish a version of ``mod`` and return it.
 
@@ -155,21 +157,37 @@ class FakeForge(RecordingServer):
                 constraint, such as ``{"Core Library": "^1.0.0"}``.
             announce_size: Whether the API names the size of the download; it
                 does not for old versions on the real Forge.
+            older_builds: Further files of this version for older SPT versions,
+                keyed by those; ``archive`` and ``spt`` are the newest build.
         """
         by_name = {known.name: known for known in self.mods}
         dependencies = tuple(Dependency(by_name[name], constraint) for name, constraint in (needs or {}).items())
         with self._publishing:
             version_id = _FIRST_VERSION_ID + sum(len(known.versions) for known in self.mods)
+            page = f"{self.origin}/mod/download/{mod.mod_id}/{mod.slug}/{version}"
+            file_path = f"/cdn/mods/{version_id}/{mod.name.replace(' ', '-')}-{version}.zip"
+            files = {spt: archive, **(older_builds or {})}
+            builds = tuple(
+                PublishedBuild(
+                    build_id=version_id * 10 + len(files) - index,
+                    spt=build_spt,
+                    archive=content,
+                    link=f"{page}/{version_id * 10 + len(files) - index}",
+                    file_path=file_path if index == 0 else file_path.replace(".zip", f"-{index}.zip"),
+                )
+                for index, (build_spt, content) in enumerate(files.items())
+            )
             entry = PublishedVersion(
                 version_id=version_id,
                 version=version,
-                spt=spt,
+                spt=" || ".join(files),
                 archive=archive,
-                link=f"{self.origin}/mod/download/{mod.mod_id}/{mod.slug}/{version}",
-                file_path=f"/cdn/mods/{version_id}/{mod.name.replace(' ', '-')}-{version}.zip",
+                link=builds[0].link if len(builds) > 1 else page,
+                file_path=file_path,
                 content_length=len(archive) if announce_size else None,
                 dependencies=dependencies,
                 published_at=datetime.now(UTC),
+                builds=builds,
             )
             mod.versions.append(entry)
             mod.updated_at = entry.published_at
@@ -383,9 +401,11 @@ class FakeForge(RecordingServer):
 
     def _download(self, path: str) -> Reply | None:
         """Redirect a download link to its file, or serve that file."""
-        files = {entry.file_path: entry.archive for mod in self.mods for entry in mod.versions}
+        builds = [build for mod in self.mods for entry in mod.versions for build in entry.builds]
+        files = {build.file_path: build.archive for build in builds}
         files |= {release.file_path: release.archive for release in self.releases}
         links = {entry.link: entry.file_path for mod in self.mods for entry in mod.versions}
+        links |= {build.link: build.file_path for build in builds}
         links |= {f"{self.origin}/spt/download/{release.version}": release.file_path for release in self.releases}
         target = links.get(f"{self.origin}{path}")
         if target is not None:

@@ -84,6 +84,13 @@ export type PlannedStep = Schemas['PlannedStep'];
 export type NewInstallationPlan = Schemas['NewInstallationPlan'];
 export type CreateNewInstallationResponse = Schemas['CreateNewInstallationResponse'];
 export type CancelResult = Schemas['CancelResult'];
+export type MoveProfile = Schemas['MoveProfile'];
+export type MoveMod = Schemas['MoveMod'];
+export type PlanMoveResponse = Schemas['PlanMoveResponse'];
+export type MovedMod = Schemas['MovedMod'];
+export type MoveFailure = Schemas['MoveFailure'];
+export type ApplyMoveResponse = Schemas['ApplyMoveResponse'];
+export type WaitingMods = Schemas['WaitingMods'];
 
 export function listDirectories(path: string | null = null): Promise<DirectoryListing> {
 	return call<DirectoryListing>('list_directories', {
@@ -624,4 +631,44 @@ export function cancelNewInstallation(target: string): Promise<CancelResult> {
 	return call<CancelResult>('cancel_new_installation', {
 		target
 	} satisfies Schemas['CancelNewInstallationRequest']);
+}
+
+export function planMove(
+	path: string,
+	source: string,
+	operationId: string | null = null
+): Promise<PlanMoveResponse> {
+	return call<PlanMoveResponse>('plan_move', {
+		path,
+		source,
+		operation_id: operationId
+	} satisfies Schemas['PlanMoveRequest']);
+}
+
+export function applyMove(
+	path: string,
+	source: string,
+	choice: {
+		profiles?: string[];
+		mods?: number[];
+		replaceProfiles?: string[];
+		sharePrefix?: boolean;
+	} = {},
+	operationId: string | null = null
+): Promise<ApplyMoveResponse> {
+	return call<ApplyMoveResponse>('apply_move', {
+		path,
+		source,
+		profiles: choice.profiles ?? [],
+		mods: choice.mods ?? [],
+		replace_profiles: choice.replaceProfiles ?? [],
+		share_prefix: choice.sharePrefix ?? false,
+		operation_id: operationId
+	} satisfies Schemas['ApplyMoveRequest']);
+}
+
+export function listWaitingMods(path: string): Promise<WaitingMods> {
+	return call<WaitingMods>('list_waiting_mods', {
+		path
+	} satisfies Schemas['ListWaitingModsRequest']);
 }

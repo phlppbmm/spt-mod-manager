@@ -157,6 +157,7 @@ def test_get_mod_details_combines_cached_data_with_the_live_description(
             "published_at": "2025-01-02T00:00:00Z",
             "updated_at": "2025-01-02T00:00:00Z",
             "fika_compatibility": "compatible",
+            "builds": None,
         }
     ]
     assert data["description"] == "Adds cool stuff."

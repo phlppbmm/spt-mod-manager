@@ -156,6 +156,15 @@ class CatalogSourceLink(CoreModel):
     label: str
 
 
+class ForgeBuild(CoreModel):
+    """One downloadable file of a mod version, made for the SPT versions it names."""
+
+    id: int
+    link: str | None
+    content_length: int | None
+    spt_version_constraint: str
+
+
 class CatalogVersion(CoreModel):
     """A mod version as cached in the local Forge catalog."""
 
@@ -169,6 +178,7 @@ class CatalogVersion(CoreModel):
     published_at: str | None
     updated_at: str | None
     fika_compatibility: FikaCompatibility | None = None
+    builds: list[ForgeBuild] | None = None
 
 
 class CatalogEntry(CoreModel):

@@ -206,6 +206,8 @@ cache resets and game directory switches.
 | `sptmod install MOD [--version] [--force] [--yes]` | Install a mod from the Forge catalog with its missing dependencies, one commit each. |
 | `sptmod install --file ARCHIVE [--name] [--version] [--force]` | Install mods from local `.7z`/`.zip`/`.rar` archives. |
 | `sptmod update [NAME...] [--check] [--force] [--yes]` | Update installed mods to the versions Forge recommends; `--check` only reports them. |
+| `sptmod move plan SOURCE` / `sptmod move start SOURCE [--yes]` | Move profiles and mods from an older SPT installation into the current one; the old one is only read. |
+| `sptmod move waiting` | Which mods of the old installation are still missing here. |
 | `sptmod list [--all]` | Active mods; `--all` includes disabled and removed ones. |
 | `sptmod files NAME` | Files belonging to a mod. |
 | `sptmod remove NAME [--force] [--yes]` | Delete the mod's files after the profile check. |

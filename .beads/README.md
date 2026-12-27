@@ -70,6 +70,13 @@ bd init
 bd create "Try out Beads"
 ```
 
+## Settings in This Repository
+
+The bd settings are local to each machine and ignored by git: `metadata.json`,
+`config.yaml`, `config.local.yaml` and `.env` in this directory. A fresh clone
+has none of them, and bd reports that it found no database. Run `bd init` for a
+database of your own, or copy the four files from a machine that is set up.
+
 ## Learn More
 
 - **Documentation**: [github.com/steveyegge/beads/docs](https://github.com/steveyegge/beads/tree/main/docs)

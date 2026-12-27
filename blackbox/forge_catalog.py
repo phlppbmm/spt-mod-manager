@@ -24,8 +24,21 @@ class Dependency:
 
 
 @dataclass(frozen=True)
+class PublishedBuild:
+    """One file of a version, for the SPT versions ``spt``; ``link`` redirects to ``file_path``."""
+
+    build_id: int
+    spt: str
+    archive: bytes = field(repr=False)
+    link: str
+    file_path: str
+
+
+@dataclass(frozen=True)
 class PublishedVersion:
     """One downloadable version of a mod on the fake Forge.
+
+    With several builds the version itself leads to the file for the newest SPT.
 
     Attributes:
         version_id: The Forge ID of the version.
@@ -38,6 +51,7 @@ class PublishedVersion:
         content_length: The size the API announces, None when it knows none.
         dependencies: The mods it needs.
         published_at: When it was published.
+        builds: Its files, the one for the newest SPT first.
     """
 
     version_id: int
@@ -49,6 +63,7 @@ class PublishedVersion:
     content_length: int | None
     dependencies: tuple[Dependency, ...]
     published_at: datetime
+    builds: tuple[PublishedBuild, ...]
 
 
 @dataclass
@@ -97,8 +112,11 @@ def version_numbers(version: str) -> tuple[int, int, int]:
 
 
 def matches(version: str, constraint: str) -> bool:
-    """Return whether ``version`` satisfies every blank-separated part of ``constraint``."""
-    return all(_matches_part(version_numbers(version), part) for part in constraint.split())
+    """Return whether ``version`` satisfies every blank-separated part of a ``||`` alternative of ``constraint``."""
+    return any(
+        all(_matches_part(version_numbers(version), part) for part in alternative.split())
+        for alternative in constraint.split("||")
+    )
 
 
 def _matches_part(version: tuple[int, int, int], part: str) -> bool:
@@ -173,6 +191,16 @@ def _version_summary(entry: PublishedVersion) -> Document:
         "spt_version_constraint": entry.spt,
         "downloads": 7,
         "published_at": timestamp(entry.published_at),
+        "builds": [
+            {
+                "id": build.build_id,
+                "link": build.link,
+                "content_length": None if entry.content_length is None else len(build.archive),
+                "spt_version_constraint": build.spt,
+                "verification_status": "verified",
+            }
+            for build in entry.builds
+        ],
     }
 
 
@@ -218,7 +246,8 @@ def updates_document(
                 }
             )
         else:
-            recommended = _download_document(newest) | {"spt_versions": _published_for(newest, spt_versions)}
+            recommended = _download_document(newest) | _build_download(newest, spt_version)
+            recommended |= {"spt_versions": _published_for(newest, spt_versions)}
             updates.append(
                 {
                     "current_version": identity | {"slug": mod.slug},
@@ -266,6 +295,14 @@ def _download_document(entry: PublishedVersion) -> Document:
         "content_length": entry.content_length,
         "fika_compatibility": "compatible",
     }
+
+
+def _build_download(entry: PublishedVersion, spt_version: str) -> Document:
+    """Return the link and size of the build for ``spt_version``, nothing where there is no choice."""
+    if len(entry.builds) == 1:
+        return {}
+    build = next(build for build in entry.builds if matches(spt_version, build.spt))
+    return {"link": build.link, "content_length": len(build.archive)}
 
 
 def dependencies_document(

@@ -57,7 +57,7 @@ def plan_file_update(
     ``BepInEx/config`` the new version does not ship stay as they are.
     """
     owned = ledger.owned(mod)
-    edited = [file for file, layer in owned.items() if _is_edited(file, layer, layout)]
+    edited = [file for file, layer in owned.items() if is_edited(file, layer, layout)]
     kept = [file for file in edited if file in shipped]
     gone = [file for file in owned if file not in shipped and not file.is_relative_to(BEPINEX_CONFIG_DIR)]
     beneath = {file: ledger.beneath(file, others) for file in gone}
@@ -116,13 +116,18 @@ def agreed_files(ledger: Ledger, mod: str, shipped: Tree) -> set[Path]:
     }
 
 
-def _is_edited(file: Path, layer: Layer, layout: GameLayout) -> bool:
+def may_hold_settings(file: Path) -> bool:
+    """Return whether ``file`` is of a kind settings are kept in."""
+    return file.suffix.lower() in _SETTINGS_SUFFIXES and file.name != PACKAGE_JSON_NAME
+
+
+def is_edited(file: Path, layer: Layer, layout: GameLayout) -> bool:
     """Return whether ``file`` holds settings somebody changed.
 
     What an adopted mod came with is unknown, so every file of it that is a
     setting by its name or place counts as changed.
     """
-    if file.suffix.lower() not in _SETTINGS_SUFFIXES or file.name == PACKAGE_JSON_NAME:
+    if not may_hold_settings(file):
         return False
     if layer.shipped:
         return layer.entry.blob != layer.shipped

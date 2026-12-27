@@ -7,7 +7,7 @@ one value into another and decide which of two values wins.
 import json
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 
 from sptmod.core.forge.catalog.schema import (
@@ -16,7 +16,8 @@ from sptmod.core.forge.catalog.schema import (
     CatalogSourceLink,
     CatalogVersion,
 )
-from sptmod.core.forge.client import ForgeMod, ForgeVersion, ForgeVersionSummary
+from sptmod.core.forge.client import ForgeBuild, ForgeMod, ForgeVersion, ForgeVersionSummary
+from sptmod.core.forge.parse import parse_builds
 from sptmod.core.models import Json
 from sptmod.core.modmeta import UnsupportedRangeError, version_matches
 
@@ -35,6 +36,29 @@ def is_compatible(spt_version_constraint: str, spt_version: str) -> bool:
         return version_matches(spt_version, spt_version_constraint)
     except UnsupportedRangeError:
         return False
+
+
+def supports(version: CatalogVersion, spt_version: str) -> bool:
+    """Return whether ``version`` has a build for ``spt_version``.
+
+    Without known builds the constraint of the version itself decides.
+    """
+    constraints = [build.spt_version_constraint for build in version.builds or ()]
+    return any(is_compatible(entry, spt_version) for entry in constraints or [version.spt_version_constraint])
+
+
+def download_of(version: CatalogVersion, spt_version: str) -> tuple[str | None, int | None] | None:
+    """Return the link and the size of the file of ``version`` for ``spt_version``.
+
+    Only a version with several builds needs a choice; where more than one
+    fits, the one published last wins. None means that no build fits.
+    """
+    builds = version.builds or ()
+    if len(builds) < 2:
+        return version.link, version.content_length
+    fitting = [build for build in builds if build.link and is_compatible(build.spt_version_constraint, spt_version)]
+    best = max(fitting, key=lambda build: build.id, default=None)
+    return None if best is None else (best.link, best.content_length)
 
 
 def is_newer(candidate: str, installed: str) -> bool:
@@ -104,6 +128,11 @@ def links_to_json(links: tuple[CatalogSourceLink, ...]) -> str:
     return json.dumps([{"url": link.url, "label": link.label} for link in links])
 
 
+def builds_to_json(builds: tuple[ForgeBuild, ...] | None) -> str | None:
+    """Encode the builds for the ``builds`` column, unknown ones as NULL."""
+    return None if builds is None else json.dumps([asdict(build) for build in builds])
+
+
 def version_from_row(row: sqlite3.Row) -> CatalogVersion:
     """Build a cached version from a ``versions`` row."""
     return CatalogVersion(
@@ -117,6 +146,7 @@ def version_from_row(row: sqlite3.Row) -> CatalogVersion:
         published_at=row["published_at"],
         updated_at=row["updated_at"],
         fika_compatibility=row["fika_compatibility"],
+        builds=parse_builds(json.loads(row["builds"] or "null")),
     )
 
 
@@ -164,6 +194,7 @@ def version_from_summary(mod_id: int, summary: ForgeVersionSummary) -> CatalogVe
         downloads=summary.downloads,
         published_at=summary.published_at,
         updated_at=None,
+        builds=summary.builds,
     )
 
 
@@ -180,6 +211,7 @@ def version_from_forge(mod_id: int, version: ForgeVersion) -> CatalogVersion:
         published_at=version.published_at,
         updated_at=version.updated_at,
         fika_compatibility=version.fika_compatibility,
+        builds=version.builds,
     )
 
 
@@ -191,9 +223,15 @@ def merge_version(
     The ``include=versions`` summaries of /mods know neither ``link`` nor
     ``content_length`` nor ``updated_at`` nor ``fika_compatibility``, so a sync
     must not wipe what a previous :meth:`Catalog.fetch_versions` already stored.
+    A link stored for other builds is dropped though: it may lead to a file that
+    is not the one of this version any more.
     """
     if existing is None:
         return incoming
+    if incoming.builds is None:
+        incoming = replace(incoming, builds=existing.builds)
+    elif incoming.builds != existing.builds:
+        existing = replace(existing, link=None, content_length=None)
     return replace(
         incoming,
         link=existing.link if incoming.link is None else incoming.link,

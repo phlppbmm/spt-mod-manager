@@ -75,6 +75,7 @@ def test_cli_help_lists_the_commands_in_the_intended_order() -> None:
         "spt",
         "local",
         "new",
+        "move",
     ]
 
 
@@ -110,3 +111,14 @@ def test_cli_new_help_lists_the_commands_in_the_intended_order() -> None:
     result = runner.invoke(app, ["new", "--help"])
 
     assert command_names(result.output) == ["games", "create", "cancel"]
+
+
+def test_cli_move_help_lists_the_commands_in_the_intended_order() -> None:
+    """``sptmod move --help`` prints looking before moving and asking what is left.
+
+    Same reason as for the top-level help: the order is worth pinning because
+    nothing in the code states it.
+    """
+    result = runner.invoke(app, ["move", "--help"])
+
+    assert command_names(result.output) == ["plan", "start", "waiting"]

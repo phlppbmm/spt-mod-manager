@@ -14,6 +14,7 @@ import httpx
 import pytest
 import respx
 
+from forge_install_env import mock_node_versions
 from forge_json import mod_json_full, owner_json, page_envelope, version_json
 from sptmod.core import services
 from sptmod.core.forge.catalog import Catalog, NoCompatibleVersionError
@@ -166,6 +167,8 @@ def _dependencies(respx_router: respx.MockRouter, trees: dict[str, list[dict[str
         return httpx.Response(200, json={"success": True, "data": {pair: trees.get(pair, [])}})
 
     respx_router.get("/mods/dependencies").mock(side_effect=_handler)
+    for node in (node for tree in trees.values() for node in tree):
+        mock_node_versions(respx_router, node)
 
 
 def _shared_lib() -> dict[str, Any]:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from blackbox.client_files import ORIGINALS, backups, patched_files
+from blackbox.client_files import CLEANED_UP, ORIGINALS, backups, patched_files
 from blackbox.conftest import Connect
 from blackbox.driver import SptmodBinary
 from blackbox.forge import FakeForge
@@ -24,8 +24,6 @@ from blackbox.layouts import SPT_50, Layout
 from blackbox.live_game import LiveGame
 from blackbox.new_installation import Creation, offer
 
-# What the official launcher removes before a start, as far as the synthetic game has it.
-_CLEANED_UP = ("BattlEye", "ConsistencyInfo", "Logs")
 _TAKES_LONG = "The first start after setting up or updating SPT takes several minutes. Do not close the game."
 
 
@@ -92,7 +90,7 @@ def test_spt5_starts_on_patched_files_with_both_dll_overrides_and_can_be_stopped
     stopped = spt5.stop()
     assert (stopped["server_stopped"], stopped["client_stopped"]) == (True, True)
     assert spt5.running_roles() == []
-    spt5.sptmod.check(before.without(_CLEANED_UP).with_files(patched | backups(ORIGINALS)), [], exact_modes=True)
+    spt5.sptmod.check(before.without(CLEANED_UP).with_files(patched | backups(ORIGINALS)), [], exact_modes=True)
 
 
 @pytest.mark.usefixtures("dotnet")
@@ -114,7 +112,7 @@ def test_going_back_to_the_setup_brings_the_original_game_files_back(spt5: Launc
     kept = game.tree()
     copies = [path for path in kept.entries if "/profiles/backups/" in path and path not in before.entries]
     assert len(copies) == 1
-    assert not before.without(_CLEANED_UP).differences(kept.without(copies))
+    assert not before.without(CLEANED_UP).differences(kept.without(copies))
     spt5.arrange_launch()
     assert spt5.stubs.seen_by(spt5.stubs.wait_for("game")) == patched_files(SPT_50.spt_version)
 

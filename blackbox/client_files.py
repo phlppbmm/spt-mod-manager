@@ -10,6 +10,8 @@ from collections.abc import Mapping
 ASSEMBLY = "GameAssembly.dll"
 METADATA = "EscapeFromTarkov_Data/il2cpp_data/Metadata/global-metadata.dat"
 ORIGINALS = {ASSEMBLY: b"code of the untouched game", METADATA: b"metadata of the untouched game"}
+# What the official launcher of SPT 5 removes before a start, as far as the synthetic game has it.
+CLEANED_UP = ("BattlEye", "ConsistencyInfo", "Logs")
 _LONGEST_RUN = 32
 
 

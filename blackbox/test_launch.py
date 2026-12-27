@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from blackbox.archives import ModBuild, server_mod
+from blackbox.client_files import CLEANED_UP
 from blackbox.conftest import Connect
 from blackbox.errors import HarnessError
 from blackbox.game import DEFAULT_PROFILE_ID, GameFolder, build_game
@@ -65,7 +66,8 @@ def test_launch_starts_server_and_game_and_stop_closes_both(
     the folders, with the arguments and with the settings the official
     launcher would use, and the profile is signed in. Stopping closes those
     two with everything below them and nothing else, and playing leaves the
-    game folder as it was.
+    game folder as it was. For SPT 5 sptmod looks after the game files and the
+    mod files of the server too, and removes what its official launcher removes.
     """
     _, other_port = _other_server(tmp_path, stubs)
     scenario = LaunchScenario.set_up(connect(game), stubs)
@@ -85,7 +87,9 @@ def test_launch_starts_server_and_game_and_stop_closes_both(
     server = next(stub for stub in stubs.started("server") if stub.pid == result["server_pid"])
     assert (result["client_pid"], result["server_started"], result["nickname"]) == (umu.pid, True, "Nikita")
     steps = [step for step, _ in groupby(event.step for event in launched.progress)]
-    assert steps == ["server", "waiting", "login", "client", "done"]
+    is_spt5 = game.layout.is_il2cpp
+    own_steps = ["client-files", "server", "waiting", "login", "bundles", "client", "done"]
+    assert steps == (own_steps if is_spt5 else ["server", "waiting", "login", "client", "done"])
     percents = [event.percent for event in launched.progress]
     assert percents == sorted(percents) and percents[-1] == 100
     assert server.folder == game.path(game.layout.runtime)
@@ -115,7 +119,7 @@ def test_launch_starts_server_and_game_and_stop_closes_both(
     assert scenario.running_roles() == ["server"]
     assert stubs.running("server")[0].pid != server.pid
     assert scenario.status() == _NOTHING_RUNS
-    scenario.sptmod.check(before, [], exact_modes=True)
+    scenario.sptmod.check(before.without(CLEANED_UP) if is_spt5 else before, [], exact_modes=True)
     other_port.release()
 
 

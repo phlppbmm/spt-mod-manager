@@ -130,7 +130,7 @@ class CliMove:
         assert result.exit_code == 0, result.describe()
 
         def said(pattern: str) -> list[str]:
-            return re.findall(rf"^{pattern}$", result.output, re.MULTILINE)
+            return [str(match[1]) for match in re.finditer(rf"^{pattern}$", result.output, re.MULTILINE)]
 
         return Moved(
             profiles=set(said(r"moved profile (\S+)")),
@@ -230,14 +230,20 @@ def _texts(value: Json) -> list[str]:
 
 @pytest.fixture
 def listings(forge: FakeForge) -> dict[str, PublishedMod]:
-    """Publish four mods for SPT 4.1, and all but Maps for SPT 5.0 too; both of Armory need the Library."""
+    """Publish four mods for SPT 4.1, and all but Maps for SPT 5.0 too; both of Armory need the Library.
+
+    The new version of Radar has a second file, for SPT 4.0.
+    """
     published: dict[str, PublishedMod] = {}
     for first, second in ((_LIBRARY, _LIBRARY_5), (_ARMORY, _ARMORY_5), (_MAPS, None), (_RADAR, _RADAR_5)):
         listing = published[first.name] = forge.publish_mod(first.name)
         for build, spt, needs in ((first, "~4.1.0", "^1.0.0"), (second, "~5.0.0", "^2.0.0")):
             if build is not None:
                 needed = {"Library": needs} if first is _ARMORY else None
-                forge.publish_version(listing, build.version, build.archive(), spt=spt, needs=needed)
+                others = {"~4.0.0": _RADAR.archive()} if build is _RADAR_5 else None
+                forge.publish_version(
+                    listing, build.version, build.archive(), spt=spt, needs=needed, older_builds=others
+                )
     return published
 
 

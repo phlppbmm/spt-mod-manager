@@ -1169,6 +1169,7 @@ name = "sptmod"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "backports-zstd", marker = "python_full_version < '3.14'" },
     { name = "httpx" },
     { name = "libarchive-c" },
     { name = "platformdirs" },
@@ -1205,6 +1206,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.7.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "libarchive-c", specifier = ">=5.3" },
     { name = "platformdirs", specifier = ">=4.11.7" },

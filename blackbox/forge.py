@@ -78,7 +78,7 @@ class FakeForge(RecordingServer):
         releases: The published SPT releases, in order.
     """
 
-    def __init__(self, spt_versions: Sequence[str] = ("4.0.11", "4.0.12", "4.1.2", "4.1.3")) -> None:
+    def __init__(self, spt_versions: Sequence[str] = ("4.0.11", "4.0.12", "4.1.2", "4.1.3", "5.0.0", "5.0.1")) -> None:
         """Bind the port; the server answers inside a ``with`` block."""
         super().__init__(self._answer)
         self.mods: list[PublishedMod] = []

@@ -2540,6 +2540,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   status, the whole file tree and the mod list after each step. It must not
   import `sptmod` or anything from `tests/`: the Rust port has to run it
   unchanged. CI runs it against the source CLI and against the frozen sidecar.
+  Its games have the layouts of SPT 4.0, 4.1 and 5.0; the last one as it is after the
+  first start (`blackbox/test_spt5.py` holds what only SPT 5 has).
   A scenario for an open bug is a strict xfail naming its bead
   (`blackbox/known_bugs.py`); whoever fixes the bug removes the marker.
   Two scenarios run stubs under SPT's real process names for a few seconds, so a

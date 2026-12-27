@@ -19,6 +19,10 @@ _CONFLICT = Refusal(6, "CONFLICT")
 _NOT_FOUND = Refusal(11, "MOD_NOT_FOUND")
 _FORGE_UNAVAILABLE = Refusal(14, "FORGE_UNAVAILABLE")
 _INSTALLED = server_mod("Realism", "2.1.0")
+# One of the two is a file of SPT, depending on the layout.
+_LIKE_SPT = client_mod("spt-core", folder="spt").evolve(
+    "1.0.0", write={f"{PLUGINS_ROOT}/sptushonka/SPTushonka.Core.dll": library("not SPT's")}
+)
 _LARGER_MOD = server_mod("Larger", files={"map.bin": bulk(400_000)}).archive()
 
 
@@ -28,7 +32,7 @@ _LARGER_MOD = server_mod("Larger", files={"map.bin": bulk(400_000)}).archive()
         pytest.param(_INSTALLED.archive(), _CONFLICT, id="mod-that-is-installed-already"),
         pytest.param(server_mod("Other", folder="Realism").archive(), _CONFLICT, id="file-of-another-mod"),
         pytest.param(
-            client_mod("spt-core", folder="spt").archive(), _CONFLICT, id="file-of-spt-itself"
+            _LIKE_SPT.archive(), _CONFLICT, id="file-of-spt-itself"
         ),
         pytest.param(
             server_mod("Needy", dependencies={"Absent": "^1.0.0"}).archive(),

@@ -21,10 +21,12 @@ from sptmod.core.errors import (
 )
 from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
+    IL2CPP_PROXY_FILE,
     GameLayout,
     detect_layout,
     ensure_game_not_running,
     is_game_program_path,
+    lacks_il2cpp_files,
     resolve_spt_version,
     store_spt_version,
 )
@@ -360,11 +362,12 @@ def _first_recorded(repo: Repo, changed: list[Path]) -> list[Path]:
     """Return the files of ``changed`` only a newer whitelist made visible.
 
     That is the case exactly when the server executable is there and was never
-    recorded; the rewritten whitelist itself goes with them.
+    recorded, or the same for the files new in SPT 5; the rewritten whitelist
+    itself goes with them.
     """
     head = repo.head()
     recorded = repo.tree(head) if head else {}
-    programs = detect_layout(repo.path).server_programs
+    programs = (IL2CPP_PROXY_FILE,) if lacks_il2cpp_files(recorded) else detect_layout(repo.path).server_programs
     if any(program in recorded for program in programs) or not any(program in changed for program in programs):
         return []
     return [file for file in changed if file not in recorded or file == Path(".gitignore")]

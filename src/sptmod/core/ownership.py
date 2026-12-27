@@ -247,7 +247,9 @@ def _replay(
 ) -> None:
     """Apply one commit to the layers of the paths it changed or handed over."""
     trailers = change.commit.trailers
-    mod = trailers.get(TRAILER_MOD, "")
+    # A part of SPT an older version adopted as a mod still belongs to none.
+    is_spt = is_spt_own_path(Path(trailers.get(TRAILER_MOD_SOURCE, "")))
+    mod = "" if is_spt else trailers.get(TRAILER_MOD, "")
     state = trailers.get(TRAILER_MOD_STATE, "")
     is_snapshot = not mod and change.commit.subject.startswith(SNAPSHOT_PREFIX)
     # Only a full description comes with the mod's own files; an older version

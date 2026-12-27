@@ -38,7 +38,7 @@ from sptmod.core.records import (
     parse_log,
     reject_multiline_trailers,
 )
-from sptmod.core.whitelist import RUNTIME_DIR_NAMES, WHITELIST, WHITELIST_START
+from sptmod.core.whitelist import RUNTIME_DIR_NAMES, WHITELIST, WHITELIST_IL2CPP, WHITELIST_START, is_il2cpp_dir
 
 if TYPE_CHECKING:
     from sptmod.core.game_dir import GameLayout
@@ -48,13 +48,14 @@ if TYPE_CHECKING:
 _INTRODUCTION_REF: Final = "refs/sptmod/introduction"
 
 
-def gitignore_whitelist(runtime_dir_name: str) -> str:
+def gitignore_whitelist(runtime_dir_name: str, *, is_il2cpp: bool = False) -> str:
     """Return the whitelist ``.gitignore`` for a runtime directory name.
 
     ``runtime_dir_name`` is ``SPT_Runtime`` or ``SPT``, depending on the
-    detected layout of the installation.
+    detected layout of the installation. ``is_il2cpp`` adds what only SPT 5 and
+    newer has.
     """
-    return WHITELIST.format(runtime_dir_name=runtime_dir_name)
+    return WHITELIST.format(runtime_dir_name=runtime_dir_name) + (WHITELIST_IL2CPP if is_il2cpp else "")
 
 
 GIT_MISSING_MESSAGE: Final = (
@@ -553,7 +554,7 @@ class Repo(ObjectStore):
         what sptmod sees never depends on it.
         """
         gitignore = self.path / ".gitignore"
-        wanted = gitignore_whitelist(layout.runtime_dir_name).encode("utf-8")
+        wanted = gitignore_whitelist(layout.runtime_dir_name, is_il2cpp=layout.is_il2cpp).encode("utf-8")
         if os.path.lexists(gitignore) and (not self.has_own_whitelist() or gitignore.read_bytes() == wanted):
             return
         gitignore.write_bytes(wanted)
@@ -829,7 +830,8 @@ class Repo(ObjectStore):
             rules = [f"--exclude-from={self.path.absolute() / '.gitignore'}"]
         else:
             runtime = next((name for name in RUNTIME_DIR_NAMES if (self.path / name).is_dir()), RUNTIME_DIR_NAMES[-1])
-            rules = [f"--exclude={rule}" for rule in gitignore_whitelist(runtime).splitlines()]
+            whitelist = gitignore_whitelist(runtime, is_il2cpp=is_il2cpp_dir(self.path))
+            rules = [f"--exclude={rule}" for rule in whitelist.splitlines()]
         output = self._git(
             "ls-files",
             "--others",

@@ -1,22 +1,29 @@
-"""Complete synthetic SPT installations and releases for both folder layouts.
+"""Complete synthetic SPT installations and releases for every folder layout.
 
 A plain import module, not a pytest plugin. The smaller fixtures leave out the
 BepInEx runtime and the loader; here an installation holds everything an SPT
 release ships, so a test can tell whether an undo or a refused release left SPT
-whole. Everything is derived from :func:`fixtures_spt.spt_release_members`.
+whole. Everything is derived from :func:`fixtures_spt.spt_release_members` and
+:func:`fixtures_spt.spt5_release_members`.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from conftest import clean_repo_at, legacy_whitelist_repo
 from fixture_types import MakeArchive
-from fixtures_spt import BUILD, SptReleaseSource, spt_release_members, write_client_exe
+from fixtures_spt import BUILD, SptReleaseSource, spt5_release_members, spt_release_members, write_client_exe
 from game_sequences import Files, git, write_files
 from sptmod.core import services
 from sptmod.core.errors import GitError
+from sptmod.core.game_dir import detect_layout
+from sptmod.core.models import ModInfo, ModState, ModType
+from sptmod.core.modmeta import build_trailers
+from sptmod.core.repo import Repo, gitignore_whitelist
+from sptmod.core.whitelist import RUNTIME_DIR_NAMES
 
 OLD_STYLE_SUBJECT = "snapshot: game files updated"
 
@@ -32,6 +39,7 @@ class Series:
     installed: str
     newer: str
     newest: str
+    is_il2cpp: bool = False
 
     @property
     def server(self) -> str:
@@ -59,9 +67,10 @@ class Series:
         One data file exists in this version only, so a change of version also
         adds and deletes files.
         """
+        shipped = spt5_release_members if self.is_il2cpp else spt_release_members
         members = {
             member.replace("SPT_Runtime/", f"{self.runtime}/", 1): content
-            for member, content in spt_release_members(version, BUILD).items()
+            for member, content in shipped(version, BUILD).items()
         }
         members[self.core_config] = '{"port": 6969}'
         members[self.changing_config] = f'{{"release": "{version}"}}'
@@ -79,6 +88,7 @@ class Series:
 
 SERIES_4_0 = Series("SPT", "4.0.1", "4.0.2", "4.0.3")
 SERIES_4_1 = Series("SPT_Runtime", "4.1.0", "4.1.1", "4.1.2")
+SERIES_5_0 = Series("SPT_Runtime", "5.0.0", "5.0.1", "5.0.2", is_il2cpp=True)
 BOTH_LAYOUTS = [pytest.param(SERIES_4_0, id="4.0-layout"), pytest.param(SERIES_4_1, id="4.1-layout")]
 
 
@@ -88,7 +98,27 @@ def build_installation(root: Path, series: Series) -> Path:
     write_files(root, {f"{series.runtime}/user/profiles/abc.json": '{"characters": {}}'})
     (root / series.runtime / "user/mods").mkdir(parents=True)
     write_client_exe(root, BUILD)
+    if series.is_il2cpp:
+        write_files(root, {"GameAssembly.dll": "the code of the game"})
     return root
+
+
+# What BepInEx generates when the client of SPT 5 starts for the first time: the
+# libraries it makes from the game, the ones it unpacks next to their zip, its
+# cache and its logs.
+FIRST_START_FILES: Files = {
+    "BepInEx/interop/Assembly-CSharp.dll": "made from the game",
+    "BepInEx/interop/assembly-hash.txt": "hash of the game",
+    "BepInEx/unity-libs/UnityEngine.CoreModule.dll": "unpacked from the zip",
+    "BepInEx/cache/chainloader_typeloader.dat": "cache",
+    "BepInEx/LogOutput.log": "log",
+    "BepInEx/ErrorLog.log": "log of errors",
+}
+
+
+def start_spt5_once(root: Path) -> None:
+    """Leave behind what the first start of an SPT 5 client generates."""
+    write_files(root, FIRST_START_FILES)
 
 
 def update_outside(root: Path, series: Series, old: str, new: str) -> None:
@@ -101,6 +131,42 @@ def update_outside(root: Path, series: Series, old: str, new: str) -> None:
 def record_everything(root: Path) -> None:
     """Set the folder up the way sptmod does today, program files included."""
     clean_repo_at(root)
+
+
+def record_before_spt5(root: Path) -> list[str]:
+    """Set an SPT 5 folder up the way an sptmod that did not know SPT 5 did.
+
+    Its whitelist hid what is new in SPT 5, and it took SPT's client files for
+    mods: they are adopted. Returns the names of those mods.
+    """
+    repo = Repo.init(detect_layout(root))
+    (root / ".gitignore").write_text(gitignore_whitelist(RUNTIME_DIR_NAMES[0]), encoding="utf-8")
+    adopted = {
+        "sptushonka": "BepInEx/plugins/sptushonka",
+        "sptushonka-prepatch": "BepInEx/patchers/sptushonka-prepatch.dll",
+    }
+    found = repo.untracked_under(Path("."))
+    program = [file for file in found if not any(file.is_relative_to(source) for source in adopted.values())]
+    repo.commit("chore: clean SPT 5.0.0", trailers={"Spt-Version": "5.0.0"}, paths=program)
+    for name, source in adopted.items():
+        mod = ModInfo(
+            name=name,
+            version="5.0.0",
+            mod_type=ModType.CLIENT,
+            author="",
+            spt_range="",
+            state=ModState.INSTALLED,
+            commit="",
+            date=datetime.min,
+            forge_id="",
+            forge_version_id="",
+            guid="",
+            source=source,
+        )
+        repo.commit(f"mod: {name} 5.0.0", trailers=build_trailers(mod), paths=repo.untracked_under(Path(source)))
+    state = git(root, "commit-tree", "HEAD^{tree}", "-m", "setup: state of the game folder\n\nSpt-Version: 5.0.0")
+    repo.keep_introduction(state.strip())
+    return list(adopted)
 
 
 def record_with_old_style_commit(root: Path) -> None:

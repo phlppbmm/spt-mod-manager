@@ -504,7 +504,6 @@ def _apply_update(
     reporter = prefixed_progress(progress, f"{mod.name} {candidate.new_version}")
 
     with tempfile.TemporaryDirectory(prefix="sptmod-", dir=staging_dir()) as temp_name:
-        temp = Path(temp_name)
         report_step(reporter, InstallStep.CHECK, "downloading the new version")
         key = download_key(candidate.version_id, candidate.new_version, candidate.link)
         archive = download_entry(
@@ -515,7 +514,7 @@ def _apply_update(
             mod.name,
             reporter,
         )
-        unpacked = temp / "unpacked"
+        unpacked = Path(temp_name, "unpacked")
         unpacked.mkdir()
         with dropping_unusable_download(key):
             report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
@@ -546,9 +545,15 @@ def _apply_update(
             )
             parts = _parts(mods, mod, layout.mod_type, record_files(repo, layout_sources(layout)), game_layout)
             arriving = {file: entry for part in parts for file, entry in part.files.items()}
-            sources = {file: source for file, source in layout_sources(layout).items() if file in arriving}
             absorbed = _absorbed_entries(ledger, game_layout, mods, arriving)
-            warnings = _check_update_conflicts(repo, ledger, sources, meta, [*parts, *absorbed], force)
+            warnings = _check_update_conflicts(
+                repo,
+                ledger,
+                {file: source for file, source in layout_sources(layout).items() if file in arriving},
+                meta,
+                [*parts, *absorbed],
+                force,
+            )
             planned = _plan_parts(repo, game_layout, ledger, parts, absorbed, candidate, meta)
             warnings.extend(planned.warnings)
             warnings.extend(report_settings_left_out(layout.settings))

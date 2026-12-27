@@ -394,10 +394,14 @@ def test_settings_with_a_byte_order_mark_are_read(old: Path, new: Path) -> None:
     assert _carried(new) == {"GamePath": str(new), "EnableGamePath": False}
 
 
-def _prefix(root: Path) -> Json:
+def _linux(root: Path) -> dict[str, Json]:
     linux = _carried(root)["LinuxSettings"]
     assert isinstance(linux, dict)
-    return linux["PrefixPath"]
+    return linux
+
+
+def _prefix(root: Path) -> Json:
+    return _linux(root)["PrefixPath"]
 
 
 def test_the_own_prefix_takes_a_free_name(old: Path, new: Path) -> None:
@@ -506,3 +510,89 @@ def test_a_failed_write_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch, o
 
     assert SECRET not in str(caught.value)
     assert not any((new / SETTINGS).parent.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("setting", "template"),
+    [
+        pytest.param("DefaultEnv", 'WINEPREFIX="{prefix}"', id="default-environment"),
+        pytest.param("LaunchSettings", f"TOKEN={SECRET} WINEPREFIX={{prefix}} -flag", id="launch-settings"),
+        pytest.param("LaunchSettings", '"WINEPREFIX={other} 2"', id="another-prefix-in-quotes"),
+        pytest.param("LaunchSettings", "WINEPREFIX=", id="emptied"),
+        pytest.param("LaunchSettings", "STEAM_COMPAT_DATA_PATH={prefix}/pfx", id="another-variable"),
+    ],
+)
+def test_a_text_that_would_bring_the_old_prefix_back_is_dropped(
+    old: Path, new: Path, setting: str, template: str
+) -> None:
+    """At a start these texts win over the prefix that is set, so the new installation would use the old one."""
+    value = template.format(prefix="/wine/old", other="/wine/other")
+    _launcher(old, LinuxSettings={"PrefixPath": "/wine/old", "UmuPath": "/usr/bin/umu-run", setting: value})
+
+    notes = carry_launcher_settings(old, new)
+
+    prefix = new.with_name("SPT5-prefix")
+    assert _linux(new) == {"UmuPath": "/usr/bin/umu-run", "PrefixPath": str(prefix)}
+    own, dropped = notes
+    assert str(prefix) in own
+    assert f"LinuxSettings.{setting} " in dropped
+    assert "prefix of the old installation" in dropped
+    assert value not in dropped
+    assert SECRET not in dropped
+
+
+@pytest.mark.parametrize("prefix", ["", "wine", "/wine/\0"], ids=["empty", "relative", "no-possible-path"])
+def test_an_unusable_old_prefix_drops_no_other_setting(old: Path, new: Path, prefix: str) -> None:
+    """Only the name of a real folder says that a text belongs to the old prefix."""
+    _launcher(old, LinuxSettings={"PrefixPath": prefix, "LaunchSettings": "DEBUG=wine . x"})
+
+    assert len(carry_launcher_settings(old, new)) == 1
+
+    assert _linux(new)["LaunchSettings"] == "DEBUG=wine . x"
+
+
+@pytest.mark.parametrize(
+    ("settings", "shared"),
+    [
+        pytest.param({"LaunchSettings": "A=1 WINEPREFIX={old}/wine"}, "{old}/wine", id="only-one-in-the-old-folder"),
+        pytest.param({"DefaultEnv": "WINEPREFIX='/my wine'"}, "/my wine", id="only-one-in-the-default-environment"),
+        pytest.param(
+            {
+                "PrefixPath": "/wine/set",
+                "DefaultEnv": "WINEPREFIX=/wine/default",
+                "LaunchSettings": "WINEPREFIX=/wine/first WINEPREFIX=/wine/last",
+            },
+            "/wine/last",
+            id="the-last-one-wins",
+        ),
+    ],
+)
+def test_the_shared_prefix_is_the_one_a_start_really_uses(
+    old: Path, new: Path, settings: dict[str, str], shared: str
+) -> None:
+    """The texts stay as they are, and the prefix they name is the one that is set."""
+    texts: dict[str, Json] = {name: text.format(old=old) for name, text in settings.items()}
+    _launcher(old, LinuxSettings=texts)
+
+    (note,) = carry_launcher_settings(old, new, share_prefix=True)
+
+    assert "same prefix" in note
+    assert _linux(new) == {**texts, "PrefixPath": shared.format(old=old)}
+
+
+def test_sharing_the_prefix_keeps_no_other_way_into_the_old_folder(old: Path, new: Path) -> None:
+    """Only the prefix is shared, so a text that also names something else in the old folder goes."""
+    _launcher(old, LinuxSettings={"LaunchSettings": f"WINEPREFIX={old}/wine LOG={old}/log"})
+
+    notes = carry_launcher_settings(old, new, share_prefix=True)
+
+    assert _linux(new) == {"PrefixPath": f"{old}/wine"}
+    assert len(notes) == 2
+
+
+def test_a_prefix_only_set_in_a_text_is_known_as_the_old_one(tmp_path: Path, old: Path) -> None:
+    """The player hears that the new installation lies inside the prefix the old one really uses."""
+    target = _installation(tmp_path / "wine/drive_c/SPT5")
+    _launcher(old, LinuxSettings={"LaunchSettings": f"WINEPREFIX={tmp_path / 'wine'}"})
+
+    assert "also the prefix of the old installation" in carry_launcher_settings(old, target)[0]

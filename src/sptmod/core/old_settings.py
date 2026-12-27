@@ -10,7 +10,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -18,6 +18,7 @@ from typing import Final
 from sptmod.core.assembly import read_assembly
 from sptmod.core.errors import ModFileWriteError
 from sptmod.core.game_dir import BEPINEX_CONFIG_DIR, detect_layout
+from sptmod.core.launch.spawn import tokenize_launch_settings
 from sptmod.core.models import ACTIVE_STATES, Json
 from sptmod.core.ownership import present_ledger
 from sptmod.core.records import TreeEntry
@@ -36,6 +37,7 @@ _BETWEEN_PATHS: Final = re.compile(r"[\s\"'=:;,]+")
 _LINUX_SETTINGS: Final = "LinuxSettings"
 _PREFIX_PATH: Final = "PrefixPath"
 _DRIVE_C: Final = "drive_c"
+_PREFIX_VARIABLE: Final = "WINEPREFIX="
 
 
 def changed_settings(path: Path) -> dict[str, list[Path]]:
@@ -136,25 +138,57 @@ def carry_launcher_settings(source: Path, target: Path, *, share_prefix: bool = 
         ]
     old.pop("GamePath", None)
     linux = old.get(_LINUX_SETTINGS) if sys.platform == "linux" else None
-    old_prefix = linux.pop(_PREFIX_PATH, None) if isinstance(linux, dict) else None
+    old_prefix = _prefix_in_use(linux) if isinstance(linux, dict) else ""
+    shared = old_prefix if share_prefix else ""
     names_source = _naming(source)
-    notes = [
-        f"The launcher setting {name} named the old folder and was not carried over. "
-        f"Set it again in the SPT launcher if you need it."
-        for name in dict.fromkeys(_drop(old, names_source))
-    ]
+    # No text holds the zero byte, so nothing is taken out when no prefix is shared.
+    notes = _drop_naming(old, "the old folder", lambda text: names_source(text.replace(shared or "\0", "")))
+    if isinstance(linux, dict):
+        linux.pop(_PREFIX_PATH, None)
+        if not shared:
+            notes += _drop_naming(old, "the prefix of the old installation", _setting_prefix(old_prefix))
     old.update({"GamePath": str(target), "EnableGamePath": False})
     if isinstance(linux, dict):
-        if share_prefix and isinstance(old_prefix, str) and old_prefix:
-            linux[_PREFIX_PATH] = old_prefix
-            advice = " It lies inside the old folder, so keep the old folder." if names_source(old_prefix) else ""
+        if shared:
+            linux[_PREFIX_PATH] = shared
+            advice = " It lies inside the old folder, so keep the old folder." if names_source(shared) else ""
             notes.insert(0, f"Both installations use the same prefix, the one of the old installation.{advice}")
         else:
-            prefix, note = _prefix_for(source, target, old_prefix if isinstance(old_prefix, str) else "")
+            prefix, note = _prefix_for(source, target, old_prefix)
             linux[_PREFIX_PATH] = str(prefix)
             notes.insert(0, f"The old installation has no prefix to share. {note}" if share_prefix else note)
     _write(place, old)
     return notes
+
+
+def _prefix_in_use(linux: Mapping[str, Json]) -> str:
+    """Return the prefix a start with the settings ``linux`` uses, empty when they name none.
+
+    What the texts with environment variables assign wins over the setting.
+    """
+    prefix, default, launch = (
+        text if isinstance(text := linux.get(name), str) else ""
+        for name in (_PREFIX_PATH, "DefaultEnv", "LaunchSettings")
+    )
+    for token in (*tokenize_launch_settings(default), *tokenize_launch_settings(launch)):
+        if token.startswith(_PREFIX_VARIABLE):
+            prefix = token.removeprefix(_PREFIX_VARIABLE)
+    return prefix
+
+
+def _setting_prefix(old_prefix: str) -> Callable[[str], bool]:
+    """Return the check whether a text would bring ``old_prefix``, or any other prefix, into a start."""
+    names_prefix = _naming(Path(old_prefix)) if os.path.isabs(old_prefix) and _real(old_prefix) else None
+    return lambda text: _PREFIX_VARIABLE in text or (names_prefix is not None and names_prefix(text))
+
+
+def _drop_naming(settings: Json, what: str, is_unwanted: Callable[[str], bool]) -> list[str]:
+    """Delete the unwanted texts from ``settings`` and return a sentence for each setting that named ``what``."""
+    return [
+        f"The launcher setting {name} named {what} and was not carried over. "
+        f"Set it again in the SPT launcher if you need it."
+        for name in dict.fromkeys(_drop(settings, is_unwanted))
+    ]
 
 
 def _naming(folder: Path) -> Callable[[str], bool]:

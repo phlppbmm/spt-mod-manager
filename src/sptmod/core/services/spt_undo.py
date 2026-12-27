@@ -31,9 +31,9 @@ from sptmod.core.game_dir import (
 from sptmod.core.records import Tree, TreeEntry
 from sptmod.core.repo import Repo
 from sptmod.core.services.common import GAME_FILES_SNAPSHOT
-from sptmod.core.services.spt import SPT_COMMIT_PREFIX, SptApplyResult
+from sptmod.core.services.spt import OTHER_GENERATION, SPT_COMMIT_PREFIX, SptApplyResult
 from sptmod.core.services.state import ensure_installable
-from sptmod.core.sptrelease.apply import missing_parts
+from sptmod.core.sptrelease.apply import is_of_other_generation, missing_parts
 from sptmod.core.workspace import game_lock, staging_dir
 
 # How the subject of a commit that takes another one back starts.
@@ -201,6 +201,8 @@ def _work_out(repo: Repo, layout: GameLayout, pending: _Change | None) -> _Undo:
                 break
     if change is None or not any(program in change.before for program in layout.server_programs):
         return _Undo(problem=NOTHING_TO_UNDO)
+    if is_of_other_generation(change.before, layout):
+        return _Undo(problem=f"The last SPT change cannot be undone. {OTHER_GENERATION}")
     missing = missing_parts(change.before, layout)
     if missing:
         return _Undo(

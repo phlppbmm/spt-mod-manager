@@ -357,6 +357,8 @@ def _work_out(repo: Repo, layout: GameLayout, introduction: Introduction, *, sto
     if lacks_il2cpp_files(introduction.files):
         # They were there, and without them the game does not start.
         unknown += [IL2CPP_PROXY_FILE, DOTNET_DIR, UNITY_LIBS_DIR]
+    if not introduction.knows_patchers:
+        unknown += _patchers_of_the_player(now, layout)
     wanted = {file: entry for file, entry in now.files.items() if is_within(file, unknown)} | introduction.files
     entries = _by_entry(layout, wanted)
     adoptions = _adoptions(repo, layout, entries)
@@ -396,6 +398,21 @@ def _work_out(repo: Repo, layout: GameLayout, introduction: Introduction, *, sto
     way.profiles = [file for file in profiles if file in wanted]
     way.profiles_removed = [file for file in profiles if file not in wanted]
     return way
+
+
+def _patchers_of_the_player(now: _Present, layout: GameLayout) -> list[Path]:
+    """Return the prepatchers there are now that came with no archive.
+
+    A setup that did not look for them says nothing about them, so they may
+    have been there already.
+    """
+    folders = layout.server_mod_dirs[1:]
+    by_hand = {"", *(mod.name for mod in now.mods if any(map(Path(mod.source).is_relative_to, folders)))}
+    return [
+        entry
+        for entry, files in _by_entry(layout, now.files).items()
+        if entry.parent in folders and any(now.ledger.owner(file) in by_hand for file in files)
+    ]
 
 
 def _by_entry(layout: GameLayout, files: Tree) -> dict[Path, Tree]:

@@ -2,7 +2,7 @@
 
 Covers the refusals -- an unknown version, a release list that cannot be
 read at all, a version the stored listing does not know yet, a release
-without a download, a release of another series, a build mismatch, an
+without a download, a release of another series or another major version, a build mismatch, an
 unreadable build, a running game, an unmanaged file, a download that does not arrive whole and a
 directory that is no game directory -- and the state a copy failing mid-write
 leaves behind for the next change.
@@ -19,10 +19,13 @@ from fixtures_spt import (
     INSTALLED,
     NEW,
     NEWEST,
+    NEXT_MAJOR,
     OTHER_BUILD,
     OTHER_SERIES,
+    PREVIOUS_MAJOR,
     SPT_OWN_PLUGIN,
     SptReleaseSource,
+    new_installation_reason,
     offer,
     release_subjects,
     spt_release_members,
@@ -188,6 +191,30 @@ def test_apply_refuses_a_release_of_another_series(
         f"installed SPT {INSTALLED}. Changing between series needs the "
         f"official SPT installer from https://sp-mod.com/installer."
     )
+
+
+@pytest.mark.parametrize("version", [NEXT_MAJOR, PREVIOUS_MAJOR], ids=["next-major", "previous-major"])
+def test_apply_never_changes_the_major_version_in_place(
+    spt_game_dir: Path,
+    spt_release_source: SptReleaseSource,
+    make_spt_release: MakeSptRelease,
+    version: str,
+) -> None:
+    """apply_spt_release() refuses another major version, whatever is allowed.
+
+    The release fits the build of the game and incompatible mods are allowed,
+    so only the major version stands against it. Nothing may be downloaded or
+    changed, and the message names both versions.
+    """
+    download = offer(spt_release_source, make_spt_release, version)
+    before = capture(spt_game_dir)
+
+    with pytest.raises(SptReleaseUnavailableError) as error:
+        services.apply_spt_release(spt_game_dir, version, allow_incompatible_mods=True)
+
+    assert str(error.value) == new_installation_reason(version)
+    assert download.call_count == 0
+    assert capture(spt_game_dir) == before
 
 
 def test_apply_refuses_a_release_needing_another_game_build(

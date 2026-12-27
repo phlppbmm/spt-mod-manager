@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from blackbox.archives import ModBuild, library, zip_archive
-from blackbox.client_files import ORIGINALS, patch_files
+from blackbox.client_files import ORIGINALS, backups, patch_files, patched_files
 from blackbox.layouts import CONFIG_ROOT, SPT_41, Layout
 from blackbox.pe import build_executable
 from blackbox.snapshot import Tree
@@ -36,6 +36,12 @@ class GameFolder:
 
     root: Path
     layout: Layout
+
+    def never_started(self) -> None:
+        """Take back what the first start of an SPT 5 client left, the patched game files included."""
+        for path in first_start_files():
+            self.path(path).unlink()
+        self.write(ORIGINALS)
 
     def path(self, relative: str) -> Path:
         """Return the absolute path of a game-relative one."""
@@ -105,32 +111,52 @@ def spt_program_files(layout: Layout) -> dict[str, bytes]:
         f"{runtime}/SPTarkov.Server.Core.dll": library(f"server core {version}"),
         f"{runtime}/sptLogger.json": _json({"release": version, "loggers": []}),
         f"{static}/configs/core.json": _json(
-            {"projectName": "SPT", "compatibleTarkovVersion": f"0.16.9.{layout.client_build}", "release": version}
+            {
+                "projectName": "SPT",
+                "compatibleTarkovVersion": f"{layout.game_version}.{layout.client_build}",
+                "release": version,
+            }
         ),
         f"{static}/configs/http.json": _json({"ip": "127.0.0.1", "port": 6969, "release": version}),
         f"{static}/images/launcher/bg.png": b"\x89PNG\r\n\x1a\n" + version.encode(),
         **{f"{database}/{path}": content for path, content in _vanilla_database(version).items()},
-        "BepInEx/core/BepInEx.dll": library(f"BepInEx {version}"),
         "BepInEx/core/0Harmony.dll": library(f"Harmony {version}"),
-        "BepInEx/plugins/spt/spt-core.dll": library(f"spt-core {version}"),
-        "BepInEx/plugins/spt/spt-common.dll": library(f"spt-common {version}"),
-        "BepInEx/patchers/spt-prepatch.dll": library(f"spt-prepatch {version}"),
+        **(_il2cpp_loader_files(layout) if layout.is_il2cpp else _mono_loader_files(layout)),
+        layout.own_patcher: library(f"prepatch {version}"),
         "winhttp.dll": library(f"doorstop {version}"),
         "doorstop_config.ini": f"[General]\r\nenabled=true\r\n; {version}\r\n".encode(),
         ".doorstop_version": f"4.4.0 {version}\n".encode(),
         "LICENSE-BepInEx.txt": f"LGPL 2.1, SPT {version}\n".encode(),
-        **(_il2cpp_program_files(runtime, version) if layout.il2cpp else {}),
     }
 
 
-def _il2cpp_program_files(runtime: str, version: str) -> dict[str, bytes]:
-    """Return what a release of SPT 5 ships besides, for a client built with IL2CPP."""
+def _mono_loader_files(layout: Layout) -> dict[str, bytes]:
+    """Return the client files of SPT 4 besides the ones every release has."""
+    version = layout.spt_version
     return {
-        "version.dll": library(f"proxy {version}"),
+        "BepInEx/core/BepInEx.dll": library(f"BepInEx {version}"),
+        f"{layout.own_plugins}/spt-core.dll": library(f"spt-core {version}"),
+        f"{layout.own_plugins}/spt-common.dll": library(f"spt-common {version}"),
+    }
+
+
+def _il2cpp_loader_files(layout: Layout) -> dict[str, bytes]:
+    """Return what only SPT 5 has: server library, BepInEx 6, a second proxy DLL, .NET, Unity's libraries, patches."""
+    version = layout.spt_version
+    return {
+        f"{layout.runtime}/SPT.Server.dll": library(f"server program {version}"),
+        "version.dll": library(f"SPT loader {version}"),
+        "dotnet/.version": f"10.0.0 {version}\n".encode(),
         "dotnet/coreclr.dll": library(f"coreclr {version}"),
+        "dotnet/System.Private.CoreLib.dll": library(f"core library {version}"),
+        "BepInEx/core/BepInEx.Core.dll": library(f"BepInEx 6 {version}"),
         "BepInEx/core/BepInEx.Unity.IL2CPP.dll": library(f"BepInEx for IL2CPP {version}"),
-        "BepInEx/unity-libs/6000.5.7.zip": zip_archive({"UnityEngine.CoreModule.dll": library("unity")}),
-        **patch_files(runtime, version),
+        "BepInEx/core/Il2CppInterop.Runtime.dll": library(f"interop runtime {version}"),
+        "BepInEx/unity-libs/6000.5.7.zip": zip_archive({"UnityEngine.CoreModule.dll": library(f"unity {version}")}),
+        f"{layout.own_plugins}/SPTushonka.Core.dll": library(f"SPTushonka.Core {version}"),
+        f"{layout.own_plugins}/ConfigurationManager/ConfigurationManager.dll": library(f"settings menu {version}"),
+        f"{layout.own_plugins}/ConfigurationManager/LICENSE": b"LGPL\n",
+        **patch_files(layout.runtime, version),
     }
 
 
@@ -141,16 +167,17 @@ def release_archive(layout: Layout) -> bytes:
 
 def game_client_files(layout: Layout) -> dict[str, bytes]:
     """Return the files of the game itself, which sptmod must never touch."""
-    client_version = f"0.16.9.5-{layout.client_build}.36018"
-    code = ORIGINALS if layout.il2cpp else {"EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll": library("assembly")}
+    client_version = f"{layout.game_version}{'' if layout.is_il2cpp else '.5'}-{layout.client_build}.36018"
+    data = "EscapeFromTarkov_Data"
+    mono = {f"{data}/Managed/Assembly-CSharp.dll": library("assembly")}
     return {
-        **code,
         "EscapeFromTarkov.exe": build_executable({"ProductVersion": client_version, "FileVersion": "2022.3.43.1"}),
         "UnityPlayer.dll": library("unity"),
         "ConsistencyInfo": b'{"Version":"' + client_version.encode() + b'"}',
         "BattlEye/BEClient_x64.dll": library("battleye"),
-        "EscapeFromTarkov_Data/globalgamemanagers": b"\x00\x01managers",
-        "EscapeFromTarkov_Data/StreamingAssets/Windows/assets.bundle": b"UnityFS\x00bundle",
+        f"{data}/globalgamemanagers": b"\x00\x01managers",
+        **(patched_files(layout.spt_version) if layout.is_il2cpp else mono),
+        f"{data}/StreamingAssets/Windows/assets.bundle": b"UnityFS\x00bundle",
     }
 
 
@@ -168,6 +195,26 @@ def player_files(layout: Layout) -> dict[str, bytes]:
         f"{user}/certs/server.key": b"-----BEGIN KEY-----\nsynthetic\n-----END KEY-----\n",
         f"{user}/Launcher/LauncherSettings.json": b'{"Server":{"Url":"https://127.0.0.1:6969"}}',
         f"{user}/profiles/backups/2025-06-01/{DEFAULT_PROFILE_ID}.json": b'{"info":{"id":"old"}}',
+        **(first_start_files() if layout.is_il2cpp else {}),
+    }
+
+
+def first_start_files() -> dict[str, bytes]:
+    """Return what the first start of an SPT 5 client leaves in the game folder.
+
+    SPT keeps the untouched originals of the two files it patches, and BepInEx
+    unpacks Unity's libraries next to their zip and makes libraries of the
+    game's code.
+    """
+    return {
+        **backups(ORIGINALS),
+        "BepInEx/unity-libs/UnityEngine.CoreModule.dll": library("unity core"),
+        "BepInEx/unity-libs/UnityEngine.UI.dll": library("unity ui"),
+        "BepInEx/interop/Assembly-CSharp.dll": library("made of the game code"),
+        "BepInEx/interop/assembly-hash.txt": b"0123456789abcdef",
+        "BepInEx/cache/harmony_interop_cache.dat": b"\x00interop",
+        "BepInEx/ErrorLog.log": b"",
+        "tushonka.log": b"loader ready\n",
     }
 
 

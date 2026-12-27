@@ -15,6 +15,7 @@ from blackbox.layouts import Layout
 from blackbox.operations import Operations, Refusal
 from blackbox.spt_releases import (
     RELEASE_UNAVAILABLE,
+    downgrade,
     other_version,
     programs,
     publish,
@@ -102,6 +103,35 @@ def test_an_impossible_change_is_refused(
     wanted = offer(forge, layout)
 
     _check_unchanged(managed, lambda: update(managed, wanted).expect_refusal(refusal))
+
+
+def test_another_major_version_is_never_put_in_place(managed: Operations, forge: FakeForge) -> None:
+    """Ask for the next and for an earlier major version while an update of the line is out.
+
+    Both releases fit the game build and incompatible mods are allowed, so only
+    the major version stands against them. The refusal names both versions and
+    comes before any download, and the update within the line still works.
+    """
+    layout = managed.sptmod.game.layout
+    installed, newer = layout.spt_version, other_version(layout, 1)
+    published = {version: publish(forge, layout, version) for version in ("5.0.0", "3.11.4", newer)}
+    before = managed.sptmod.game.tree()
+
+    for version, attempt in (
+        ("5.0.0", lambda: update(managed, "5.0.0", allow_incompatible=True)),
+        ("3.11.4", lambda: downgrade(managed, "3.11.4")),
+    ):
+        outcome = attempt()
+        outcome.expect_refusal(RELEASE_UNAVAILABLE)
+        assert f"SPT {version} needs a new installation" in outcome.report
+        assert f"your SPT {installed}" in outcome.report
+        assert published[version].file_path not in forge.paths()
+        managed.sptmod.check(before, [], exact_modes=True)
+
+    listed = as_object(managed.sptmod.rpc("list_spt_releases").data)
+    assert listed["latest"] == newer
+    update(managed, newer).expect_success()
+    managed.sptmod.check(with_version(before, layout, installed, newer), [])
 
 
 def test_a_truncated_download_is_refused_and_can_be_repeated(managed: Operations, forge: FakeForge) -> None:

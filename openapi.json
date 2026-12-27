@@ -6892,7 +6892,7 @@
         "type": "object"
       },
       "SptReleaseInfo": {
-        "description": "One published SPT release, seen from the installed one.",
+        "description": "One published SPT release, seen from the installed one.\n\n``new_installation_reason`` says why the installation cannot change to a\nrelease of another major version, and is empty for every other release.",
         "properties": {
           "version": {
             "title": "Version",
@@ -6933,6 +6933,10 @@
           "newer": {
             "title": "Newer",
             "type": "boolean"
+          },
+          "new_installation_reason": {
+            "title": "New Installation Reason",
+            "type": "string"
           }
         },
         "required": [
@@ -6943,7 +6947,8 @@
           "downloadable",
           "content_length",
           "installed",
-          "newer"
+          "newer",
+          "new_installation_reason"
         ],
         "title": "SptReleaseInfo",
         "type": "object"

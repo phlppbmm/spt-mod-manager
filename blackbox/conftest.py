@@ -18,7 +18,7 @@ from blackbox.interrupted_scenario import PlayedGame, PlayedGames, build_played_
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.launch_scenario import LaunchScenario
 from blackbox.launch_stubs import LaunchStubs, create_certificate
-from blackbox.layouts import SPT_40, SPT_41, Layout
+from blackbox.layouts import SPT_40, SPT_41, SPT_50, Layout
 from blackbox.operations import CliOperations, Operations, RpcOperations
 
 type Connect = Callable[[GameFolder], Sptmod]
@@ -107,7 +107,13 @@ def connect(sptmod_binary: SptmodBinary, environment: IsolatedEnvironment) -> Co
     return lambda game: Sptmod(sptmod_binary, environment, game)
 
 
-@pytest.fixture(params=[pytest.param(SPT_40, id="spt-4.0"), pytest.param(SPT_41, id="spt-4.1")])
+@pytest.fixture(
+    params=[
+        pytest.param(SPT_40, id="spt-4.0"),
+        pytest.param(SPT_41, id="spt-4.1"),
+        pytest.param(SPT_50, id="spt-5.0"),
+    ]
+)
 def game(request: pytest.FixtureRequest, tmp_path: Path) -> GameFolder:
     """Return an unmodded game folder sptmod has not seen yet, once per layout."""
     layout: Layout = request.param
@@ -124,13 +130,14 @@ def sptmod(connect: Connect, game: GameFolder) -> Sptmod:
     params=[
         pytest.param((CliOperations, SPT_40), id="cli-on-spt-4.0"),
         pytest.param((RpcOperations, SPT_41), id="rpc-on-spt-4.1"),
+        pytest.param((RpcOperations, SPT_50), id="rpc-on-spt-5.0"),
     ]
 )
 def managed(request: pytest.FixtureRequest, tmp_path: Path, connect: Connect) -> Operations:
     """Return the operations on a game folder already set up with sptmod.
 
-    The two transports run on different layouts, so both are covered without
-    multiplying every scenario by four.
+    The transports are spread over the layouts, so all are covered without
+    running every scenario on every pair.
     """
     factory: Callable[[Sptmod], Operations]
     layout: Layout

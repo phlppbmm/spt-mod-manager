@@ -30,6 +30,11 @@ class RemoteServices(Protocol):
         """URL of the SPT release list."""
         raise NotImplementedError
 
+    @property
+    def mirror_url(self) -> str:
+        """Base URL of the host with the manifest of SPT's mirrors."""
+        raise NotImplementedError
+
 
 class IsolatedEnvironment:
     """A private home with its variables, usable for any child process.
@@ -92,6 +97,7 @@ class IsolatedEnvironment:
             "GIT_CONFIG_NOSYSTEM": "1",
             "SPTMOD_FORGE_URL": self._services.api_url,
             "SPTMOD_SPT_RELEASE_URL": self._services.releases_url,
+            "SPTMOD_SPT_MIRROR_URL": self._services.mirror_url,
             "SPTMOD_PROCESS_SCAN": "off",
             **self.extra,
         }

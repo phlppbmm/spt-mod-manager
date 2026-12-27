@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Final
 
 from sptmod.core.archive import (
+    CANONICAL_RUNTIME_DIR,
     CLIENT_PATCHERS_TARGET,
-    SERVER_MODS_TARGET,
     ArchiveLayout,
     mod_files_in,
 )
@@ -113,6 +113,15 @@ def current_mods(repo: Repo) -> list[ModInfo]:
 
 def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
     """Return what :func:`current_mods` does for the history ``commits``, newest first."""
+    return [mod for mod in _recorded_mods(commits) if not is_spt_own_path(Path(mod.source))]
+
+
+def spt_parts_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
+    """Return the parts of SPT an older version adopted, not knowing them as such."""
+    return [mod for mod in _recorded_mods(commits) if is_spt_own_path(Path(mod.source))]
+
+
+def _recorded_mods(commits: Sequence[CommitInfo]) -> list[ModInfo]:
     heads: dict[str, CommitInfo] = {}
     described: dict[str, ModInfo] = {}
     for commit in commits:
@@ -131,9 +140,6 @@ def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
         if detail is None:
             # Every install writes the full trailer set, so a mod without a
             # descriptive commit exists only in histories written by hand.
-            continue
-        if is_spt_own_path(Path(detail.source)):
-            # An older version adopted a part of SPT it did not know as such.
             continue
         state = _state_of(head)
         mods.append(
@@ -217,11 +223,11 @@ def resolve_active_mod(mods: Sequence[ModInfo], name: str) -> ModInfo:
 
 def mod_prefixes(layout: GameLayout) -> tuple[Path, ...]:
     """Return the game-dir-relative paths mod content lives under."""
-    return (layout.mods_dir, PLUGINS_DIR, CLIENT_PATCHERS_TARGET)
+    return (*layout.server_mod_dirs, PLUGINS_DIR, CLIENT_PATCHERS_TARGET)
 
 
 # How many names it takes to tell which mod a file belongs to: the deepest mod
-# path, ``<runtime>/user/mods``, and the entry in it.
+# paths, such as ``<runtime>/user/mods``, and the entry in it.
 _MOD_ENTRY_DEPTH: Final = 4
 
 
@@ -278,10 +284,10 @@ def for_game_layout(layout: ArchiveLayout, game_layout: GameLayout) -> ArchiveLa
 
     Archives ship their content below ``SPT/`` or ``SPT_Runtime/`` regardless
     of the installation they are meant for, so ``find_anchor`` normalizes both
-    to the canonical ``SPT/user/mods`` and the install translates that prefix
+    to the canonical ``SPT/`` and the install translates that prefix
     to the runtime directory the game directory actually uses.
     """
-    if game_layout.mods_dir == SERVER_MODS_TARGET:
+    if game_layout.runtime_dir == CANONICAL_RUNTIME_DIR:
         return layout
     return replace(
         layout,
@@ -295,9 +301,9 @@ def for_game_layout(layout: ArchiveLayout, game_layout: GameLayout) -> ArchiveLa
 
 def _to_game_layout(target: Path, game_layout: GameLayout) -> Path:
     """Translate one canonical archive target to the detected layout."""
-    if not target.is_relative_to(SERVER_MODS_TARGET):
+    if not target.is_relative_to(CANONICAL_RUNTIME_DIR):
         return target
-    return game_layout.mods_dir / target.relative_to(SERVER_MODS_TARGET)
+    return game_layout.runtime_dir / target.relative_to(CANONICAL_RUNTIME_DIR)
 
 
 def report_step(

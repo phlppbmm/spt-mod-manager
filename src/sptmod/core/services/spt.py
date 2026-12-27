@@ -24,8 +24,7 @@ from sptmod.core.errors import (
     SptReleaseWriteError,
 )
 from sptmod.core.forge.catalog import Catalog, CatalogMod, is_compatible
-from sptmod.core.forge.client import ForgeClient
-from sptmod.core.forge.download import download_cached, dropping_unusable_download
+from sptmod.core.forge.download import dropping_unusable_download
 from sptmod.core.game_dir import (
     GameLayout,
     detect_layout,
@@ -52,20 +51,26 @@ from sptmod.core.sptrelease.apply import (
     compare_versions,
     installed_program_files,
     missing_from_release,
+    new_installation_reason,
     release_files,
+    release_is_of_other_generation,
     required_client_build,
     same_version_line,
     version_key,
 )
-from sptmod.core.sptrelease.cache import read_cached_releases, write_cached_releases
 from sptmod.core.sptrelease.client import SptRelease, SptReleaseClient
+from sptmod.core.sptrelease.download import download_release
+from sptmod.core.sptrelease.listing import published_releases
 from sptmod.core.workspace import game_lock, staging_dir
 
 # The subject an SPT release commit carries; undoing a version change looks
 # for it, so it stays free of trailers and of the mod vocabulary.
 SPT_COMMIT_PREFIX: Final = "spt: "
-CACHE_KEY_PREFIX: Final = "spt-"
 INSTALLER_URL: Final = "https://sp-mod.com/installer"
+OTHER_GENERATION: Final = (
+    "SPT 4 and SPT 5 need different versions of the game itself, and each one a "
+    "game folder of its own."
+)
 # What the mod check reports instead of an all-clear when the local mod list
 # cannot answer for a single mod.
 CATALOG_MISSING_NOTICE: Final = (
@@ -76,18 +81,18 @@ CATALOG_UNREADABLE_NOTICE: Final = (
     "The mod list on this computer could not be opened, so your installed "
     "mods could not be checked."
 )
-# The date and time a stored release listing is said to be from, written the
-# way every other date of this program is written.
-STORED_LIST_TIME_FORMAT: Final = "%Y-%m-%d %H:%M"
 
 
 @dataclass(frozen=True)
 class SptReleaseInfo:
     """One published SPT release, seen from the installed one.
 
-    ``downloadable`` says whether the release still publishes an archive;
+    ``downloadable`` says whether the release still publishes an archive, and
+    ``content_length`` is None when nothing tells its size;
     ``installed`` marks the version the game directory holds and ``newer``
-    every version above it.
+    every version above it. ``new_installation_reason`` says why the
+    installation cannot change to a release of another major version, and is
+    empty for every other release.
     """
 
     version: str
@@ -98,6 +103,7 @@ class SptReleaseInfo:
     content_length: int | None
     installed: bool
     newer: bool
+    new_installation_reason: str
 
 
 @dataclass(frozen=True)
@@ -107,11 +113,11 @@ class SptReleaseList:
     ``current_version`` is the installed SPT version and ``client_build`` the
     Escape from Tarkov build of the game, both read from the game directory
     and empty only when they cannot be read there. ``releases`` holds the
-    versions of the installed series, newest first, and ``latest`` is the
-    newest of them. ``source_ok`` is false when the release source could not
-    be read on this call, and ``notice`` then says so in plain words -- naming
-    that the listing shown is the one downloaded earlier, or that there is
-    none to show.
+    versions of the installed series and of newer major versions, newest first,
+    and ``latest`` is the newest one that needs no new installation.
+    ``source_ok`` is false when the release source could not be read on this
+    call, and ``notice`` then says so in plain words -- naming that the listing
+    shown is the one downloaded earlier, or that there is none to show.
     """
 
     current_version: str = ""
@@ -161,10 +167,11 @@ def list_spt_releases(
 ) -> SptReleaseList:
     """List the published SPT releases the game directory at ``path`` can use.
 
-    Only the releases of the installed series are listed, newest first,
-    because changing between series is the installer's job. While the
-    installed version cannot be read, every published release is listed.
-    Nothing is downloaded or written.
+    The releases of the installed series are listed, newest first, because
+    changing between series is the installer's job. Those of a newer major
+    version are listed too, with the reason they need a new installation.
+    While the installed version cannot be read, every published release is
+    listed. Nothing is downloaded or written.
 
     The listing is read from the stored copy and the release source is only
     asked when there is none, or when ``refresh`` says to fetch a fresh one:
@@ -290,14 +297,16 @@ def apply_spt_release(
         NotAGameDirError: ``path`` is no SPT game directory.
         SptReleaseUnavailableError: the release source cannot be read, names
             no such version, publishes no download for it, or the version
-            belongs to another SPT series than the installed one.
+            belongs to another SPT series or major version than the installed
+            one, which its files tell when the installed version cannot be read.
         SptModsIncompatibleError: installed mods have no version for the
             wanted SPT version and ``allow_incompatible_mods`` is not set.
         ClientBuildMismatchError: the installed game has another Escape from
             Tarkov build than the release needs, or its build cannot be read.
         DirtyTreeError: the game folder holds files sptmod does not manage.
         GameRunningError: the SPT server or client is running.
-        ArchiveError: the downloaded release is incomplete or unreadable.
+        ArchiveError: the downloaded release is incomplete, unreadable or
+            not the file SPT published.
         SptReleaseWriteError: a file of the release could not be written into
             the game directory; the previous files are in place.
         ForgeUnavailableError: the download cannot be reached.
@@ -330,12 +339,14 @@ def _release_list(
     """Read the installed state and pair it with the published releases."""
     layout = detect_layout(path)
     current = resolve_spt_version(layout, Repo(path)) or ""
-    published = _published_releases(client, refresh)
+    published = published_releases(client, refresh)
     releases = sorted(
         (
-            _release_info(release, current)
-            for release in published.releases
-            if not current or same_version_line(release.version, current)
+            info
+            for info in (_release_info(release, current) for release in published.releases)
+            if not current
+            or same_version_line(info.version, current)
+            or (info.newer and info.new_installation_reason)
         ),
         key=lambda info: version_key(info.version),
         reverse=True,
@@ -344,52 +355,9 @@ def _release_list(
         current_version=current,
         client_build=read_client_build(layout.root / layout.client_exe),
         releases=releases,
-        latest=releases[0].version if releases else "",
+        latest=next((info.version for info in releases if not info.new_installation_reason), ""),
         source_ok=not published.notice,
         notice=published.notice,
-    )
-
-
-@dataclass(frozen=True)
-class _PublishedReleases:
-    """The releases a call got hold of and how it got them.
-
-    ``notice`` is empty while nothing went wrong; ``asked`` says whether the
-    release source itself answered, which is what tells a listing that is
-    merely old from one that is as current as it can be.
-    """
-
-    releases: Sequence[SptRelease]
-    notice: str
-    asked: bool
-
-
-def _published_releases(client: SptReleaseClient, refresh: bool) -> _PublishedReleases:
-    """Return the published releases and, when the source failed, what to say about it.
-
-    The stored copy answers unless a fresh listing was asked for or there is
-    none. A source that refuses leaves the stored copy standing, because a
-    listing downloaded earlier is worth more than an empty one.
-    """
-    stored = read_cached_releases(client.base_urls)
-    if stored is not None and not refresh:
-        return _PublishedReleases(stored.releases, "", asked=False)
-    try:
-        fetched = client.releases()
-    except SptReleaseUnavailableError as error:
-        if stored is None:
-            return _PublishedReleases((), str(error), asked=True)
-        notice = f"{error} {_stored_list_notice(stored.fetched_at)}"
-        return _PublishedReleases(stored.releases, notice, asked=True)
-    write_cached_releases(client.base_urls, fetched)
-    return _PublishedReleases(fetched, "", asked=True)
-
-
-def _stored_list_notice(fetched_at: datetime) -> str:
-    """Say that the listing on show is the one downloaded at ``fetched_at``."""
-    return (
-        "The SPT versions shown are the ones downloaded on "
-        f"{fetched_at.strftime(STORED_LIST_TIME_FORMAT)}."
     )
 
 
@@ -405,6 +373,7 @@ def _release_info(release: SptRelease, current: str) -> SptReleaseInfo:
         content_length=release.content_length,
         installed=bool(current) and order == 0,
         newer=order > 0,
+        new_installation_reason=new_installation_reason(release.version, current),
     )
 
 
@@ -431,12 +400,13 @@ def _apply_release(
         unpacked = Path(temp_name) / "unpacked"
         unpacked.mkdir()
         report_step(reporter, InstallStep.CHECK, "downloading the release")
-        archive = _download(release, reporter)
-        with dropping_unusable_download(f"{CACHE_KEY_PREFIX}{release.version}"):
+        archive = download_release(release, reporter)
+        with dropping_unusable_download(archive.parent.name):
             report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
             extract(archive, unpacked)
 
             report_step(reporter, InstallStep.CONFLICTS, "checking the game version")
+            _refuse_other_generation(layout, release.version, unpacked)
             _check_client_build(layout, release, unpacked)
             files = release_files(unpacked, layout)
             _refuse_incomplete_release(layout, release.version, files)
@@ -516,30 +486,40 @@ def _resolve_release(
     A version the stored listing does not know is looked for at the source
     once before it is called unpublished, so a release that appeared after
     the listing was downloaded is installable without anyone having to ask
-    for a refresh first.
+    for a refresh first. The same goes for a version stored without a
+    download, because SPT's mirrors may have been out of reach at that time.
 
     Raises:
         SptReleaseUnavailableError: no such release is published, it belongs
             to another SPT series, or it publishes no download.
     """
-    published = _published_releases(client, refresh=False)
+    published = published_releases(client, refresh=False)
     release = _named_release(published.releases, version)
-    if release is None and not published.asked:
-        published = _published_releases(client, refresh=True)
+    if (release is None or not release.download_url) and not published.asked:
+        published = published_releases(client, refresh=True)
         release = _named_release(published.releases, version)
     if release is None:
         raise SptReleaseUnavailableError(
             published.notice or f"There is no published SPT {version}."
         )
+    reason = new_installation_reason(release.version, current)
+    if reason:
+        raise SptReleaseUnavailableError(reason)
     if current and not same_version_line(release.version, current):
         raise SptReleaseUnavailableError(
             f"SPT {release.version} is not part of the same SPT series as your "
             f"installed SPT {current}. Changing between series needs the "
             f"official SPT installer from {INSTALLER_URL}."
         )
+    if not release.download_url and not published.notice and not published.complete:
+        raise SptReleaseUnavailableError(
+            f"SPT {release.version} cannot be downloaded right now, because SPT's "
+            "download servers cannot be reached. Try again later."
+        )
     if not release.download_url:
         raise SptReleaseUnavailableError(
-            f"SPT {release.version} publishes no download. Install it with the "
+            published.notice
+            or f"SPT {release.version} publishes no download. Install it with the "
             f"official SPT installer from {INSTALLER_URL}."
         )
     return release
@@ -559,15 +539,19 @@ def _named_release(
     )
 
 
-def _download(release: SptRelease, progress: Progress | None) -> Path:
-    """Fetch the archive of ``release``, reusing an earlier download."""
-    with ForgeClient() as client:
-        return download_cached(
-            client,
-            release.download_url,
-            f"{CACHE_KEY_PREFIX}{release.version}",
-            progress=progress,
-            expected_length=release.content_length,
+def _refuse_other_generation(layout: GameLayout, version: str, unpacked: Path) -> None:
+    """Stop before SPT 5 goes into a folder of SPT 4 or the reverse.
+
+    The series says so before the download, but only while the installed version
+    can be read. The download itself is fine and stays in the cache.
+
+    Raises:
+        SptReleaseUnavailableError: the release needs the game of the other one.
+    """
+    if release_is_of_other_generation(unpacked, layout):
+        raise SptReleaseUnavailableError(
+            f"SPT {version} cannot go into this game folder. {OTHER_GENERATION} "
+            f"Nothing was changed."
         )
 
 

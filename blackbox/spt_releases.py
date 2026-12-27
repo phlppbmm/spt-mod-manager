@@ -40,7 +40,8 @@ def programs(layout: Layout, version: str) -> dict[str, bytes]:
         f"{runtime}/Module-{version}.dll": library(f"module {version}"),
         f"{runtime}/SPT_Data/database/only-{version}/deep/new.json": b'{"new": true}',
         f"BepInEx/core/Core-{version}.dll": library(f"core {version}"),
-        f"BepInEx/plugins/spt/spt-{version}.dll": library(f"spt plugin {version}"),
+        f"{layout.own_plugins}/only-{version}.dll": library(f"spt plugin {version}"),
+        **({f"dotnet/only-{version}.dll": library(f"runtime {version}")} if layout.is_il2cpp else {}),
         f"LICENSE-{version}.txt": b"MIT\n",
     }
 
@@ -77,6 +78,14 @@ def release_archive(layout: Layout, version: str) -> bytes:
 def publish(forge: FakeForge, layout: Layout, version: str) -> PublishedRelease:
     """Publish SPT ``version`` for the game build ``layout`` is made for."""
     return forge.publish_release(version, layout.client_build, release_archive(layout, version))
+
+
+def publish_on_mirrors(forge: FakeForge, layout: Layout, version: str) -> PublishedRelease:
+    """Publish SPT ``version`` the way 5.0 is: listed without a download, which two mirrors have."""
+    archive = release_archive(layout, version)
+    return forge.publish_release(
+        version, layout.client_build, archive, downloadable=False, mirrors=("main", "other")
+    )
 
 
 def with_version(tree: Tree, layout: Layout, old: str, new: str) -> Tree:

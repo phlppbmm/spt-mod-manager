@@ -222,7 +222,7 @@ def install_archive(
         extract(archive, temp)
 
         report_step(progress, InstallStep.ANCHOR, "searching the mod anchor")
-        layout = for_game_layout(find_anchor(temp), game_layout)
+        layout = for_game_layout(find_anchor(temp, has_server_patchers=game_layout.is_il2cpp), game_layout)
 
         report_step(progress, InstallStep.METADATA, "reading the mod metadata")
         meta = read_meta(

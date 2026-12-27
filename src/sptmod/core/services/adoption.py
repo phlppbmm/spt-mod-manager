@@ -7,15 +7,14 @@ from itertools import chain, count
 from pathlib import Path
 from typing import Final
 
-from sptmod.core.archive import CLIENT_PATCHERS_TARGET
 from sptmod.core.assembly import read_assembly
 from sptmod.core.change import Step
 from sptmod.core.errors import ConflictError, ModNotFoundError, NotAGameDirError
-from sptmod.core.game_dir import PLUGINS_DIR, GameLayout, is_spt_own_path, read_pe_file_version
+from sptmod.core.game_dir import GameLayout, is_spt_own_path, read_pe_file_version
 from sptmod.core.models import ModInfo, ModState, ModType
 from sptmod.core.modmeta import DLL_SUFFIX, ModMeta, build_trailers, read_package_leniently
 from sptmod.core.records import Tree, is_readable, is_recordable, shown_name
-from sptmod.core.services.common import UNSET_DATE, mod_entry_of
+from sptmod.core.services.common import UNSET_DATE, mod_entry_of, mod_prefixes
 from sptmod.core.services.install_archive import preferred_dll, reject_multiline_metadata
 
 _UNKNOWN_VERSION: Final = "0.0.0"
@@ -40,11 +39,8 @@ def adoption_target(path: Path, layout: GameLayout, target: Path) -> Path:
     if is_spt_own_path(relative):
         raise ConflictError(f"cannot adopt {shown_name(relative)}: it is part of SPT itself, not a mod")
     if mod_entry_of(relative, layout) is None:
-        raise NotAGameDirError(
-            f"cannot adopt {shown_name(relative)}: mods are below "
-            f"{layout.mods_dir.as_posix()}, {PLUGINS_DIR.as_posix()} or "
-            f"{CLIENT_PATCHERS_TARGET.as_posix()}"
-        )
+        *others, last = (folder.as_posix() for folder in mod_prefixes(layout))
+        raise NotAGameDirError(f"cannot adopt {shown_name(relative)}: mods are below {', '.join(others)} or {last}")
     if not os.path.lexists(place):
         raise ModNotFoundError(f"{shown_name(relative)} does not exist in {path}")
     return relative
@@ -78,7 +74,7 @@ def describe_adoption(
         guid=found.guid,
     )
     reject_multiline_metadata(meta)
-    mod_type = ModType.SERVER if relative.is_relative_to(layout.mods_dir) else ModType.CLIENT
+    mod_type = ModType.SERVER if any(map(relative.is_relative_to, layout.server_mod_dirs)) else ModType.CLIENT
     return ModInfo(
         name=_free_name(meta.name, mod_type, known),
         version=meta.version,

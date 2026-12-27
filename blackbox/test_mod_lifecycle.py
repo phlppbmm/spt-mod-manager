@@ -63,11 +63,13 @@ def test_mods_from_archives_through_their_whole_life(managed: Operations, tmp_pa
 
     Their states are changed in an order that mixes them, and each step may
     touch only the mod it names. The client mod carries no version, so the
-    player gives one.
+    player gives one. The server mod comes with a prepatcher, which goes and
+    comes with it on SPT 5 and is left out on older ones.
     """
     sptmod = managed.sptmod
     layout = sptmod.game.layout
-    server, client, combined = server_mod("Realism", "2.1.0"), client_mod("Looter", "3.0.0"), combined_mod("BigMap")
+    server = server_mod("Realism", "2.1.0").with_prepatcher("com.acme.realism")
+    client, combined = client_mod("Looter", "3.0.0"), combined_mod("BigMap")
     tree = sptmod.game.tree()
 
     managed.install_archive(server.write_archive(tmp_path)).expect_success()

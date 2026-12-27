@@ -33,6 +33,7 @@ def spt5_fixture(tmp_path: Path, stubs: LaunchStubs, connect: Connect) -> Launch
     default DLL override, which names only one of the two DLLs.
     """
     game = build_game(tmp_path / "game", SPT_50)
+    game.never_started()
     needs = {"runtimeOptions": {"framework": {"name": "Microsoft.NETCore.App", "version": "10.0.0"}}}
     config = f"{SPT_50.runtime}/SPT.Server.Linux.runtimeconfig.json"
     game.write({config: json.dumps(needs).encode()})

@@ -459,7 +459,7 @@ def test_releases_skips_entries_that_carry_no_usable_version(
     with SptReleaseClient(FAKE_RELEASES_URL) as client:
         releases = client.releases()
 
-    assert releases == [], label
+    assert not releases, label
 
 
 def test_releases_skips_a_non_object_entry_in_the_payload(fake_router: respx.MockRouter) -> None:
@@ -479,7 +479,7 @@ def test_releases_with_an_empty_list_returns_an_empty_list(fake_router: respx.Mo
     fake_router.get(FAKE_RELEASES_URL).mock(return_value=httpx.Response(200, json=[]))
 
     with SptReleaseClient(FAKE_RELEASES_URL) as client:
-        assert client.releases() == []
+        assert not client.releases()
 
 
 # --------------------------------------------------------------------------

@@ -108,7 +108,8 @@ def managed_files(root: Path) -> dict[str, tuple[bytes, bool]]:
     Left out are its own bookkeeping, the copies of profiles the game keeps,
     and the two folders of the synthetic game nothing ever touches.
     """
-    ignored = (".git/", ".sptmod-lock", "SPT/user/profiles/backups/", "SPT_Runtime/user/profiles/backups/")
+    own = (".git/", ".sptmod-lock", ".sptmod-launch.lock")
+    ignored = (*own, "SPT/user/profiles/backups/", "SPT_Runtime/user/profiles/backups/")
     found: dict[str, tuple[bytes, bool]] = {}
     for folder, names, files in os.walk(root):
         if ".git" in names and Path(folder) == root:

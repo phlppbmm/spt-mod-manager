@@ -33,11 +33,13 @@ LEGACY_FLAT_DIR_NAMES: Final[tuple[str, ...]] = (SPT_DATA_DIR_NAME, "user")
 # Client files SPT itself ships below BepInEx; they are part of the
 # installation, never mods, and must survive every mod operation. SPT 4 comes
 # first; the names of SPT 5 are its own in every folder too.
+SPT5_PLUGIN_DIR: Final = Path("BepInEx/plugins/sptushonka")
+SPT5_PREPATCH_FILE: Final = Path("BepInEx/patchers/sptushonka-prepatch.dll")
 SPT_OWN_CLIENT_PATHS: Final[tuple[Path, ...]] = (
     Path("BepInEx/plugins/spt"),
     Path("BepInEx/patchers/spt-prepatch.dll"),
-    Path("BepInEx/plugins/sptushonka"),
-    Path("BepInEx/patchers/sptushonka-prepatch.dll"),
+    SPT5_PLUGIN_DIR,
+    SPT5_PREPATCH_FILE,
 )
 
 # The BepInEx runtime an SPT release ships, and the loader files it puts in the
@@ -125,6 +127,17 @@ class GameLayout:
     def mods_dir(self) -> Path:
         """The directory holding the server mods."""
         return self.runtime_dir / "user" / "mods"
+
+    @property
+    def server_mod_dirs(self) -> tuple[Path, ...]:
+        """The directories the server loads mods from.
+
+        In SPT 5 that is also the one of the prepatchers, a folder per mod
+        named by its GUID. The server applies all of them, whether the mod is
+        there or not. SPT 4.1 has them too, but sptmod leaves them alone there:
+        files that are there already would count as mods copied in by hand.
+        """
+        return (self.mods_dir, self.runtime_dir / "user" / "patchers") if self.is_il2cpp else (self.mods_dir,)
 
     @property
     def profiles_dir(self) -> Path:
@@ -258,13 +271,14 @@ def _is_loader_root_file(entry: Path) -> bool:
     )
 
 
-def _is_il2cpp_program_file(entry: Path) -> bool:
+def is_il2cpp_program_file(entry: Path) -> bool:
     """Return whether ``entry`` is a file only a release of SPT 5 and newer ships.
 
     The names are matched exactly, for the reason :func:`_is_loader_root_file` gives.
     """
     return (
-        entry == IL2CPP_PROXY_FILE
+        entry in (IL2CPP_PROXY_FILE, IL2CPP_CORE_FILE, SPT5_PREPATCH_FILE)
+        or entry.is_relative_to(SPT5_PLUGIN_DIR)
         or entry.is_relative_to(DOTNET_DIR)
         or (entry.parent == UNITY_LIBS_DIR and entry.name.endswith(".zip"))
     )
@@ -297,7 +311,7 @@ def is_game_program_path(entry: Path, layout: GameLayout) -> bool:
         or is_spt_own_path(entry)
         or entry.is_relative_to(BEPINEX_CORE_DIR)
         or _is_loader_root_file(entry)
-        or (layout.is_il2cpp and _is_il2cpp_program_file(entry))
+        or (layout.is_il2cpp and is_il2cpp_program_file(entry))
     )
 
 

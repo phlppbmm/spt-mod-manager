@@ -113,7 +113,7 @@ def run_game(directory: Path) -> None:
     behaviour = _start(directory, "game")
     if behaviour["client"] == "prepares-files":
         generated = Path("BepInEx/interop")
-        generated.mkdir()
+        generated.mkdir(exist_ok=True)
         (generated / "Assembly-CSharp.dll").write_bytes(b"generated")
         while not (directory / GAME_GATE).exists():
             time.sleep(_POLL_SECONDS)

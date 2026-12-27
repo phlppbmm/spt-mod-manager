@@ -14,14 +14,21 @@ from typing import Final
 from sptmod.core.errors import ArchiveError
 from sptmod.core.game_dir import (
     BEPINEX_CORE_DIR,
+    DOTNET_DIR,
+    IL2CPP_PROXY_FILE,
+    SPT5_PLUGIN_DIR,
+    SPT5_PREPATCH_FILE,
     SPT_DATA_DIR_NAME,
     SPT_OWN_CLIENT_PATHS,
+    UNITY_LIBS_DIR,
     GameLayout,
     is_game_program_path,
+    is_il2cpp_program_file,
+    is_spt_own_path,
 )
 from sptmod.core.models import Json
 from sptmod.core.sptrelease.client import SptRelease
-from sptmod.core.whitelist import RUNTIME_DIR_NAMES
+from sptmod.core.whitelist import IL2CPP_CORE_FILE, RUNTIME_DIR_NAMES
 
 CLIENT_BUILD_FIELD: Final = "compatibleTarkovVersion"
 
@@ -74,11 +81,29 @@ def same_version_line(left: str, right: str) -> bool:
     return version_key(left)[:2] == version_key(right)[:2]
 
 
+def new_installation_reason(version: str, current: str) -> str:
+    """Return why SPT ``version`` cannot replace the installed ``current``, or ``""``.
+
+    Another major version needs another game client and other mods, so it is
+    never put over an existing installation. A version without a readable major
+    component cannot be judged and has no reason.
+    """
+    majors = {version_key(version)[0], version_key(current)[0]}
+    if len(majors) == 1 or 0 in majors:
+        return ""
+    return (
+        f"SPT {version} needs a new installation. sptmod cannot change your SPT {current} "
+        f"to it, and mods made for SPT {current} do not work there."
+    )
+
+
 def release_files(unpacked: Path, layout: GameLayout) -> list[ReleaseFile]:
     """Return the files of the release below ``unpacked`` that ``layout`` takes.
 
     Only files of the SPT program set are taken; player content, mod settings
-    and anything else a release may ship are left where they are. Releases
+    and anything else a release may ship are left where they are. That goes for
+    the settings in ``BepInEx/config`` too: an update never writes them, so a new
+    installation has to take them from the release on its own. Releases
     name the runtime directory ``SPT_Runtime``, which is rewritten to the
     runtime directory the installation actually uses.
 
@@ -100,14 +125,43 @@ def release_files(unpacked: Path, layout: GameLayout) -> list[ReleaseFile]:
     return files
 
 
+def is_of_other_generation(files: Collection[Path], layout: GameLayout) -> bool:
+    """Return whether ``files`` are an SPT 5 for a folder of SPT 4, or the reverse.
+
+    The names decide, relative to the game directory or to an unpacked release.
+    A single file only SPT 5 has makes it one, so an incomplete SPT 5 counts
+    too. Files that tell nothing belong to no other generation.
+    """
+    if any(is_il2cpp_program_file(file) for file in files):
+        return not layout.is_il2cpp
+    return layout.is_il2cpp and any(is_spt_own_path(file) for file in files)
+
+
+def release_is_of_other_generation(unpacked: Path, layout: GameLayout) -> bool:
+    """Return whether the release below ``unpacked`` needs the game of another SPT than ``layout`` has."""
+    return is_of_other_generation([file.relative_to(unpacked) for file in _tree(unpacked)], layout)
+
+
 def essential_files(layout: GameLayout) -> tuple[Path, ...]:
-    """Return the single files an SPT that has them does not run without."""
+    """Return the single files an SPT does not run without.
+
+    SPT 4 has not shipped all of them in every version; SPT 5 always has.
+    """
+    il2cpp = (
+        IL2CPP_PROXY_FILE,
+        DOTNET_DIR / "coreclr.dll",
+        DOTNET_DIR / "System.Private.CoreLib.dll",
+        IL2CPP_CORE_FILE,
+        SPT5_PLUGIN_DIR / "SPTushonka.Core.dll",
+        SPT5_PREPATCH_FILE,
+    )
     return (
         layout.runtime_dir / "SPT.Server.dll",
         layout.runtime_dir / "SPTarkov.Server.Core.dll",
         layout.spt_data_dir / "database" / "templates" / "items.json",
         Path("winhttp.dll"),
         Path("doorstop_config.ini"),
+        *(il2cpp if layout.is_il2cpp else ()),
     )
 
 
@@ -115,7 +169,9 @@ def missing_parts(files: Collection[Path], layout: GameLayout) -> list[str]:
     """Name what ``files`` lacks to be a whole SPT for the folder of ``layout``.
 
     That is a server executable, SPT's data, the BepInEx runtime and every
-    essential file the game directory has now.
+    essential file the game directory has now. A folder of SPT 5 needs all of
+    them and the zip of Unity libraries, also when it lacks them now: antivirus
+    programs delete some, and applying the release again has to bring them back.
     """
     parts = {
         f"the server program {layout.server_exe.name}": any(
@@ -130,9 +186,13 @@ def missing_parts(files: Collection[Path], layout: GameLayout) -> list[str]:
         **{
             file.as_posix(): file in files
             for file in essential_files(layout)
-            if (layout.root / file).is_file()
+            if layout.is_il2cpp or (layout.root / file).is_file()
         },
     }
+    if layout.is_il2cpp:
+        parts[f"the zip file in {UNITY_LIBS_DIR.as_posix()}"] = any(
+            file.parent == UNITY_LIBS_DIR and file.suffix == ".zip" for file in files
+        )
     return [name for name, present in parts.items() if not present]
 
 
@@ -174,6 +234,8 @@ def installed_program_files(layout: GameLayout) -> list[Path]:
             *_children(root / layout.runtime_dir),
             *_tree(root / layout.spt_data_dir),
             *_tree(root / BEPINEX_CORE_DIR),
+            *(_tree(root / DOTNET_DIR) if layout.is_il2cpp else ()),
+            *_children(root / UNITY_LIBS_DIR),
             *[entry for own in SPT_OWN_CLIENT_PATHS for entry in _tree(root / own)],
         )
     }

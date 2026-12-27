@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Final
 
 from sptmod.core.models import Json
-from sptmod.core.sptrelease.client import SptRelease
+from sptmod.core.sptrelease.client import SptListing, SptMirror, SptRelease
 from sptmod.core.workspace import spt_release_cache_dir
 
 _KEY_LENGTH: Final = 16
@@ -28,10 +28,11 @@ _PART_SUFFIX: Final = ".part"
 
 @dataclass(frozen=True)
 class CachedReleases:
-    """The stored release listing and when it was downloaded."""
+    """The stored release listing, when it was downloaded and whether the mirrors were asked."""
 
     releases: list[SptRelease]
     fetched_at: datetime
+    complete: bool
 
 
 def read_cached_releases(urls: Sequence[str]) -> CachedReleases | None:
@@ -61,11 +62,11 @@ def read_cached_releases(urls: Sequence[str]) -> CachedReleases | None:
     fetched_at = _time(stored.get("fetched_at"))
     if not releases or fetched_at is None:
         return None
-    return CachedReleases(releases=releases, fetched_at=fetched_at)
+    return CachedReleases(releases=releases, fetched_at=fetched_at, complete=stored.get("complete") is True)
 
 
-def write_cached_releases(urls: Sequence[str], releases: Sequence[SptRelease]) -> None:
-    """Store ``releases`` as the listing of the sources ``urls``.
+def write_cached_releases(urls: Sequence[str], listing: SptListing) -> None:
+    """Store ``listing`` as the listing of the sources ``urls``.
 
     The copy is written beside its place, under a name of this process alone,
     and moved over it: a process that ends mid-write leaves the previous copy
@@ -75,7 +76,8 @@ def write_cached_releases(urls: Sequence[str], releases: Sequence[SptRelease]) -
     """
     payload: Json = {
         "fetched_at": datetime.now().astimezone().isoformat(),
-        "releases": [_entry(release) for release in releases],
+        "complete": listing.complete,
+        "releases": [_entry(release) for release in listing.releases],
     }
     with suppress(OSError):
         path = _entry_path(urls)
@@ -100,6 +102,7 @@ def _entry(release: SptRelease) -> Json:
         "download_url": release.download_url,
         "archive_name": release.archive_name,
         "content_length": release.content_length,
+        "mirrors": [{"url": mirror.url, "checksum": mirror.checksum} for mirror in release.mirrors],
     }
 
 
@@ -109,7 +112,8 @@ def _release(item: Json) -> SptRelease | None:
         return None
     version = item.get("version")
     published_at = _time(item.get("published_at"))
-    if not isinstance(version, str) or not version or published_at is None:
+    mirrors = _mirrors(item.get("mirrors", []))
+    if not isinstance(version, str) or not version or published_at is None or mirrors is None:
         return None
     return SptRelease(
         version=version,
@@ -119,7 +123,26 @@ def _release(item: Json) -> SptRelease | None:
         download_url=_text(item.get("download_url")),
         archive_name=_text(item.get("archive_name")),
         content_length=_size(item.get("content_length")),
+        mirrors=mirrors,
     )
+
+
+def _mirrors(value: Json) -> tuple[SptMirror, ...] | None:
+    """Read back the stored mirrors, or return None when one of them is damaged.
+
+    Leaving a damaged one out could leave a mirrored archive without the
+    checksum it has to be checked against.
+    """
+    if not isinstance(value, list):
+        return None
+    mirrors: list[SptMirror] = []
+    for item in value:
+        entry = item if isinstance(item, dict) else {}
+        url, checksum = _text(entry.get("url")), _text(entry.get("checksum"))
+        if not url or not checksum:
+            return None
+        mirrors.append(SptMirror(url, checksum))
+    return tuple(mirrors)
 
 
 def _time(value: Json) -> datetime | None:

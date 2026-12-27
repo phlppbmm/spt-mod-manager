@@ -6,6 +6,7 @@ status. The guard :func:`ensure_installable` and the lock-free
 :func:`take_snapshot` live here too, because both build on :func:`status`.
 """
 
+import os
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -15,6 +16,7 @@ from typing import Final
 from sptmod.core.change import has_lost_head, is_kept_aside
 from sptmod.core.errors import (
     NOT_SET_UP,
+    ConflictError,
     DirtyTreeError,
     GitError,
     OperationInProgressError,
@@ -48,6 +50,7 @@ from sptmod.core.services.common import (
     mods_in,
     owning_mod_dir,
     resolve_mod,
+    spt_parts_in,
 )
 from sptmod.core.services.introduction import files_left_alone
 from sptmod.core.services.removal import mod_folders, remove_leftovers
@@ -344,15 +347,17 @@ def secure_updated_files(repo: Repo, report: StatusReport) -> None:
     Game files come first and the SPT version is read again and stored right
     after them, because an update usually raises it. Program files a repository
     from an older version never tracked are recorded on their own, because
-    recording them is no update.
+    recording them is no update. They come after an update found at the same
+    time: they may be files of the new version, and in the state before it they
+    would pass for the old one.
     """
     if report.game_files_changed:
         first_recorded = _first_recorded(repo, report.game_files_changed)
         updated = [file for file in report.game_files_changed if file not in first_recorded]
-        if first_recorded:
-            repo.commit(PROGRAM_FILES_SNAPSHOT, paths=first_recorded)
         if updated:
             repo.commit(GAME_FILES_SNAPSHOT, paths=updated)
+        if first_recorded:
+            repo.commit(PROGRAM_FILES_SNAPSHOT, paths=first_recorded)
         _store_detected_version(repo)
     if report.modified_mod_settings:
         repo.commit(_MOD_SETTINGS_MESSAGE, paths=report.modified_mod_settings)
@@ -363,8 +368,10 @@ def _first_recorded(repo: Repo, changed: list[Path]) -> list[Path]:
 
     That is the case exactly when the server executable is there and was never
     recorded, or the same for the files new in SPT 5; the rewritten whitelist
-    itself goes with them.
+    itself goes with them. Rewritten on its own, it is no update of SPT either.
     """
+    if changed == [Path(".gitignore")]:
+        return changed
     head = repo.head()
     recorded = repo.tree(head) if head else {}
     programs = (IL2CPP_PROXY_FILE,) if lacks_il2cpp_files(recorded) else detect_layout(repo.path).server_programs
@@ -406,10 +413,17 @@ def ensure_installable(repo: Repo, commits: list[CommitInfo] | None = None) -> l
 
     ``commits`` is the history, when the caller has read it since it took the
     lock. Returns the history as it is afterwards, newest first.
+
+    Raises:
+        ConflictError: an older version switched off a part of SPT.
+        DirtyTreeError: the game folder holds files sptmod does not manage.
+        GameRunningError: the SPT server or client is running.
+        GitError: git failed.
     """
     ensure_game_not_running()
     layout = detect_layout(repo.path)
     commits = read_history(repo) if commits is None else commits
+    _refuse_switched_off_spt(repo, commits)
     repo.write_whitelist(layout)
     if remove_leftovers(repo, layout, commits):
         commits = repo.log()
@@ -422,6 +436,25 @@ def ensure_installable(repo: Repo, commits: list[CommitInfo] | None = None) -> l
     if report.modified_profiles or report.modified_configs:
         take_snapshot(repo.path, "automatic snapshot before changing mods")
     return repo.log()
+
+
+def _refuse_switched_off_spt(repo: Repo, commits: list[CommitInfo]) -> None:
+    """Refuse a folder where a part of SPT adopted as a mod was taken out and is still gone.
+
+    What was recorded there since tells that it came back in between.
+    """
+    for part in spt_parts_in(commits):
+        if part.state in ACTIVE_STATES:
+            continue
+        last = [change for change in repo.changes_in("HEAD", [Path(part.source)]) if change.files][-1:]
+        if any(
+            change.commit.hash == part.commit and not any(os.path.lexists(repo.path / file) for file in change.files)
+            for change in last
+        ):
+            raise ConflictError(
+                "SPT's own plugins are switched off in this folder, so the game cannot work; go back to "
+                "the state at setup or copy them from the SPT release to get them back."
+            )
 
 
 def _store_detected_version(repo: Repo) -> None:

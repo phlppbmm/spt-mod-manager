@@ -4,7 +4,8 @@ Applying a release deletes the program files it does not ship, so an archive
 with an unexpected layout would leave a folder without SPT. Each test publishes
 an archive on the mocked release source and compares the complete folder.
 
-A release may lack only what the folder does not have either. The valid
+A release may lack only what the folder does not have either; SPT 5 is stricter,
+see ``test_spt5_release.py``. The valid
 releases were applied before the check existed, too; those tests guard against
 a check that is too strict.
 """
@@ -21,7 +22,14 @@ from conftest import invoke_rpc
 from fixture_types import MakeArchive
 from fixtures_spt import BUILD, SptReleaseSource
 from game_sequences import Files, capture
-from spt_installation import BOTH_LAYOUTS, SERIES_4_1, Series, build_installation, record_everything
+from spt_installation import (
+    ALL_LAYOUTS,
+    BOTH_LAYOUTS,
+    SERIES_4_1,
+    Series,
+    build_installation,
+    record_everything,
+)
 from sptmod.cli import app
 from sptmod.core import services
 from sptmod.core.errors import ArchiveError
@@ -29,7 +37,7 @@ from sptmod.core.errors import ArchiveError
 type Change = Callable[[Files, Series], Files]
 type Apply = Callable[[Path, str], str]
 
-LAYOUTS = pytest.mark.parametrize("series", BOTH_LAYOUTS)
+LAYOUTS = pytest.mark.parametrize("series", ALL_LAYOUTS)
 
 
 def _without_data(members: Files, series: Series) -> Files:
@@ -167,7 +175,7 @@ def test_the_app_and_the_command_pass_the_refusal_on(
 @pytest.mark.parametrize(
     "absent", [None, *ESSENTIAL], ids=["whole", *(f"never-had-{Path(name).name}" for name in ESSENTIAL)]
 )
-@LAYOUTS
+@pytest.mark.parametrize("series", BOTH_LAYOUTS)
 def test_a_release_with_everything_the_folder_has_still_applies(
     tmp_path: Path,
     spt_release_source: SptReleaseSource,

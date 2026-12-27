@@ -113,8 +113,10 @@ src/sptmod/
       matching.py       which Forge mods an installed mod could be
     sptrelease/
       __init__.py       package docstring only
-      client.py         the ONLY module allowed httpx for the SPT release source
+      client.py         the ONLY module allowed httpx for the SPT release source and SPT's mirrors
       cache.py          the stored release listing (one JSON file per set of sources)
+      listing.py        the stored or freshly read releases; `installable_releases`
+      download.py       `download_release`, `download_mirror_file`: files checked against their checksum
       apply.py          pure path/version logic of a release (include set, stale set,
                         completeness, required client build, version comparison)
   watch.py              process entry for detached game watcher
@@ -244,8 +246,8 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
 - `httpx` only in `core/forge/client.py` (read-only Forge API with throttling),
   `core/sptserver.py` (an SPT server — this machine's or a Fika host's — with a
   self-signed cert and zlib bodies, for SPT 5.0 also its mod files) and `core/sptrelease/client.py` (the SPT
-  release sources on api.github.com, anonymous, one GET each) — one module per remote
-  service. The release *archive* is downloaded through `ForgeClient.stream`,
+  release sources on api.github.com, anonymous, one GET each, and the manifests on SPT's mirrors) — one module per
+  remote service. The release *archive* is downloaded through `ForgeClient.stream`,
   which takes an arbitrary URL, so no fourth module appears.
 - Core raises typed exceptions only; no print/logging outside cli/ and server/.
 - One API contract, four transports: service function ↔ `sptmod rpc <name>`
@@ -281,6 +283,14 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   `GameLayout.is_il2cpp` says so when any of `GameAssembly.dll`,
   `BepInEx/core/BepInEx.Unity.IL2CPP.dll` or `BepInEx/plugins/sptushonka`
   exists (`whitelist.is_il2cpp_dir`). No version number is asked.
+- `SPT_Runtime/user/patchers/<ModGuid>/` holds server prepatchers of mods: one
+  JSON file with enum values each. The server applies every folder there at its
+  start, whether the mod is in `user/mods` or not, and refuses to start on one
+  without exactly one JSON file. In a folder of SPT 5 it is a mod location like
+  `user/mods` (`GameLayout.server_mod_dirs`), so a prepatcher goes and comes with
+  its mod. SPT 4.1 loads them too, but there sptmod leaves the folder alone:
+  files that are there already would count as copied in by hand and block the
+  next operation.
 - 4.x `core.json` has NO `sptVersion` field. Version chain:
   core.json → PE version resource of `SPT.Server.exe` (stdlib reader, 8 MB
   read cap) → stored answer in the game repo's git config key
@@ -295,7 +305,9 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   candidates; they belong to the baseline commit (constant
   `SPT_OWN_CLIENT_PATHS`, the same in every layout). A commit that adopted one
   of them, made by an sptmod that did not know SPT 5, counts as SPT's: the "mod"
-  is not listed (`mods_in`) and owns nothing (`ownership.py`).
+  is not listed (`mods_in`) and owns nothing (`ownership.py`). If that version
+  also switched it off and its files are gone, `ensure_installable` refuses with
+  a `ConflictError` that points to the return to setup.
 
 ## Git layer specifics
 
@@ -316,8 +328,9 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   re-ignore keep caches, logs, certificates, profile backups and `.sptmod-*`
   out. Re-including a directory entry alone tracks nothing, so subdirectories
   no line re-includes stay invisible.
-- A folder of SPT 5 gets five more lines (`WHITELIST_IL2CPP`): `/version.dll`,
-  everything in `/dotnet/`, and the zip directly in `BepInEx/unity-libs/`.
+- A folder of SPT 5 gets seven more lines (`WHITELIST_IL2CPP`): `/version.dll`,
+  everything in `/dotnet/`, the zip directly in `BepInEx/unity-libs/`, and
+  `<runtime>/user/patchers/**` of the mods.
   BepInEx unpacks that zip next to it at the first start; those DLLs, `interop/`,
   `cache/` and the logs stay ignored. The text for SPT 4 is unchanged to the
   byte, so a managed folder gets no new commit, and a player's own `version.dll`
@@ -347,7 +360,8 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   is there and was never recorded, and it is no version change, so the SPT undo
   never selects it. The same goes for a folder of SPT 5 whose BepInEx core was
   recorded without `version.dll` (`lacks_il2cpp_files`): an older sptmod set it
-  up. Untracked files below mod prefixes keep their adopt
+  up. A rewritten `.gitignore` with nothing else to record goes there as well.
+  Untracked files below mod prefixes keep their adopt
   behaviour.
 - Before any git call, `repo.ensure_git_available()` checks that git exists and
   runs (`shutil.which` plus one `git --version` probe, remembered per process;
@@ -391,8 +405,8 @@ change and profile cleanup that writes game files goes through it.
 
 ### Who owns a file
 
-`read_ledger` replays the history up to a commit, oldest first, over the mods
-directory, `BepInEx/plugins`, `BepInEx/patchers` and `BepInEx/config`. Per path
+`read_ledger` replays the history up to a commit, oldest first, over the server
+mod directories, `BepInEx/plugins`, `BepInEx/patchers` and `BepInEx/config`. Per path
 it keeps a stack of layers: the owner, the content last recorded while the layer
 was on top, and the content the mod itself delivered. The top layer is the
 owner. An empty owner stands for content no mod accounts for. Nothing is stored;
@@ -593,7 +607,7 @@ What cannot be recorded:
 - A file outside the mods whose name git cannot record is named in `warnings`.
 - A managed folder that is a link, or that holds a `.git` of its own directly
   (the runtime folder, its `user` or `user/mods`, `BepInEx` and its subfolders,
-  `dotnet` of SPT 5),
+  `dotnet` and `user/patchers` of SPT 5),
   refuses the setup and is named.
 
 `InitResult` carries `pre_existing_mods` (the mods that can be managed), `adopted`
@@ -603,7 +617,9 @@ managed, whatever `adopt` says; one odd mod never ends the setup.
 ### Adoption
 
 `adopt_mod` takes a mod folder or a loose file below the server mods,
-`BepInEx/plugins` or `BepInEx/patchers`. SPT's own client files are no mods. Name,
+`BepInEx/plugins` or `BepInEx/patchers`. A prepatcher of SPT 5 that was put there by
+hand is a mod of its own, named by its folder, like the client half of a server mod.
+SPT's own client files are no mods. Name,
 version and GUID come from `package.json`. What is missing there comes from the folder
 or file name and the main DLL: what its plugin attribute declares goes before the version
 resource, which is often a default. The version is `0.0.0` when nothing names one. Passed values win. A name that an installed or disabled mod
@@ -628,7 +644,9 @@ mods that come back or were changed since, the profiles that change or come back
 (`profiles`) and the profiles that were not there at setup and go
 (`profiles_removed`). A folder an older version set up has no recorded state; the
 plan then gives that as the reason. The files new in SPT 5 stay as they are when an
-sptmod that did not know them recorded the state at setup.
+sptmod that did not know them recorded the state at setup. The same holds for server
+prepatchers that came with no archive; the trailer `Server-Patchers` of the recorded
+state says that the setup looked for them.
 
 The return never refuses because of files sptmod does not manage. It does refuse,
 and the plan says so, while a recorded file that has changed cannot be read, because
@@ -880,11 +898,16 @@ download cache.
   server mods often ship WITHOUT package.json — metadata then falls back to
   `--name`/`--version` overrides or the plan entry's version.
 - `BepInEx/patchers/` is a recognized client anchor besides `plugins/`.
+- `user/patchers` with a trusted prefix is a server anchor for a folder of SPT 5
+  only (`find_anchor(has_server_patchers=)`). For SPT 4 it is passed over: the
+  rest of the archive is installed, and one with nothing else is refused.
+- Files outside every anchor, such as a program in the archive root, are not
+  installed and not mentioned.
 - A hybrid archive must anchor both halves or fail — never silently install
   the client half only.
 - Files below `BepInEx/config` are no mod files; `ArchiveLayout.settings` lists them
   for the warning of the install.
-- Canonical internal target is `SPT/user/mods`; services translate it to the
+- Canonical internal targets are `SPT/user/mods` and `SPT/user/patchers`; services translate them to the
   detected runtime dir on copy (`for_game_layout` in services/common.py).
 - Extraction: traversal-validated member names for all formats; encrypted
   archives raise typed `ArchiveError`; rar via rarfile with the bsdtar
@@ -1876,12 +1899,32 @@ Tarkov build is parsed from the release name (`SPT 4.1.2 (40743)`); when a name 
 inconsistent across versions. Two sources were rejected. The Forge's `/spt/versions` does list every 4.x in one
 page, but it mirrors the release metadata rather than hosting the releases; the download URLs, sizes and publication
 dates come from the GitHub release APIs, so those are read directly. The installer feed `release.json` describes only
-the newest release.
+the newest release of each line, so it cannot be the list; it only completes it, as described next.
+
+**SPT's mirrors.** GitHub lists 5.0.0 without an asset; the archive is only on SPT's mirrors. For a listed release
+without an asset, `release.json` on `patcher`, `mirror` and `si.sp-tushonka.com` (asked in this order until one
+answers) supplies the addresses and the checksum. It names only the line (`5.0`), so the version is taken from the file
+name (`SPT-5.0.0-48982-6f2bddd.7z`). Releases with an asset keep it, versions GitHub does not list are ignored, and when
+every listed release has an asset the mirrors are not asked. Only `https` addresses with a usable checksum count: `Sha256`
+(hex) first, then `Hash` (base64 MD5, all that 5.0.0 has). The MD5 proves a whole download; that it is SPT's rests on
+HTTPS. The manifest names no size, so a `HEAD` request asks the mirrors for it; an unknown size stays `None`. Nothing
+here can fail the list: with all mirrors down those releases just have no download, and a silent host costs at most
+10 seconds. `SptReleaseClient.manifest(name)` reads any manifest of these hosts (`mirrors.json` too), up to 4 MiB.
+
+A refresh while no mirror answers keeps the downloads the stored listing knew.
+
+**For other parts of the core:** `listing.installable_releases()` returns every published release with a download
+(version, client build, size, addresses, checksum), and `download.download_release(release, progress)` returns its checked
+archive. The latter is what `apply_spt_release` uses. `download.download_mirror_file(MirrorFile(...), target, progress)`
+puts any other file of the mirrors at a path of the caller's choice, outside the download cache. Both work in the same
+way: a file is hashed while it is read, takes its final place only with the right checksum, and is continued after a
+stop. With checksums per chunk only the damaged chunks are fetched again by `Range`, up to three times per address. A
+server that ignores `Range` sends the whole file, which repairs all of them at once.
 
 **The stored release listing.** `core/sptrelease/cache.py` keeps the last listing as one JSON file in the user's
 cache directory (`platformdirs.user_cache_path("sptmod")/spt-releases/<key>.json`, so `XDG_CACHE_HOME` relocates it
-like every other cache), named by a hash of the configured source URLs: a mirror named by `SPTMOD_SPT_RELEASE_URL`
-neither reads nor overwrites what the default sources answered. There is **no expiry**. `list_spt_releases` serves
+like every other cache), named by a hash of the configured source URLs and mirror hosts: a mirror named by
+`SPTMOD_SPT_RELEASE_URL` neither reads nor overwrites what the default sources answered. There is **no expiry**. `list_spt_releases` serves
 the stored listing and asks the sources nothing; only `refresh=True` fetches, and a successful fetch replaces the
 stored copy. That is what makes one app run cost one fetch: the shell asks for the refresh at startup, every view
 opened afterwards is served from the frontend view cache or, failing that, from this file, and the "Check for new
@@ -1905,31 +1948,49 @@ confirmation — over an *empty* list, not over `source_ok`, so a listing downlo
 other; an empty list that nothing failed for (the installed series has no published release) is refused with
 `cli/spt.py:NO_RELEASES` instead of an empty reason. And a version the *stored* listing does not know is looked for at the source once before it is called
 unpublished, so a release published after the listing was downloaded installs without anyone knowing to refresh
-first; if that look-up fails too, the raised message is the source failure plus the date of the listing, never
+first. A version the stored listing knows without a download is looked for in the same way, because the mirrors may have
+been down when it was stored. If that look-up fails too, the raised message is the source failure plus the date of the listing, never
 "there is no such version". "There is no published SPT x" is therefore only ever said after the source itself was
 asked.
 
-**Almost no release keeps its asset** — an asset survives only on the newest patch of a line at the time its
+**Almost no release keeps its asset on GitHub** — an asset survives only on the newest patch of a line at the time its
 repository stopped publishing that line (verified: 4 of the 86 merged releases have one; the 4.1 line has two,
 4.1.2 from `sp-tarkov/build` and 4.1.5 from `SP-Tushonka/build`, plus 4.0.13 and 3.11.4; the mirror URLs in older
 release bodies answer 404). `list_spt_releases` therefore reports every release of the installed series with a
 `downloadable` flag, and the history undo — not a download — is the primary downgrade path. The UI and the CLI say
 so instead of promising more.
 
+**Another major version is never put in place.** A new major version needs another game client and other mods, so
+`sptrelease/apply.py:new_installation_reason(version, current)` refuses it in both directions, and nothing overrides
+that. It is the one rule: `apply_spt_release` raises its text as `SptReleaseUnavailableError` (step 2 below), the CLI
+asks it before any prompt, and `list_spt_releases` carries it per release as `new_installation_reason`, which is all
+the UI looks at. Releases of a *newer* major version are listed beside the installed series; older ones are not.
+`latest` stays the newest release without a reason, so a new major version never hides an update of the installed line.
+With an unreadable installed version there is nothing to compare, so no release carries a reason and only the build and
+mod checks stand in the way. The undo is not affected.
+
 **Applying a release** (`services.apply_spt_release`, one function for update and downgrade):
 
 1. `detect_layout`, `Repo`, `ensure_installable` — the usual auto-snapshot of profiles, mod settings and changed game
    files, so there is a state to return to.
-2. Resolve the version against the release list. Unknown version, a version of another SPT series than the installed
+2. Resolve the version against the release list. Another major version raises `SptReleaseUnavailableError` saying that
+   it needs a new installation. Unknown version, a version of another SPT series than the installed
    one (a series change means the other runtime directory, which only the official installer does) and a version
-   without a published download all raise `SptReleaseUnavailableError` pointing at `https://sp-mod.com/installer`.
+   without a published download all raise `SptReleaseUnavailableError` pointing at `https://sp-mod.com/installer`. When
+   no mirror answered, whether there is a download is unknown, and the message says that instead.
 3. **Mod check, before anything is downloaded.** The installed mods are judged against the resolved version (see
    "Judging the installed mods"); when any of them is incompatible, `SptModsIncompatibleError` names them and the
    change stops, unless the keyword-only `allow_incompatible_mods=True` says to go ahead. The guard sits after the
    resolution, so the refusals of step 2 keep their precedence and wording, and before the download, so a refused
    change costs no bandwidth.
-4. Download through the existing cache (`forge/download.download_cached`) with the key `spt-<version>`; the key is
-   non-numeric, so it cannot collide with the numeric Forge version ids. Size verification is the cache's usual one.
+4. Download (`sptrelease/download.download_release`) through the existing cache with the key
+   `spt-<version>-<checksum>`, or `spt-<version>` without a checksum; both are non-numeric, so they cannot collide with
+   the numeric Forge version ids. The archive is compared with its checksum before it joins the cache, and again when it
+   is taken from there; for a GitHub asset that is its `digest`, and one without
+   a digest is checked by its size as before. An address that is unreachable or has another file leads to the next. A
+   continued part may stem from a wrong file, so when the result does not fit, the same address is asked once more for
+   the whole file. If no address has the right file, the change is refused and nothing is kept or changed. What the
+   progress callback raises stops the download, comes out unchanged and leaves the part for the next call.
 5. Extract into the staging area. py7zr stays the primary backend; SPT release archives are LZMA2 + BCJ2, which py7zr
    does not implement, so `archive._extract_7z` falls back to libarchive-c on
    `UnsupportedCompressionMethodError`. Member names are validated in a first read pass before extraction, as for
@@ -1947,8 +2008,16 @@ so instead of promising more.
    `SPT_Data/database/templates/items.json`, `winhttp.dll` and `doorstop_config.ini`. None of these files may be empty,
    and two runtime directories that map to the same place are refused. A wrapper folder is refused, not unwrapped. The
    `ArchiveError` names what is missing.
+   The folder decides, not the release: when `GameLayout.is_il2cpp` says SPT 5, all of these files are required whether
+   or not the folder has them, and so are `version.dll`, `dotnet/coreclr.dll`, `dotnet/System.Private.CoreLib.dll`,
+   `BepInEx/core/BepInEx.Unity.IL2CPP.dll`, a zip in `BepInEx/unity-libs/`, `plugins/sptushonka/SPTushonka.Core.dll` and
+   `patchers/sptushonka-prepatch.dll`. Antivirus programs delete some of them, and applying the installed release again
+   brings them back. `SPT_Data/checks.dat` is not read: it lists 489 of the 2,603 files there, and its hashes need a new
+   dependency. Before step 6, a release of SPT 5 for a folder of SPT 4 and the reverse are refused by the names of their
+   files (`is_of_other_generation`), so also when no installed version can be read.
 8. Under the game lock: `ensure_installable` again, then one switch deletes the program files the release no longer
-   ships and puts the include set in place, with the release's `SPT_Runtime/` prefix rewritten to the layout's runtime
+   ships (in SPT 5 also in `dotnet/`, the zip in `BepInEx/unity-libs/` and leftovers of SPT 4's client files) and puts the
+   include set in place, with the release's `SPT_Runtime/` prefix rewritten to the layout's runtime
    directory. Everything lands in **one** commit `spt: <version>` — no trailers, so the touched paths stay unowned by any
    mod and later changes to them classify as `game_files_changed`. Afterwards `sptmod.sptversion` is resolved again from
    the freshly written `SPT.Server.exe` and stored.
@@ -1987,7 +2056,10 @@ The undo refuses with a `GitError` and changes nothing when:
 - there is no such change, or the state before it holds no server program, as in a folder set up before program files
   were tracked: "There is no SPT version change to undo.";
 - the state before it is no complete SPT by the rule of step 7 (a server program, `SPT_Data`, `BepInEx/core` and the
-  named files the game folder has now). The message names what is missing;
+  named files the game folder has now, or all of SPT 5). The message names what is missing. An SPT 5 set up by an
+  sptmod that did not know it has no recorded `version.dll` and `dotnet/`. The next operation records them, after an
+  update found at the same time, so they never pass for files of the version before it;
+- it leads from SPT 5 to SPT 4 or the reverse, because the game itself is another one;
 - other SPT files changed separately from it, so the versions would be mixed. That is a `snapshot: game files updated`
   without a server program, recorded after the change or within a day before it. For a `spt:` change only later ones
   count, because sptmod wrote the whole program set. `SPT_Data/configs/**`, the JSON files directly in the runtime
@@ -2009,7 +2081,9 @@ belong to nobody are reported only by the undo itself.
 **What a version change never touches:** player profiles and everything else under `<runtime>/user/`,
 `BepInEx/config/**` (BepInEx and mod settings), and every plugin or patcher that is not SPT's own. These are
 structurally outside `is_game_program_path`, so they are neither written nor deleted nor part of the commit; a
-release that shipped such a file would have it dropped silently. The four loader files in the game root are matched by
+release that shipped such a file would have it dropped silently. SPT 5.0.0 ships two, `BepInEx/config/BepInEx.cfg` and
+`com.bepis.bepinex.configurationmanager.cfg`: an update never writes them, but a new installation needs them from the
+release, and `release_files` does not return them. The four loader files in the game root are matched by
 name, case-sensitively, exactly as git applies the whitelist patterns.
 
 **The mods are looked at twice, over two different questions.** Beforehand the service answers whether a mod has any
@@ -2049,7 +2123,8 @@ codes `SPT_RELEASE_UNAVAILABLE` (503 in prose), `CLIENT_BUILD_MISMATCH` (409) an
 **UI:** the Settings page gains an "SPT version" section (installed version, installed EFT build, a "Check for new
 versions" button that is the only refetch inside an app run, the releases of the line with their required build,
 date and state, per row an Update / "Go back to this version" button disabled with a reason when there is no
-download, and "Undo the last SPT change"). The installed version and the EFT build are rendered from the response
+download or when the release needs a new installation, that reason also standing next to the button, and
+"Undo the last SPT change"). The installed version and the EFT build are rendered from the response
 whatever `source_ok` says, because they are read from the game folder and not from the network, and a response with
 `source_ok=false` shows its `notice` as a warning above the table instead of blanking the panel; `sptError` stays
 reserved for a call that genuinely failed. The page reads `list_spt_releases` through `frontend/src/lib/viewcache.ts`
@@ -2070,8 +2145,9 @@ available one is there, and the text names the versions and the date. Only a loo
 and the dialog says so. The logic behind all of it (`needsModCheck`, `modCheckView`, `undoView`, `confirmBlocked`)
 sits in `frontend/src/lib/spt.ts`, under the 100% `src/lib` coverage gate. The app shell
 (`src/routes/+layout.svelte`) shows a dismissible startup banner when the newest release of the line is above the
-installed version; the dismissal is stored in `localStorage` under `sptmod.dismissedSptRelease` as the version
-string, so a later release shows the banner again. A failing release list keeps the shell quiet — only the Settings
+installed version, and when a new major version is out, saying that it needs a new installation; the dismissal is
+stored in `localStorage` under `sptmod.dismissedSptRelease` as the announced version strings, separated by a space, so
+a later release shows the banner again. A failing release list keeps the shell quiet — only the Settings
 page reports it. The shell's startup check is the one call that passes `refresh: true`, and it stores its answer in
 the view cache, which is what makes the mods view and Settings share that single fetch.
 
@@ -2136,8 +2212,8 @@ not read from a live install — the first live run should confirm it.
   list, Import a mod list, Catalog cache (two actions: clear cache alone, or
   clear cache + remove downloaded mod files) and Updates. A left sub-nav links
   the sections by hash; the active entry follows `page.url.hash`. The SPT
-  version section lists the releases of the installed line with the required
-  Escape from Tarkov build and applies or undoes one (see "Updating SPT"); the
+  version section lists the releases of the installed line and of newer major
+  versions with the required Escape from Tarkov build and applies or undoes one (see "Updating SPT"); the
   app shell carries the dismissible startup notice when a newer release exists.
   The Game directory section offers "Go back to the state at setup". Its dialog
   looks the plan up again and names the mods and profiles that go, change and come
@@ -2395,8 +2471,8 @@ there lists what is implemented and what is not. What exists:
   is a radio because chips are ANDed; the Compatibility pill shows the SPT
   version as its label when one is known. It offers the installed version
   first, then one option per installable release (`installableVersions` over
-  the `list_spt_releases` answer, downloadable ones, newest first, the
-  installed one left out), then "All versions"; a version option carries
+  the `list_spt_releases` answer, downloadable ones that need no
+  new installation, newest first, the installed one left out), then "All versions"; a version option carries
   that version in the filter, which `ModsView` hands to `browse_catalog` so
   the backend judges the rows, the compatibility chip and the counts against
   it. An unreachable release source leaves the pill with the two options it
@@ -2622,6 +2698,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   status, the whole file tree and the mod list after each step. It must not
   import `sptmod` or anything from `tests/`: the Rust port has to run it
   unchanged. CI runs it against the source CLI and against the frozen sidecar.
+  Its games have the layouts of SPT 4.0, 4.1 and 5.0; the last one as it is after the
+  first start (`blackbox/test_spt5.py` holds what only SPT 5 has).
   A scenario for an open bug is a strict xfail naming its bead
   (`blackbox/known_bugs.py`); whoever fixes the bug removes the marker.
   Two scenarios run stubs under SPT's real process names for a few seconds, so a
@@ -2639,6 +2717,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `_apply.py`, `_refusals.py` and `_revert.py` (list/apply/undo, include and
   exclude set, stale deletion, build check, re-apply without a commit),
   `tests/test_spt_release_check.py` (incomplete releases),
+  `tests/test_spt_release_mirrors.py` (releases on SPT's mirrors, checksums, continued downloads),
+  `tests/test_spt_mirror_files.py` (any file of the mirrors, repair of single chunks),
   `tests/test_spt_undo_targets.py`, `tests/test_spt_undo_refusals.py` and
   `tests/test_spt_second_look.py` (what an undo takes back and refuses),
   `tests/test_cli_spt.py` (`sptmod spt
@@ -2664,7 +2744,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
 | Variable | Effect |
 |---|---|
 | `SPTMOD_FORGE_URL` | Forge API base URL (mirrors/testing) |
-| `SPTMOD_SPT_RELEASE_URL` | SPT release list endpoint (mirrors/testing); keys its own stored listing |
+| `SPTMOD_SPT_RELEASE_URL` | SPT release list endpoint (mirrors/testing); keys its own stored listing. SPT's mirrors are then not asked |
+| `SPTMOD_SPT_MIRROR_URL` | replaces SPT's mirror hosts with one: the address `release.json` lies below, e.g. `http://localhost:8000`; plain `http` download addresses are accepted then |
 | `SPTMOD_CLI` | path to `sptmod` binary (Tauri RPC driver); wins over the bundled sidecar |
 | `SPTMOD_DOWNLOAD_CACHE_MAX_GB` | cap for the download cache (default 20, fractional allowed, non-finite/invalid/≤0 falls back) |
 | `SPTMOD_PROCESS_SCAN` | `off` switches both scans of the process table for SPT off; inherited by children |

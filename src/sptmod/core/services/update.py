@@ -517,7 +517,9 @@ def _apply_update(
             extract(archive, unpacked)
 
             report_step(reporter, InstallStep.ANCHOR, "searching the mod anchor")
-            layout = for_game_layout(find_anchor(unpacked), game_layout)
+            layout = for_game_layout(
+                find_anchor(unpacked, has_server_patchers=game_layout.is_il2cpp), game_layout
+            )
 
         report_step(reporter, InstallStep.METADATA, "reading the mod metadata")
         meta = read_meta(
@@ -584,7 +586,7 @@ def _parts(
 ) -> list[_Part]:
     """Share the files ``shipped`` between ``mod``, which comes first, and the other half of it.
 
-    The server half gets what is below the server mods folder and the client
+    The server half gets what is below the folders of server mods and the client
     half the rest. A disabled half gets nothing, and its files are left out.
     """
     others = [
@@ -600,7 +602,7 @@ def _parts(
             {
                 file: entry
                 for file, entry in shipped.items()
-                if file.is_relative_to(layout.mods_dir) == (half.mod_type == ModType.SERVER)
+                if any(map(file.is_relative_to, layout.server_mod_dirs)) == (half.mod_type == ModType.SERVER)
             },
         )
         for half in (mod, others[0])

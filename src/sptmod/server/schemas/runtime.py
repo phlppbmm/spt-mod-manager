@@ -151,7 +151,11 @@ class ListSptReleasesRequest(CoreModel):
 
 
 class SptReleaseInfo(CoreModel):
-    """One published SPT release, seen from the installed one."""
+    """One published SPT release, seen from the installed one.
+
+    ``new_installation_reason`` says why the installation cannot change to a
+    release of another major version, and is empty for every other release.
+    """
 
     version: str
     client_build: str
@@ -161,6 +165,7 @@ class SptReleaseInfo(CoreModel):
     content_length: int | None
     installed: bool
     newer: bool
+    new_installation_reason: str
 
 
 class SptReleaseList(CoreModel):

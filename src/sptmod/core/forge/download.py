@@ -85,7 +85,7 @@ def _percent(downloaded: int, total: int | None) -> int:
     return min(100, round(downloaded * 100 / total))
 
 
-def _range_total(header: str | None, offset: int) -> int | None:
+def range_total(header: str | None, offset: int) -> int | None:
     """Return the full size a ``Content-Range`` reports for a resumed download.
 
     Yields None when the header is missing, unreadable, of unknown size or
@@ -255,7 +255,7 @@ def download_cached(
         return cached
     state = cache.claim(key, expected_length, url, cache_dir)
     try:
-        name, downloaded = _fetch(client, url, state, progress, expected_length)
+        name, downloaded = fetch_rest(client, url, state, progress, expected_length)
         try:
             _verify(name, downloaded, expected_length)
         except ArchiveError:
@@ -294,14 +294,18 @@ def _is_disk_full(error: ArchiveError) -> bool:
     return False
 
 
-def _fetch(
+def fetch_rest(
     client: ForgeClient,
     url: str,
     state: cache.PartState,
     progress: Progress | None,
     expected_length: int | None,
 ) -> tuple[str, int]:
-    """Fill the work file of ``state`` with the archive behind ``url``."""
+    """Fill the work file of ``state`` with the file behind ``url``, continuing at its offset if possible.
+
+    Returns:
+        The file name the server gave and the number of bytes the file has now.
+    """
     if state.offset > 0:
         expected = (
             expected_length if expected_length is not None else (state.expected_length)
@@ -336,7 +340,7 @@ def _continue(
                 return _pump(
                     response, sink, url, progress, 0, _total_bytes(response.headers)
                 )
-        total = _range_total(response.headers.get("Content-Range"), state.offset)
+        total = range_total(response.headers.get("Content-Range"), state.offset)
         if total is None or (expected is not None and total != expected):
             return None
         with state.work.open("r+b") as sink:

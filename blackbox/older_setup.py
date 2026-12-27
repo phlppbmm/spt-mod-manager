@@ -118,6 +118,43 @@ def record_untracked_programs(sptmod: Sptmod) -> None:
         raise HarnessError(f"the commit is not the one an older sptmod made; it adds {added}")
 
 
+# How an sptmod before SPT 5.0 took the client files of SPT for mods.
+SPT_AS_MODS = {
+    "sptushonka": "BepInEx/plugins/sptushonka",
+    "sptushonka-prepatch": "BepInEx/patchers/sptushonka-prepatch.dll",
+}
+
+
+def set_up_unaware_of_spt5(sptmod: Sptmod) -> None:
+    """Set up the unmodded SPT 5 game of ``sptmod`` the way versions before SPT 5.0 did, adopting all they found.
+
+    They recorded the state at setup, but not the files new in SPT 5, and took
+    SPT's own client files for mods.
+
+    Raises:
+        HarnessError: git failed.
+    """
+    set_up(sptmod, _WIDENED)
+    _git(sptmod, "rm", "--quiet", "--cached", ".gitignore")
+    tree = _git(sptmod, "write-tree").strip()
+    state = _git(sptmod, "commit-tree", tree, "-m", "setup: state of the game folder\n\nSpt-Version: 5.0.0")
+    _git(sptmod, "update-ref", "refs/sptmod/introduction", state.strip())
+    _git(sptmod, "add", ".gitignore")
+    _git(sptmod, "rm", "--quiet", "--cached", "-r", *SPT_AS_MODS.values())
+    _git(sptmod, "commit", "--quiet", "--amend", "--no-edit")
+    for name, place in SPT_AS_MODS.items():
+        _git(sptmod, "add", place)
+        trailers = {
+            "Mod": name,
+            "Mod-Version": "5.0.0",
+            "Mod-Type": "client",
+            "Mod-State": "installed",
+            "Mod-Source": place,
+        }
+        body = "\n".join(f"{key}: {value}" for key, value in trailers.items())
+        _git(sptmod, "commit", "--quiet", "--message", f"mod: {name} 5.0.0\n\n{body}\n")
+
+
 def _track(sptmod: Sptmod, version: OlderVersion) -> None:
     whitelist = version.whitelist.replace("{runtime}", sptmod.game.layout.runtime)
     sptmod.game.path(".gitignore").write_text(whitelist, encoding="utf-8")

@@ -20,7 +20,7 @@ part of it. This does not replace your own backup.
   `.gitignore` that includes `<runtime>/user/mods/**`,
   `<runtime>/user/profiles/*.json`, `BepInEx/plugins/**`, `BepInEx/config/**`,
   and `BepInEx/patchers/**` (where `<runtime>` is detected per game version:
-  `SPT_Runtime/` for 4.1+ or `SPT/` for 4.0).
+  `SPT_Runtime/` for 4.1+ or `SPT/` for 4.0), and for SPT 5 `<runtime>/user/patchers/**`.
 - **Every install can be taken back.** Each mod is one commit with `Mod-*` trailers. Removing or
   disabling a mod deletes every file it owns, whichever of its versions brought it, and enabling
   it again puts the last active version back, edited settings included. Nothing is moved into a
@@ -223,8 +223,8 @@ cache resets and game directory switches.
 | `sptmod sync [--full]` | Refresh the local Forge catalog cache. |
 | `sptmod search QUERY [--compatible]` | Search the cached catalog. |
 | `sptmod browse [--installed\|--available\|--all] [--compatible]` | List the cached catalog with the installed state. |
-| `sptmod spt list` | List the SPT versions the game directory can change to, with the installed Escape from Tarkov build. |
-| `sptmod spt update VERSION [--yes]` | Change the game directory to a newer SPT version. |
+| `sptmod spt list` | List the SPT versions the game directory can change to, with the installed Escape from Tarkov build. A newer major version is listed as `new installation`. |
+| `sptmod spt update VERSION [--yes]` | Change the game directory to a newer SPT version. Another major version is refused, because it needs a new installation. |
 | `sptmod spt downgrade [VERSION] [--yes]` | Go back to an older SPT version, or undo the last SPT change when VERSION is omitted. The undo says what it takes back and is refused when it would not leave a complete SPT. |
 | `sptmod version` | Print the version. |
 

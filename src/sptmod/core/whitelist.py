@@ -58,13 +58,16 @@ BepInEx/*
 """
 # Follows the lines above in a folder of SPT 5: the second proxy DLL, the .NET
 # runtime and the zip of Unity libraries. BepInEx unpacks that zip next to it at
-# the first start, so nothing else in "unity-libs/" is part of the release.
+# the first start, so nothing else in "unity-libs/" is part of the release. The
+# last two lines are for mods: the server prepatchers they come with.
 WHITELIST_IL2CPP: Final = """\
 !/version.dll
 !/dotnet/
 !/dotnet/**
 !BepInEx/unity-libs/
 !BepInEx/unity-libs/*.zip
+!{runtime_dir_name}/user/patchers/
+!{runtime_dir_name}/user/patchers/**
 """
 
 

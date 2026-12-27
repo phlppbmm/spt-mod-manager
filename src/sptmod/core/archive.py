@@ -18,7 +18,9 @@ import rarfile
 from sptmod.core.errors import ArchiveError
 from sptmod.core.models import ModType
 
+CANONICAL_RUNTIME_DIR: Final = Path("SPT")
 SERVER_MODS_TARGET: Final = Path("SPT/user/mods")
+SERVER_PATCHERS_TARGET: Final = Path("SPT/user/patchers")
 CLIENT_PLUGINS_TARGET: Final = Path("BepInEx/plugins")
 CLIENT_PATCHERS_TARGET: Final = Path("BepInEx/patchers")
 CLIENT_CONFIG_TARGET: Final = Path("BepInEx/config")
@@ -257,7 +259,7 @@ def _extract_rar(archive_path: Path, dest_temp: Path) -> None:
         ) from exc
 
 
-def find_anchor(extracted_root: Path) -> ArchiveLayout:
+def find_anchor(extracted_root: Path, *, has_server_patchers: bool = False) -> ArchiveLayout:
     """Locate the mod trees below ``extracted_root`` and map them to the game dir.
 
     Searches for anchors at any depth: trusted anchors carry their game-dir
@@ -272,13 +274,17 @@ def find_anchor(extracted_root: Path) -> ArchiveLayout:
     result type is ``server`` or ``client`` accordingly. Trusted anchors take
     precedence over bare anchors of the same kind.
 
+    ``has_server_patchers`` also recognizes ``SPT/user/patchers`` and
+    ``SPT_Runtime/user/patchers``, as a part of the server mod; there is no
+    bare form. Without it such a folder is passed over like any other content.
+
     Raises:
         ArchiveError: no anchor was found, or the anchored trees hold no file
             at all. The no-anchor message lists the first 30 archive entries
             (or fewer if the archive is smaller); if there are more, it
             reports the count.
     """
-    server_mappings, client_mappings = _find_anchors(extracted_root)
+    server_mappings, client_mappings = _find_anchors(extracted_root, has_server_patchers=has_server_patchers)
     if not server_mappings and not client_mappings:
         raise ArchiveError(_no_anchor_message(extracted_root))
 
@@ -323,7 +329,7 @@ def mod_files_in(source: Path) -> list[Path]:
 
 
 def _find_anchors(
-    extracted_root: Path,
+    extracted_root: Path, *, has_server_patchers: bool
 ) -> tuple[list[AnchorMapping], list[AnchorMapping]]:
     trusted: dict[_AnchorKind, list[AnchorMapping]] = {"server": [], "client": []}
     bare: dict[_AnchorKind, list[AnchorMapping]] = {"server": [], "client": []}
@@ -333,7 +339,7 @@ def _find_anchors(
         for child in sorted(directory.iterdir()):
             if not child.is_dir():
                 continue
-            match = _anchor_match(child.relative_to(extracted_root).parts)
+            match = _anchor_match(child.relative_to(extracted_root).parts, has_server_patchers=has_server_patchers)
             if match is None:
                 pending.append(child)
                 continue
@@ -354,11 +360,15 @@ def _find_anchors(
     )
 
 
-def _anchor_match(parts: tuple[str, ...]) -> tuple[_AnchorKind, Path, bool] | None:
+def _anchor_match(
+    parts: tuple[str, ...], *, has_server_patchers: bool
+) -> tuple[_AnchorKind, Path, bool] | None:
     lowered = tuple(part.lower() for part in parts)
+    is_trusted = len(lowered) >= 3 and lowered[-3] in _TRUSTED_SERVER_PREFIXES
     if lowered[-2:] == ("user", "mods"):
-        trusted = len(lowered) >= 3 and lowered[-3] in _TRUSTED_SERVER_PREFIXES
-        return "server", SERVER_MODS_TARGET, trusted
+        return "server", SERVER_MODS_TARGET, is_trusted
+    if has_server_patchers and is_trusted and lowered[-2:] == ("user", "patchers"):
+        return "server", SERVER_PATCHERS_TARGET, True
     if lowered[-2:] == ("bepinex", "patchers"):
         return "client", CLIENT_PATCHERS_TARGET, True
     if lowered[-2:] == ("bepinex", "plugins"):

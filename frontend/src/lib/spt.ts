@@ -81,6 +81,9 @@ export function canApply(release: SptReleaseInfo, current: string): ApplyCheck {
 	if (releaseState(release, current) === 'installed') {
 		return { ok: false, reason: `SPT ${release.version} is already installed.` };
 	}
+	if (release.new_installation_reason !== '') {
+		return { ok: false, reason: release.new_installation_reason };
+	}
 	if (!release.downloadable) {
 		return {
 			ok: false,
@@ -90,17 +93,39 @@ export function canApply(release: SptReleaseInfo, current: string): ApplyCheck {
 	return { ok: true, reason: '' };
 }
 
-export function noticeFor(list: SptReleaseList, dismissedVersion: string | null): string | null {
-	if (list.latest === '' || list.current_version === '') {
-		return null;
+/**
+ * What the shell announces, by version: the newest release the installation can
+ * change to, and the newest one that needs a new installation.
+ */
+function announcements(list: SptReleaseList): Map<string, string> {
+	const found = new Map<string, string>();
+	if (list.current_version === '') {
+		return found;
 	}
-	if (compareVersions(list.latest, list.current_version) <= 0) {
-		return null;
+	if (list.latest !== '' && compareVersions(list.latest, list.current_version) > 0) {
+		found.set(list.latest, `SPT ${list.latest} is out. You are on ${list.current_version}.`);
 	}
-	if (dismissedVersion === list.latest) {
-		return null;
+	const separate = list.releases.find((release) => release.new_installation_reason !== '');
+	if (separate !== undefined) {
+		found.set(
+			separate.version,
+			`SPT ${separate.version} is out. ${separate.new_installation_reason}`
+		);
 	}
-	return `SPT ${list.latest} is out. You are on ${list.current_version}.`;
+	return found;
+}
+
+/** The versions `noticeFor` announces, in the form a dismissal remembers them. */
+export function announcedVersions(list: SptReleaseList): string {
+	return [...announcements(list).keys()].join(' ');
+}
+
+export function noticeFor(list: SptReleaseList, dismissedVersions: string | null): string | null {
+	const dismissed = (dismissedVersions ?? '').split(' ');
+	const texts = [...announcements(list)]
+		.filter(([version]) => !dismissed.includes(version))
+		.map(([, text]) => text);
+	return texts.length === 0 ? null : texts.join(' ');
 }
 
 export function confirmationFor(

@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from blackbox.layouts import ARCHIVE_SERVER_ROOT, PLUGINS_ROOT, Layout
+from blackbox.layouts import ARCHIVE_PREPATCHER_ROOT, ARCHIVE_SERVER_ROOT, PLUGINS_ROOT, Layout
 
 _PROGRAM_MAGIC = (b"\x7fELF", b"#!")
 _ARCHIVE_DATE = (2025, 6, 1, 12, 0, 0)
@@ -60,7 +60,9 @@ class ModBuild:
 
     def installed(self, layout: Layout) -> dict[str, bytes]:
         """Return the files keyed by their path in a game folder of ``layout``."""
-        return {layout.installed_path(path): content for path, content in self.files.items()}
+        return {
+            layout.installed_path(path): content for path, content in self.files.items() if layout.installs(path)
+        }
 
     def programs(self, layout: Layout) -> set[str]:
         """Return the installed paths Linux has to be able to run.
@@ -70,6 +72,10 @@ class ModBuild:
         naming its interpreter.
         """
         return {path for path, content in self.installed(layout).items() if content.startswith(_PROGRAM_MAGIC)}
+
+    def with_prepatcher(self, guid: str, enums: bytes = b'[{"Enum": "Traders", "Name": "Acme"}]\n') -> "ModBuild":
+        """Return this build with a server prepatcher for the mod GUID ``guid`` as well."""
+        return replace(self, payload={**self.payload, f"{ARCHIVE_PREPATCHER_ROOT}/{guid}/enums.json": enums})
 
     def evolve(
         self, version: str, *, write: Mapping[str, bytes] | None = None, drop: Iterable[str] = ()

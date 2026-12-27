@@ -1,8 +1,8 @@
 """The typer apps, consoles, exit codes and helpers every command group shares.
 
 This module is the hub of the ``sptmod.cli`` package: it imports nothing from
-its siblings, they all import from it. ``spt_app``, ``local_app`` and ``new_app``
-are created here rather than in the modules of their commands because ``app.add_typer`` needs them.
+its siblings, they all import from it. ``spt_app``, ``local_app``, ``new_app``
+and ``move_app`` are created here rather than in the modules of their commands because ``app.add_typer`` needs them.
 """
 
 from collections.abc import Generator, Sequence
@@ -52,6 +52,8 @@ local_app = typer.Typer(help="Mods you build in a folder of your own.")
 app.add_typer(local_app, name="local")
 new_app = typer.Typer(help="Create a new SPT installation from your own game.")
 app.add_typer(new_app, name="new")
+move_app = typer.Typer(help="Move profiles and mods from an older SPT installation into this one.")
+app.add_typer(move_app, name="move")
 
 console = Console()
 error_console = Console(stderr=True)
@@ -115,10 +117,10 @@ def report_progress(step: str, percent: int, message: str) -> None:
     console.print(f"{percent:3d}% {step}: {message}", markup=False)
 
 
-def confirmed(question: str) -> bool:
+def confirmed(question: str, *, default: bool = True) -> bool:
     """Ask ``question``, refusing it when no answer can be read."""
     try:
-        return typer.confirm(question, default=True)
+        return typer.confirm(question, default=default)
     except typer.Abort:
         return False
 

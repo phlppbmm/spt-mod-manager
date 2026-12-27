@@ -68,6 +68,7 @@ src/sptmod/
       categories.py     the residue category table: finder/remover pair per container
       scan.py           residue detection over mods and profiles, document cleanup
     modsets.py          mod set store: one JSON document per user, keyed by game directory
+    moves.py            what was moved into a new installation, in the same shape and place
     localsources.py     local mod source store: the project folders of one user
     fika.py             Fika role store (tolerant), canonical host address
     installation/       a new installation from the player's own game
@@ -101,6 +102,7 @@ src/sptmod/
       spt.py            list and apply a published SPT release
       spt_undo.py       describe and undo the last SPT change
       new_installation.py  find the live game, plan, create, continue and cancel a new installation
+      move.py           plan and carry out the move from an older installation, what is still missing
     workspace.py        staging dir for downloads/extraction, apply lock
     favorites.py        list and persist per-user favorited mod IDs
     forge/
@@ -139,6 +141,7 @@ src/sptmod/
     local.py            the `sptmod local` group: add, list, remove, install
     gamedir.py          version, init, restore-setup
     new_installation.py the `sptmod new` group: games, create, cancel
+    move.py             the `sptmod move` group: plan, start, waiting
     reports.py          check and history
     rpc.py              hidden `sptmod rpc <name>` entry point
     watch.py            hidden `sptmod watch <dir>`, the watcher of the packaged build
@@ -155,6 +158,7 @@ src/sptmod/
       links.py          Forge link models and the models of their service functions
       runtime.py        Fika, game launch and SPT release models
       installation.py   new installation models and the models of their service functions
+      move.py           models of the move to a new installation and of its service functions
     errors.py           RPC error mapping and exit codes
     dump_openapi.py     python -m sptmod.server.dump_openapi openapi.json
 src-tauri/              Tauri v2 desktop app
@@ -181,6 +185,7 @@ tests/                  Python test suite
   fixture_types.py      fixture Protocols for typing
   fixtures_forge.py     Forge client/catalog fixtures (pytest_plugins)
   fixtures_launch.py    launch stubs and process helpers (pytest_plugins)
+  fixtures_moving.py    an old and a new installation with a Forge (pytest_plugins)
   fixtures_profile.py   profile document builders (pytest_plugins)
   fixtures_rpc.py       `sptmod rpc` round-trip fixtures (pytest_plugins)
   fixtures_spt.py       SPT release source and archives (pytest_plugins)
@@ -189,6 +194,7 @@ tests/                  Python test suite
   fault_injection.py    kills or hinders an operation at every step it takes
   game_sequences.py     whole-folder comparison, a multi-release Forge, legacy histories
   introduction.py       calls setup and the return to it through `sptmod rpc`
+  moving.py             the old and the new installation behind `fixtures_moving`
   modded_installations.py  installations with one specimen of every kind of mod
   github_json.py        SPT release source mock payload builders
   launch_helpers.py     launch respx routes, progress capture, poll-until helper
@@ -2268,6 +2274,52 @@ and is written only after what it speaks of is on the disk. The entries move up 
 
 Accepted limits: a kill at the very last step can leave an empty `sptmod-unfinished` beside a complete installation. Windows
 does not tell whether a copy shares data, so the needed space is estimated without it. Tested with synthetic games only.
+
+## Moving to a new installation
+
+A player with an SPT 4 installation moves into a new one of a higher version (`services/move.py`). Both have to be set up in
+sptmod. In every function `path` is the new folder and `source` the old one.
+
+**The old installation is only read.** `status()` and the repair of a damaged history would write there, so a folder with an
+interrupted change or a lost newest commit is refused with "open it in sptmod once". No lock is taken in it. The two folders
+are compared by device and inode (`refuse_overlap`), and the new SPT has to be higher, because a profile cannot go back. An
+old version nobody can read counts as older only between SPT 4 and SPT 5, which their files tell apart.
+
+**`plan_move`** changes nothing in either folder and judges:
+
+| Profile | Meaning |
+|---|---|
+| `ready` | Can be copied. |
+| `same` / `there` | The new installation has it, identical / with other content. |
+| `unreadable` | No valid JSON object, or a name that is no profile ID: the server would not load it. |
+
+`unproven` marks a profile last used before SPT 4.1.7, or nobody knows when: only from there on is it known that the content
+of missing mods is kept aside.
+
+| Mod | Meaning |
+|---|---|
+| `ready` | The mod list has a version for the new SPT. |
+| `installed` | The new installation has it, by link, or by name while one of the two has no link. |
+| `waiting` | Linked, but no version for the new SPT, or not known without a mod list (`checked` false). |
+| `blocked` | There is a version, but `plan_install` fails, for example because a mod it needs has none. |
+| `unlinked` | No link; `candidates` are the suggestions that have a version for the new SPT. |
+
+The parts of one mod that share a link are one entry. The Forge is asked once per mod that has a version. When it cannot be
+reached, the rest of the plan stands and `notice` says what was not checked.
+
+**`apply_move`** checks every ID first and then works in this order: the record, the settings of the launcher
+(`core/old_settings.py`), all profiles in one change, then one `install_mod` per mod. No file of a mod is ever copied, and
+changed settings of mods are only listed, for the player to redo. Each step skips what is there, so the same call completes
+after a kill, and the app can call it once per mod. A profile with other content stays, unless it is in `replace_profiles`;
+then it is copied into the game's own backups folder first. A mod that fails is reported in `failed` and the rest goes on.
+Only an error about the folder itself ends the call. What is reported as moved is read from the folder afterwards.
+
+Everything it did are normal changes of the new folder, so removing a mod and going back to the state at setup undo it.
+
+**The record** (`core/moves.py`, `moves.json` beside `modsets.json`) holds the old folder, its version and the mods active
+there at the last move, with the Forge mod the player chose for one without a link. That choice is never written into the old
+folder. `list_waiting_mods` judges the record by the cached mod list as it is now, without a request, so it works when the old
+folder is gone. It cannot say `blocked`, and it has no candidates for unlinked mods; `plan_move` has both.
 
 ## Desktop app (Tauri) and RPC
 

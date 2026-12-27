@@ -72,6 +72,9 @@ pub const FUNCTIONS: [&str; 67] = [
     "plan_new_installation",
     "create_new_installation",
     "cancel_new_installation",
+    "plan_move",
+    "apply_move",
+    "list_waiting_mods",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

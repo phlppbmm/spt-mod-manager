@@ -30,6 +30,7 @@ pytest_plugins = [
     "fixtures_profile",
     "fixtures_rpc",
     "fixtures_spt",
+    "fixtures_moving",
 ]
 
 

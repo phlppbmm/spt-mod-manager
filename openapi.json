@@ -2607,6 +2607,120 @@
           }
         }
       }
+    },
+    "/api/plan_move": {
+      "post": {
+        "summary": "Plan Move",
+        "operationId": "plan_move_api_plan_move_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanMoveResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/apply_move": {
+      "post": {
+        "summary": "Apply Move",
+        "operationId": "apply_move_api_apply_move_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyMoveResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/list_waiting_mods": {
+      "post": {
+        "summary": "List Waiting Mods",
+        "operationId": "list_waiting_mods_api_list_waiting_mods_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListWaitingModsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitingMods"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2815,6 +2929,154 @@
           "operation_id"
         ],
         "title": "ApplyModSetResponse",
+        "type": "object"
+      },
+      "ApplyMoveRequest": {
+        "description": "Parameters of ``apply_move``.\n\n``profiles`` and ``replace_profiles`` are profile IDs, ``mods`` Forge IDs.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "source": {
+            "format": "path",
+            "title": "Source",
+            "type": "string"
+          },
+          "profiles": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "mods": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Mods",
+            "type": "array"
+          },
+          "replace_profiles": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Replace Profiles",
+            "type": "array"
+          },
+          "share_prefix": {
+            "default": false,
+            "title": "Share Prefix",
+            "type": "boolean"
+          },
+          "db_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Db Path"
+          },
+          "store_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Store Path"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          }
+        },
+        "required": [
+          "path",
+          "source"
+        ],
+        "title": "ApplyMoveRequest",
+        "type": "object"
+      },
+      "ApplyMoveResponse": {
+        "description": "Outcome of ``apply_move`` plus its progress operation ID.",
+        "properties": {
+          "profiles": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "profiles_kept": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Profiles Kept",
+            "type": "array"
+          },
+          "backups": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Backups",
+            "type": "array"
+          },
+          "mods": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MovedMod"
+            },
+            "title": "Mods",
+            "type": "array"
+          },
+          "failed": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MoveFailure"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "messages": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "title": "ApplyMoveResponse",
         "type": "object"
       },
       "ApplySptReleaseRequest": {
@@ -5752,6 +6014,45 @@
         "title": "ListSptReleasesRequest",
         "type": "object"
       },
+      "ListWaitingModsRequest": {
+        "description": "Parameters of ``list_waiting_mods``.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "db_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Db Path"
+          },
+          "store_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Store Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ListWaitingModsRequest",
+        "type": "object"
+      },
       "LiveClient": {
         "description": "A game of the player a new installation can be made from.",
         "properties": {
@@ -6271,6 +6572,191 @@
         "title": "ModType",
         "type": "string"
       },
+      "MoveFailure": {
+        "description": "A mod that was asked for and could not be installed.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "forge_id": {
+            "title": "Forge Id",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "forge_id",
+          "reason"
+        ],
+        "title": "MoveFailure",
+        "type": "object"
+      },
+      "MoveMod": {
+        "description": "A mod of the old installation and what moving it would do.\n\n``names`` holds several names for the parts of one mod. ``candidates`` are\nfilled for an unlinked mod; ``settings`` are the changed settings files,\nrelative to the old installation.",
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "forge_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forge Id"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MoveModState"
+          },
+          "new_version": {
+            "default": "",
+            "title": "New Version",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "candidates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/LinkCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "settings": {
+            "default": [],
+            "items": {
+              "format": "path",
+              "type": "string"
+            },
+            "title": "Settings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "names",
+          "forge_id",
+          "version",
+          "enabled",
+          "state"
+        ],
+        "title": "MoveMod",
+        "type": "object"
+      },
+      "MoveModState": {
+        "enum": [
+          "ready",
+          "installed",
+          "waiting",
+          "blocked",
+          "unlinked"
+        ],
+        "type": "string"
+      },
+      "MoveProfile": {
+        "description": "A player profile of the old installation and what moving it would do.",
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "nickname": {
+            "title": "Nickname",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MoveProfileState"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "unproven": {
+            "default": false,
+            "title": "Unproven",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "file",
+          "profile_id",
+          "nickname",
+          "level",
+          "side",
+          "state"
+        ],
+        "title": "MoveProfile",
+        "type": "object"
+      },
+      "MoveProfileState": {
+        "enum": [
+          "ready",
+          "there",
+          "same",
+          "unreadable"
+        ],
+        "type": "string"
+      },
+      "MovedMod": {
+        "description": "A mod that was asked for and is in the new installation.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "forge_id": {
+            "title": "Forge Id",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "forge_id",
+          "version"
+        ],
+        "title": "MovedMod",
+        "type": "object"
+      },
       "NewInstallationPlan": {
         "description": "What creating a new installation would do, and whether it can start.\n\n``problem`` says why while ``ready`` is false. ``needed_space`` is an\nestimate, and it is what is still missing when ``continues`` is set.\n``warnings`` are sentences to show before the player starts.",
         "properties": {
@@ -6609,6 +7095,126 @@
           "name"
         ],
         "title": "PlanModSetRequest",
+        "type": "object"
+      },
+      "PlanMoveRequest": {
+        "description": "Parameters of ``plan_move``; ``path`` is the new installation, ``source`` the old one.\n\n``operation_id`` names the progress stream; a generated one is used and\nechoed back when the caller sends none.",
+        "properties": {
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "source": {
+            "format": "path",
+            "title": "Source",
+            "type": "string"
+          },
+          "db_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Db Path"
+          },
+          "store_path": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Store Path"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          }
+        },
+        "required": [
+          "path",
+          "source"
+        ],
+        "title": "PlanMoveRequest",
+        "type": "object"
+      },
+      "PlanMoveResponse": {
+        "description": "Outcome of ``plan_move`` plus its progress operation ID.",
+        "properties": {
+          "source": {
+            "format": "path",
+            "title": "Source",
+            "type": "string"
+          },
+          "source_version": {
+            "title": "Source Version",
+            "type": "string"
+          },
+          "spt_version": {
+            "title": "Spt Version",
+            "type": "string"
+          },
+          "profiles": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MoveProfile"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "mods": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MoveMod"
+            },
+            "title": "Mods",
+            "type": "array"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "checked": {
+            "default": true,
+            "title": "Checked",
+            "type": "boolean"
+          },
+          "notice": {
+            "default": "",
+            "title": "Notice",
+            "type": "string"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "source_version",
+          "spt_version",
+          "operation_id"
+        ],
+        "title": "PlanMoveResponse",
         "type": "object"
       },
       "PlanNewInstallationRequest": {
@@ -8195,6 +8801,48 @@
           "spt_version"
         ],
         "title": "UpdatesReport",
+        "type": "object"
+      },
+      "WaitingMods": {
+        "description": "The mods active in the old installation at the last move that are not here yet.",
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_version": {
+            "default": "",
+            "title": "Source Version",
+            "type": "string"
+          },
+          "mods": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MoveMod"
+            },
+            "title": "Mods",
+            "type": "array"
+          },
+          "checked": {
+            "default": true,
+            "title": "Checked",
+            "type": "boolean"
+          },
+          "notice": {
+            "default": "",
+            "title": "Notice",
+            "type": "string"
+          }
+        },
+        "title": "WaitingMods",
         "type": "object"
       }
     }

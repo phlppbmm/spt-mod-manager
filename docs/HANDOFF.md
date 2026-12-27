@@ -177,6 +177,9 @@ RPC (internal only; frontend calls via typed wrappers in `client.ts`).
 | `new games` | The player's own live Escape from Tarkov on this computer: version, size, folder, and whether it fits the newest SPT. |
 | `new create TARGET [--game PATH] [--spt-version V] [--yes]` | Create a complete SPT installation in a new or empty folder from the player's own game. Shows steps, sizes and space, then asks. Only reads the game. After an interruption the same command continues. |
 | `new cancel TARGET` | Stop a running creation; it can be continued. |
+| `move plan SOURCE` | In the new installation: what of the older one in SOURCE can be moved, what cannot and why. Reads only. |
+| `move start SOURCE [--without-profile ID] [--no-profiles] [--without-mod NAME_OR_ID] [--no-mods] [--with-mod FORGE_ID] [--replace-profile ID] [--share-prefix] [--yes]` | Copy the profiles and install the mods in the version for the new SPT, after asking. A profile that is there with other content is asked about on its own; `--yes` never replaces one. After an interruption the printed command continues. SOURCE is only read. |
+| `move waiting` | The mods of the old installation that are not here yet, and which of them have a version now. |
 | `list [--all]` | Active mods from git log via `Mod:` trailer: name, version, type, SPT constraint, state, date, short hash. `--all` includes disabled and removed. |
 | `files NAME` | Files in mod's install commit. |
 | `remove NAME [--force] [--yes]` | Profile check (§7), then delete every file the mod owns, whichever of its versions brought it, in one commit. Files it was written over come back. A file another mod was written over with different content: abort cleanly, report blocking mod. Untracked files in its folder (runtime data) are kept and come back when a mod uses that folder again. |
@@ -425,7 +428,7 @@ src/sptmod/
                           #   removal, introduction, adoption, restore,
                           #   install_archive, install_forge, update,
                           #   update_files, catalog, transfer, modsets,
-                          #   localsources, fika, spt, spt_undo)
+                          #   localsources, fika, spt, spt_undo, move)
     favorites.py          # favorites list, load/save
     forge/
       client.py           # Forge HTTP client (only httpx import)

@@ -4,6 +4,7 @@ import {
 	addLocalSource,
 	adoptMod,
 	applyModSet,
+	applyMove,
 	applySptRelease,
 	bindProfileSet,
 	browseCatalog,
@@ -39,6 +40,7 @@ import {
 	listLocalSources,
 	listMods,
 	listModSets,
+	listWaitingMods,
 	listProfiles,
 	listSptReleases,
 	locateDirectory,
@@ -46,6 +48,7 @@ import {
 	planFikaInstall,
 	planModInstall,
 	planModSet,
+	planMove,
 	planNewInstallation,
 	planProfileCleanup,
 	planRestoreSetup,
@@ -743,6 +746,58 @@ const wrapperCases: Array<{
 		call: () => cancelNewInstallation('/spt'),
 		command: 'cancel_new_installation',
 		payload: { target: '/spt' }
+	},
+	{
+		id: 'planMove defaults operationId to null',
+		call: () => planMove('/new', '/old'),
+		command: 'plan_move',
+		payload: { path: '/new', source: '/old', operation_id: null }
+	},
+	{
+		id: 'planMove forwards an explicit operationId',
+		call: () => planMove('/new', '/old', 'op-6'),
+		command: 'plan_move',
+		payload: { path: '/new', source: '/old', operation_id: 'op-6' }
+	},
+	{
+		id: 'applyMove moves nothing but the launcher settings by default',
+		call: () => applyMove('/new', '/old'),
+		command: 'apply_move',
+		payload: {
+			path: '/new',
+			source: '/old',
+			profiles: [],
+			mods: [],
+			replace_profiles: [],
+			share_prefix: false,
+			operation_id: null
+		}
+	},
+	{
+		id: 'applyMove forwards every choice',
+		call: () =>
+			applyMove(
+				'/new',
+				'/old',
+				{ profiles: ['a', 'b'], mods: [7], replaceProfiles: ['b'], sharePrefix: true },
+				'op-7'
+			),
+		command: 'apply_move',
+		payload: {
+			path: '/new',
+			source: '/old',
+			profiles: ['a', 'b'],
+			mods: [7],
+			replace_profiles: ['b'],
+			share_prefix: true,
+			operation_id: 'op-7'
+		}
+	},
+	{
+		id: 'listWaitingMods forwards the folder',
+		call: () => listWaitingMods('/new'),
+		command: 'list_waiting_mods',
+		payload: { path: '/new' }
 	}
 ];
 

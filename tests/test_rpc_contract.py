@@ -166,6 +166,13 @@ SCHEMA_PARITY_PAIRS: "list[tuple[type[DataclassInstance], type[BaseModel]]]" = [
     (services.NewInstallationPlan, schemas.NewInstallationPlan),
     (services.NewInstallationResult, schemas.NewInstallationResult),
     (services.CancelResult, schemas.CancelResult),
+    (services.MoveProfile, schemas.MoveProfile),
+    (services.MoveMod, schemas.MoveMod),
+    (services.MovePlan, schemas.MovePlan),
+    (services.MovedMod, schemas.MovedMod),
+    (services.MoveFailure, schemas.MoveFailure),
+    (services.MoveResult, schemas.MoveResult),
+    (services.WaitingMods, schemas.WaitingMods),
 ]
 
 

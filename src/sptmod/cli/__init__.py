@@ -14,6 +14,7 @@ from sptmod.cli.base import (
     error_console,
     local_app,
     main,
+    move_app,
     new_app,
     spt_app,
 )
@@ -30,6 +31,7 @@ from sptmod.cli.mods import (
     remove,
     update,
 )
+from sptmod.cli.move import move_plan, move_start, move_waiting
 from sptmod.cli.new_installation import new_cancel, new_create, new_games
 from sptmod.cli.repo import export, import_mods, snapshot, status
 from sptmod.cli.reports import check, history
@@ -65,6 +67,10 @@ __all__ = [
     "local_list",
     "local_remove",
     "main",
+    "move_app",
+    "move_plan",
+    "move_start",
+    "move_waiting",
     "new_app",
     "new_cancel",
     "new_create",

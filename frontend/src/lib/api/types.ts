@@ -1143,6 +1143,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plan_move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plan Move */
+        post: operations["plan_move_api_plan_move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apply_move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Move */
+        post: operations["apply_move_api_apply_move_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/list_waiting_mods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List Waiting Mods */
+        post: operations["list_waiting_mods_api_list_waiting_mods_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1254,6 +1305,88 @@ export interface components {
              * @default []
              */
             kept_files: string[];
+            /** Operation Id */
+            operation_id: string;
+        };
+        /**
+         * ApplyMoveRequest
+         * @description Parameters of ``apply_move``.
+         *
+         *     ``profiles`` and ``replace_profiles`` are profile IDs, ``mods`` Forge IDs.
+         */
+        ApplyMoveRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /**
+             * Source
+             * Format: path
+             */
+            source: string;
+            /**
+             * Profiles
+             * @default []
+             */
+            profiles: string[];
+            /**
+             * Mods
+             * @default []
+             */
+            mods: number[];
+            /**
+             * Replace Profiles
+             * @default []
+             */
+            replace_profiles: string[];
+            /**
+             * Share Prefix
+             * @default false
+             */
+            share_prefix: boolean;
+            /** Db Path */
+            db_path?: string | null;
+            /** Store Path */
+            store_path?: string | null;
+            /** Operation Id */
+            operation_id?: string | null;
+        };
+        /**
+         * ApplyMoveResponse
+         * @description Outcome of ``apply_move`` plus its progress operation ID.
+         */
+        ApplyMoveResponse: {
+            /**
+             * Profiles
+             * @default []
+             */
+            profiles: string[];
+            /**
+             * Profiles Kept
+             * @default []
+             */
+            profiles_kept: string[];
+            /**
+             * Backups
+             * @default []
+             */
+            backups: string[];
+            /**
+             * Mods
+             * @default []
+             */
+            mods: components["schemas"]["MovedMod"][];
+            /**
+             * Failed
+             * @default []
+             */
+            failed: components["schemas"]["MoveFailure"][];
+            /**
+             * Messages
+             * @default []
+             */
+            messages: string[];
             /** Operation Id */
             operation_id: string;
         };
@@ -2762,6 +2895,21 @@ export interface components {
             refresh: boolean;
         };
         /**
+         * ListWaitingModsRequest
+         * @description Parameters of ``list_waiting_mods``.
+         */
+        ListWaitingModsRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /** Db Path */
+            db_path?: string | null;
+            /** Store Path */
+            store_path?: string | null;
+        };
+        /**
          * LiveClient
          * @description A game of the player a new installation can be made from.
          */
@@ -3052,6 +3200,100 @@ export interface components {
          */
         ModType: "server" | "client" | "hybrid";
         /**
+         * MoveFailure
+         * @description A mod that was asked for and could not be installed.
+         */
+        MoveFailure: {
+            /** Name */
+            name: string;
+            /** Forge Id */
+            forge_id: number;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * MoveMod
+         * @description A mod of the old installation and what moving it would do.
+         *
+         *     ``names`` holds several names for the parts of one mod. ``candidates`` are
+         *     filled for an unlinked mod; ``settings`` are the changed settings files,
+         *     relative to the old installation.
+         */
+        MoveMod: {
+            /** Names */
+            names: string[];
+            /** Forge Id */
+            forge_id: number | null;
+            /** Version */
+            version: string;
+            /** Enabled */
+            enabled: boolean;
+            state: components["schemas"]["MoveModState"];
+            /**
+             * New Version
+             * @default
+             */
+            new_version: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: components["schemas"]["LinkCandidate"][];
+            /**
+             * Settings
+             * @default []
+             */
+            settings: string[];
+        };
+        /** @enum {string} */
+        MoveModState: "ready" | "installed" | "waiting" | "blocked" | "unlinked";
+        /**
+         * MoveProfile
+         * @description A player profile of the old installation and what moving it would do.
+         */
+        MoveProfile: {
+            /** File */
+            file: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Nickname */
+            nickname: string;
+            /** Level */
+            level: number;
+            /** Side */
+            side: string;
+            state: components["schemas"]["MoveProfileState"];
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Unproven
+             * @default false
+             */
+            unproven: boolean;
+        };
+        /** @enum {string} */
+        MoveProfileState: "ready" | "there" | "same" | "unreadable";
+        /**
+         * MovedMod
+         * @description A mod that was asked for and is in the new installation.
+         */
+        MovedMod: {
+            /** Name */
+            name: string;
+            /** Forge Id */
+            forge_id: number;
+            /** Version */
+            version: string;
+        };
+        /**
          * NewInstallationPlan
          * @description What creating a new installation would do, and whether it can start.
          *
@@ -3221,6 +3463,73 @@ export interface components {
             name: string;
             /** Store Path */
             store_path?: string | null;
+        };
+        /**
+         * PlanMoveRequest
+         * @description Parameters of ``plan_move``; ``path`` is the new installation, ``source`` the old one.
+         *
+         *     ``operation_id`` names the progress stream; a generated one is used and
+         *     echoed back when the caller sends none.
+         */
+        PlanMoveRequest: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /**
+             * Source
+             * Format: path
+             */
+            source: string;
+            /** Db Path */
+            db_path?: string | null;
+            /** Store Path */
+            store_path?: string | null;
+            /** Operation Id */
+            operation_id?: string | null;
+        };
+        /**
+         * PlanMoveResponse
+         * @description Outcome of ``plan_move`` plus its progress operation ID.
+         */
+        PlanMoveResponse: {
+            /**
+             * Source
+             * Format: path
+             */
+            source: string;
+            /** Source Version */
+            source_version: string;
+            /** Spt Version */
+            spt_version: string;
+            /**
+             * Profiles
+             * @default []
+             */
+            profiles: components["schemas"]["MoveProfile"][];
+            /**
+             * Mods
+             * @default []
+             */
+            mods: components["schemas"]["MoveMod"][];
+            /**
+             * Notes
+             * @default []
+             */
+            notes: string[];
+            /**
+             * Checked
+             * @default true
+             */
+            checked: boolean;
+            /**
+             * Notice
+             * @default
+             */
+            notice: string;
+            /** Operation Id */
+            operation_id: string;
         };
         /**
          * PlanNewInstallationRequest
@@ -4149,6 +4458,34 @@ export interface components {
              * @default []
              */
             skipped: string[];
+        };
+        /**
+         * WaitingMods
+         * @description The mods active in the old installation at the last move that are not here yet.
+         */
+        WaitingMods: {
+            /** Source */
+            source?: string | null;
+            /**
+             * Source Version
+             * @default
+             */
+            source_version: string;
+            /**
+             * Mods
+             * @default []
+             */
+            mods: components["schemas"]["MoveMod"][];
+            /**
+             * Checked
+             * @default true
+             */
+            checked: boolean;
+            /**
+             * Notice
+             * @default
+             */
+            notice: string;
         };
     };
     responses: never;
@@ -6357,6 +6694,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CancelResult"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_move_api_plan_move_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanMoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanMoveResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    apply_move_api_apply_move_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyMoveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyMoveResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_waiting_mods_api_list_waiting_mods_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListWaitingModsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingMods"];
                 };
             };
             /** @description Default Response */

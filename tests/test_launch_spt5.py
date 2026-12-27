@@ -7,6 +7,7 @@ down the environment it got; home folders and Proton builds are synthetic.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,8 @@ def _proton(folder: Path, name: str) -> Path:
     """Create a Proton build called ``name`` in ``folder``."""
     build = folder / name
     build.mkdir(parents=True)
-    (build / "compatibilitytool.vdf").touch()
+    for file in ("compatibilitytool.vdf", "toolmanifest.vdf", "proton"):
+        (build / file).touch()
     return build
 
 
@@ -178,11 +180,32 @@ def test_spt5_works_out_missing_linux_settings(
     assert environment["WINEPREFIX"] == str(tmp_path / "prefix")
     assert environment["PROTONPATH"] == str(newest)
     assert environment["WINEDLLOVERRIDES"] == _BOTH
-    assert f"sptmod uses the newest one it found: {newest}" in (d.root / LAUNCH_LOG_FILE_NAME).read_text("utf-8")
+    assert f"sptmod uses {newest}. To use another one, choose it" in (d.root / LAUNCH_LOG_FILE_NAME).read_text("utf-8")
     if settings is None:
         assert not d.launcher_settings_file.exists()
     else:
         assert d.launcher_settings_file.read_text(encoding="utf-8") == settings
+
+
+@pytest.mark.parametrize("link_name", ["SPT", "drive_c"])
+def test_spt5_finds_the_prefix_behind_a_linked_game_folder(
+    in_prefix: LaunchableGameDir, tmp_path: Path, link_name: str
+) -> None:
+    """The path as given names the prefix when it can, and the folder a link leads to does otherwise.
+
+    A link that is itself inside another prefix belongs to that one, because
+    the player opened the game there.
+    """
+    d = in_prefix
+    folder = tmp_path / "other" / link_name
+    folder.mkdir(parents=True)
+    link = folder / "game"
+    link.symlink_to(d.root)
+    _set(d, UmuPath=str(d.umu_path), ProtonVersion="/proton")
+
+    prefix = _started(replace(d, root=link), d.umu_path)["WINEPREFIX"]
+
+    assert prefix == str(tmp_path / ("other" if link_name == "drive_c" else "prefix"))
 
 
 def test_spt5_uses_the_proton_folders_of_the_launcher_settings(
@@ -255,21 +278,38 @@ def test_spt5_needs_dotnet_only_for_a_server_started_here(
 # --------------------------------------------------------------------------
 
 
-def test_proton_builds_are_listed_newest_first(tmp_path: Path) -> None:
-    """Numbers in a name count by value and case does not matter, as in the launcher.
+def test_proton_builds_are_listed_by_version_with_ge_proton_first(tmp_path: Path) -> None:
+    """GE-Proton comes first, newest version first, then every other build by its version.
 
-    Folders that are no Proton build are left out, and a folder reached twice
-    through a link lists its builds once.
+    Numbers count by value and case does not matter; the first letter of a
+    name says nothing about a build. A build without a version comes last, and
+    a folder reached twice through a link lists its builds once.
     """
     root = tmp_path / "tools"
-    names = ["GE-Proton9-27", "GE-Proton10-4", "ge-proton10-12", "GE-Proton9-3"]
-    for name in names:
+    expected = [
+        "ge-proton11-5",
+        "GE-Proton10-12",
+        "GE-Proton10-4",
+        "GE-Proton9-27",
+        "proton-cachyos-10.0-20251222",
+        "UMU-Proton-9.0-4",
+        "UMU-Proton-9.0-3",
+        "UMU-Latest",
+    ]
+    for name in sorted(expected):
         _proton(root, name)
-    _proton(root, "LegacyRuntime")
-    (root / "notes").mkdir()
     (tmp_path / "link").symlink_to(root)
 
     found = proton_builds([str(tmp_path / "link")], roots=[root, tmp_path / "missing"])
 
-    assert [build.name for build in found] == ["ge-proton10-12", "GE-Proton10-4", "GE-Proton9-27", "GE-Proton9-3"]
+    assert [build.name for build in found] == expected
     assert {build.parent for build in found} == {root}
+
+
+@pytest.mark.parametrize("missing", ["compatibilitytool.vdf", "toolmanifest.vdf", "proton"])
+def test_proton_builds_leave_out_what_umu_cannot_run(tmp_path: Path, missing: str) -> None:
+    """A Steam tool without the files umu needs, such as SteamTinkerLaunch, is no Proton build."""
+    (_proton(tmp_path, "SteamTinkerLaunch") / missing).unlink()
+    _proton(tmp_path, "LegacyRuntime")
+
+    assert not proton_builds([], roots=[tmp_path])

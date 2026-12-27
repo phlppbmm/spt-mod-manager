@@ -171,8 +171,8 @@ def spawn_client(layout: GameLayout, profile_id: str, base_url: str, *, spt5: bo
     if settings.detected_proton:
         log(
             layout.root,
-            f"No Proton build is set in the SPT launcher, so sptmod uses the newest one it found: "
-            f"{settings.proton_version}.",
+            f"No Proton build is set in the SPT launcher, so sptmod uses {settings.proton_version}. "
+            f"To use another one, choose it in the settings of the official SPT launcher.",
         )
     log(layout.root, f"Starting the game: {_redacted_command(argv)}.")
     log(

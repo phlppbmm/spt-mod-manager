@@ -152,10 +152,13 @@ export function formatSize(bytes: number): string {
 	return megabytes < 1000 ? `${megabytes} MB` : `${(bytes / 1_000_000_000).toFixed(1)} GB`;
 }
 
-/** The path of the game to preselect: one that fits, otherwise the first. */
+/** The path of the game to preselect: one that fits, else one that can be turned back, else the first. */
 export function preferredGame(
 	games: readonly { path: string; verdict: InstallationVerdict | null }[]
 ): string {
-	const game = games.find((entry) => entry.verdict === 'fits') ?? games.at(0);
+	const game =
+		games.find((entry) => entry.verdict === 'fits') ??
+		games.find((entry) => entry.verdict === 'newer') ??
+		games.at(0);
 	return game?.path ?? '';
 }

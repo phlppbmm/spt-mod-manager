@@ -79,6 +79,7 @@ class Creation:
         forge: The fake release source.
         game: The live game to copy.
         offered: The release to install.
+        turned_back_to: The game SPT needs, when ``game`` is newer than that.
 
     Attributes:
         game: The live game.
@@ -90,7 +91,13 @@ class Creation:
     """
 
     def __init__(
-        self, directory: Path, binary: SptmodBinary, forge: FakeForge, game: LiveGame, offered: Offer
+        self,
+        directory: Path,
+        binary: SptmodBinary,
+        forge: FakeForge,
+        game: LiveGame,
+        offered: Offer,
+        turned_back_to: LiveGame | None = None,
     ) -> None:
         """Prepare everything; nothing runs yet."""
         environment = IsolatedEnvironment(directory, forge)
@@ -98,6 +105,7 @@ class Creation:
         self.git = InterruptingGit(directory / "git", environment)
         self.game = game
         self.offered = offered
+        self._needed = turned_back_to or game
         self.target = directory / "SPT"
         self.player = Sptmod(binary, environment, GameFolder(environment.home, offered.layout))
         self.installation = Sptmod(binary, environment, GameFolder(self.target, offered.layout))
@@ -134,7 +142,7 @@ class Creation:
     def expected(self) -> Tree:
         """Return the complete installation: the game with the release over it."""
         programs = [path for path in self.offered.files if path.endswith(".Linux")]
-        return Tree({}).with_files(self.game.files()).with_files(self.offered.files, executable=programs)
+        return Tree({}).with_files(self._needed.files()).with_files(self.offered.files, executable=programs)
 
     def assert_complete(self) -> None:
         """Assert that the target is the whole, managed installation and nothing of the work is left."""

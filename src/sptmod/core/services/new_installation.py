@@ -7,9 +7,10 @@ was stopped at any point goes on when it is called again with the same folder.
 
 import os
 import shutil
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Final, Literal
 
@@ -20,6 +21,7 @@ from sptmod.core.errors import (
     GitMissingError,
     InstallationFailedError,
     InstallationTargetError,
+    LiveClientError,
     SptmodError,
     SptReleaseUnavailableError,
 )
@@ -32,8 +34,27 @@ from sptmod.core.installation.copying import (
     refuse_overlap,
     shares_data,
 )
-from sptmod.core.installation.live_client import LiveClient, check_files, find_live_clients, read_live_client
+from sptmod.core.installation.live_client import (
+    CONSISTENCY_FILE_NAME,
+    LiveClient,
+    check_files,
+    find_live_clients,
+    read_consistency,
+    read_live_client,
+)
+from sptmod.core.installation.patches import PatchDocument
+from sptmod.core.installation.patching import PATCH, apply_step, space_to_patch
 from sptmod.core.installation.release import RESERVED_NAMES, unpack_release
+from sptmod.core.installation.route import (
+    PATCH_DOWNLOAD,
+    download_patches,
+    drop_downloads,
+    is_withdrawn,
+    keep_documents,
+    missing_size,
+    published_route,
+    read_documents,
+)
 from sptmod.core.installation.unfinished import InstallationState, Unfinished
 from sptmod.core.models import Progress
 from sptmod.core.repo import ensure_git_available
@@ -59,6 +80,8 @@ _OLDEST_SUPPORTED: Final = "4.0.0"
 _UNPACKED_PER_DOWNLOADED: Final = 2
 # Taken for a release whose size the source does not say; SPT 5.0 has 0.7 GB.
 _USUAL_DOWNLOAD_BYTES: Final = 1000**3
+# A patch from build 49581 to 48982 rewrites 36 of 85 GB.
+_REWRITTEN_SHARE: Final = 2
 _LINUX_PROGRAMS: Final = "*.Linux"
 
 
@@ -95,9 +118,10 @@ class NewInstallationPlan:
     ``verdict`` compares the game with what the release needs and ``message``
     says it in a sentence. ``steps`` are the ones still to do, in order.
     ``copy_size`` is what is left to copy, ``download_size`` what is left to
-    download, estimated when the source does not say. ``needed_space`` is an estimate: the
-    copy unless it shares its data, twice the unpacked release (taken as twice
-    its download), and the download when it is kept on the same disk.
+    download, patches included, estimated when the source does not say.
+    ``needed_space`` is an estimate: the copy unless it shares its data, what
+    turning a newer game back takes, twice the unpacked release (taken as
+    twice its download), and the download when it is kept on the same disk.
     ``continues`` says that the folder holds an unfinished installation of the
     same game and version. ``problem`` says why while ``ready`` is false.
     ``warnings`` are sentences about the game the player can accept.
@@ -187,14 +211,16 @@ def create_new_installation(
         LiveClientError: ``source`` holds no game that can be copied.
         InstallationTargetError: ``target`` cannot be used, is too small, or
             holds an unfinished installation of another game or version.
-        ClientBuildMismatchError: the game has another build than SPT needs.
+        ClientBuildMismatchError: the game is older than SPT needs, or newer
+            and SPT has not published how to turn it back.
         InstallationCancelledError: the player stopped it.
         InstallationFailedError: the system refused a change.
         GameRunningError: the game or the SPT server is running.
         OperationInProgressError: another call works in that folder.
-        SptReleaseUnavailableError: that version is not offered.
-        ForgeUnavailableError: the download cannot be reached.
-        ArchiveError: the download is no complete SPT release.
+        SptReleaseUnavailableError: that version is not offered, or the list
+            of patches cannot be read.
+        ForgeUnavailableError: a download cannot be reached.
+        ArchiveError: a download is not what SPT published.
         ConflictError: somebody else keeps a history in the folder.
         GitMissingError: a program sptmod needs is not installed.
     """
@@ -241,8 +267,8 @@ def _create(
     ensure_game_not_running()
     prepared = _prepare(source, target, spt_version)
     plan = prepared.plan
-    if plan.verdict != "fits":
-        raise ClientBuildMismatchError(plan.message)
+    if prepared.refusal is not None:
+        raise prepared.refusal
     ensure_git_available()
     if not plan.ready:
         raise InstallationTargetError(plan.problem)
@@ -252,12 +278,31 @@ def _create(
 
 @dataclass(frozen=True)
 class _Prepared:
-    """A plan with what carrying it out needs besides."""
+    """A plan with what carrying it out needs besides.
+
+    ``documents`` are those of the patches still to apply, and ``refusal`` is
+    why this game cannot be used at all.
+    """
 
     plan: NewInstallationPlan
     release: SptRelease
     state: InstallationState
     copy: CopyPlan
+    documents: tuple[PatchDocument, ...] = ()
+    refusal: SptmodError | None = None
+
+
+@dataclass(frozen=True)
+class _Way:
+    """How a copy of the game gets to the build a release needs.
+
+    ``state`` names the patches, ``documents`` say what those still to apply
+    do, and ``refusal`` why there is no way.
+    """
+
+    state: InstallationState
+    documents: tuple[PatchDocument, ...] = ()
+    refusal: SptmodError | None = None
 
 
 @dataclass(frozen=True)
@@ -274,17 +319,60 @@ class _Creation:
         self._report(CHECK, 0, "Checking the game and the folder")
         state = self.prepared.state
         self.unfinished.write(state)
-        for step, work in ((COPY, self._copy), (EXTRACT, self._add_release)):
-            if step not in state.done:
-                work()
-                state = replace(state, done=(*state.done, step))
-                self.unfinished.write(state)
+        if self.prepared.documents:
+            keep_documents(state.route, self.unfinished.patches)
+        if COPY not in state.done:
+            self._copy()
+            state = replace(state, done=(*state.done, COPY))
+            self.unfinished.write(state)
+        if EXTRACT not in state.done:
+            if state.route:
+                state = self._turn_back(state)
+            self._add_release()
+            state = replace(state, done=(*state.done, EXTRACT))
+            self.unfinished.write(state)
         self.unfinished.check()
         return self._set_up()
 
     def _copy(self) -> None:
         _drop_others(self.unfinished.client, self.prepared.copy.files)
         copy_client(self.prepared.copy, self.unfinished.client, self.progress, self.unfinished.check)
+
+    def _turn_back(self, state: InstallationState) -> InstallationState:
+        """Apply the patches that are left and return the state after them."""
+        client, folder, documents = self.unfinished.client, self.unfinished.patches, self.prepared.documents
+        # An earlier call may have ended before it could remove them.
+        drop_downloads(state.route, documents, folder)
+        if documents:
+            self._report(PATCH_DOWNLOAD, 0, "Downloading the patches")
+            download_patches(state.route[state.patched :], documents, folder, self._report)
+            self._require_space_to_patch(state)
+        for number, document in enumerate(documents, 1):
+            report = partial(self._report_patch, state.patched, len(state.route))
+            apply_step(client, document, folder.joinpath, folder, report, self.unfinished.check)
+            state = replace(state, patched=state.patched + 1)
+            self.unfinished.write(state)
+            drop_downloads(state.route, documents[number:], folder)
+        consistency = read_consistency(client)
+        if consistency is None or consistency.build != state.client_build:
+            raise InstallationFailedError(
+                f"The copy of the game in {self.target} is not the version SPT needs. "
+                f"Create the new installation again in an empty folder."
+            )
+        return state
+
+    def _require_space_to_patch(self, state: InstallationState) -> None:
+        """Look at the space again now that the patches say what they rewrite."""
+        disk_size, free = _disk_of(self.target)
+        needed = _space_to_patch(self.unfinished, state, self.prepared.documents, self.prepared.plan.shares_data)
+        problem = _shortage(self.target, needed + _space_for_release(self.prepared.release, disk_size), free)
+        if problem:
+            raise InstallationTargetError(problem)
+
+    def _report_patch(self, applied: int, count: int, step: str, percent: int, message: str) -> None:
+        """Report one patch as its part of all of them."""
+        which = f" (patch {applied + 1} of {count})" if count > 1 else ""
+        self._report(step, (applied * 100 + percent) // count, f"{message}{which}")
 
     def _add_release(self) -> None:
         """Download the release, unpack it on its own and move its files into the copy."""
@@ -347,72 +435,159 @@ def _prepare(source: Path, target: Path | None, spt_version: str | None) -> _Pre
     state = InstallationState(os.path.realpath(live.path), live.build, release.version, needed_build, ())
     is_continued = found is not None and _is_same(found, state)
     if found is not None and is_continued:
+        state = found
         # Until the copy is complete, it is made from the game as it is now.
-        state = found if COPY in found.done else replace(found, source_build=live.build)
+        if COPY not in found.done and found.source_build != live.build:
+            state = replace(found, source_build=live.build, route=(), patched=0)
+    whole = copy = plan_copy(live.path, RESERVED_NAMES)
+    kept = None if place is None else Unfinished(place).patches
+    way = _find_way(state, live, kept)
+    state = way.state
+    if way.documents and COPY not in state.done:
+        copy = plan_copy(live.path, [*RESERVED_NAMES, *way.documents[0].replaced])
     # Once the copy is complete, the game may have been updated since.
-    verdict = _verdict(state.source_build if COPY in state.done else live.build, needed_build)
-    copy = plan_copy(live.path, RESERVED_NAMES)
+    verdict = _verdict(state.source_build, needed_build)
+    patch_size = missing_size(way.documents, kept)
     plan = NewInstallationPlan(
         source=live,
         target=place,
         spt_version=release.version,
         client_build=needed_build,
         verdict=verdict,
-        message=_message(verdict, live.build, release),
-        steps=_steps(state, copy.size, release),
+        message=str(way.refusal or _message(verdict, state)),
+        steps=_steps(way, copy.size, patch_size, release),
         copy_size=0 if COPY in state.done else copy.size,
-        download_size=0 if EXTRACT in state.done else _download_size(release),
+        download_size=patch_size + (0 if EXTRACT in state.done else _download_size(release)),
         continues=is_continued,
         problem="Choose a folder for the new installation.",
-        warnings=[] if COPY in state.done else check_files(copy),
+        warnings=[] if COPY in state.done else check_files(whole, _originals(way.documents)),
     )
     if place is not None:
-        plan = _with_space(plan, place, copy, release)
+        plan = _with_space(plan, place, copy, way, release)
         if found is not None and not is_continued:
             plan = replace(plan, problem=_other_installation(place, found))
     try:
         ensure_git_available()
     except GitMissingError as error:
         plan = replace(plan, problem=str(error))
-    if verdict != "fits":
+    if way.refusal is not None:
         plan = replace(plan, problem=plan.message)
-    return _Prepared(replace(plan, ready=not plan.problem), release, state, copy)
+    return _Prepared(replace(plan, ready=not plan.problem), release, state, copy, way.documents, way.refusal)
+
+
+def _find_way(state: InstallationState, live: LiveClient, kept: Path | None) -> _Way:
+    """Find out how a copy of ``live`` gets to the build the release needs.
+
+    Patches chosen by an earlier call stay the chosen ones; ``kept`` is where
+    they lie. Only when SPT withdrew them before all of it was downloaded, the
+    copy is completed for the ones offered now.
+    """
+    if state.route and not state.patched and kept is not None and is_withdrawn(state.route, kept):
+        state = replace(state, source_build=live.build, done=(), route=())
+    verdict = _verdict(state.source_build, state.client_build)
+    try:
+        if verdict == "too_old":
+            raise ClientBuildMismatchError("Update the game first with its launcher or Steam.")
+        if verdict == "fits":
+            return _Way(state)
+        if COPY not in state.done and read_consistency(live.path) is None:
+            raise LiveClientError(
+                f"It cannot be turned back, because its list of files ({CONSISTENCY_FILE_NAME}) is missing or "
+                f"damaged. Let the launcher of the game or Steam check the game files, then try again."
+            )
+        route = state.route or published_route(state.source_build, state.client_build)
+        return _Way(replace(state, route=route), read_documents(route[state.patched :], kept))
+    except SptmodError as error:
+        return _Way(state, refusal=type(error)(f"{_builds(state)} {error}"))
+
+
+def _originals(documents: Sequence[PatchDocument]) -> list[str]:
+    """Return the files of the game the first patch is known to change; those in bundles are not known yet."""
+    return [entry.path for document in documents[:1] for entry in document.entries if entry.kind == "delta"]
 
 
 def _with_space(
-    plan: NewInstallationPlan, target: Path, copy: CopyPlan, release: SptRelease
+    plan: NewInstallationPlan, target: Path, copy: CopyPlan, way: _Way, release: SptRelease
 ) -> NewInstallationPlan:
     """Add to ``plan`` how much space it takes and whether the disk of ``target`` has it."""
     is_shared = shares_data(copy.source, target)
+    disk_size, free = _disk_of(target)
+    unfinished = Unfinished(target)
     needed = 0
     left = 0
     if plan.copy_size:
-        left = plan.copy_size - _copied(copy, Unfinished(target).client)
+        left = plan.copy_size - _copied(copy, unfinished.client)
         needed += 0 if is_shared else left
-    disk = shutil.disk_usage(next(folder for folder in (target, *target.parents) if folder.exists()))
-    if any(step.name == EXTRACT for step in plan.steps):
-        download = _download_size(release)
-        needed += 2 * _UNPACKED_PER_DOWNLOADED * download
-        # Parts of one disk can have different device numbers, but not different sizes.
-        if shutil.disk_usage(download_cache_dir()).total == disk.total:
-            needed += download
-    problem = ""
-    if needed > disk.free:
-        problem = (
-            f"There is not enough space for {target}: about {needed / 1e9:.1f} GB are needed "
-            f"and {disk.free / 1e9:.1f} GB are free."
-        )
+    if way.documents:
+        missing = missing_size(way.documents, unfinished.patches)
+        rewritten = plan.source.size // _REWRITTEN_SHARE if is_shared else max(copy.sizes, default=0)
+        if not missing:
+            # A patch that cannot be read is refused with its reason when it is applied.
+            with suppress(SptmodError, OSError):
+                rewritten = _space_to_patch(unfinished, way.state, way.documents, is_shared)
+        needed += missing + rewritten
+    if EXTRACT not in way.state.done:
+        needed += _space_for_release(release, disk_size)
     return replace(
-        plan, copy_size=left, shares_data=is_shared, needed_space=needed, free_space=disk.free, problem=problem
+        plan,
+        copy_size=left,
+        shares_data=is_shared,
+        needed_space=needed,
+        free_space=free,
+        problem=_shortage(target, needed, free),
     )
 
 
-def _steps(state: InstallationState, copy_size: int, release: SptRelease) -> list[PlannedStep]:
-    """Return the steps ``state`` leaves to do."""
+def _space_to_patch(
+    unfinished: Unfinished, state: InstallationState, documents: Sequence[PatchDocument], is_shared: bool
+) -> int:
+    """Return how much space the downloaded patches take, looking at what they rewrite."""
+    # Kept right before the copy began, so what is newer was made by a patch.
+    first = unfinished.patches / state.route[0].document_sha256
+    return space_to_patch(
+        unfinished.client,
+        documents,
+        unfinished.patches.joinpath,
+        is_shared=is_shared,
+        copied_at=first.stat().st_mtime_ns,
+    )
+
+
+def _space_for_release(release: SptRelease, disk_size: int) -> int:
+    """Return how much space adding ``release`` takes on the disk of ``disk_size``."""
+    download = _download_size(release)
+    needed = 2 * _UNPACKED_PER_DOWNLOADED * download
+    # Parts of one disk can have different device numbers, but not different sizes.
+    return needed + (download if shutil.disk_usage(download_cache_dir()).total == disk_size else 0)
+
+
+def _disk_of(target: Path) -> tuple[int, int]:
+    """Return the size of the disk ``target`` belongs on and what is free there; the folder may not exist yet."""
+    disk = shutil.disk_usage(next(folder for folder in (target, *target.parents) if folder.exists()))
+    return disk.total, disk.free
+
+
+def _shortage(target: Path, needed: int, free: int) -> str:
+    """Say that the disk of ``target`` is too small, "" when it is not."""
+    if needed <= free:
+        return ""
+    return (
+        f"There is not enough space for {target}: about {needed / 1e9:.1f} GB are needed "
+        f"and {free / 1e9:.1f} GB are free."
+    )
+
+
+def _steps(way: _Way, copy_size: int, patch_size: int, release: SptRelease) -> list[PlannedStep]:
+    """Return the steps that are left to do."""
     steps = [PlannedStep(CHECK, "Check the game and the folder")]
-    if COPY not in state.done:
+    if COPY not in way.state.done:
         steps.append(PlannedStep(COPY, "Copy your game", copy_size))
-    if EXTRACT not in state.done:
+    if way.documents:
+        steps += [
+            PlannedStep(PATCH_DOWNLOAD, "Download the patches for the copy", patch_size),
+            PlannedStep(PATCH, f"Turn the copy back to build {way.state.client_build}"),
+        ]
+    if EXTRACT not in way.state.done:
         size = _download_size(release)
         steps += [
             PlannedStep(DOWNLOAD, f"Download SPT {release.version}", size),
@@ -463,14 +638,18 @@ def _verdict(build: int, needed: int) -> InstallationVerdict:
     return "newer" if build > needed else "too_old"
 
 
-def _message(verdict: InstallationVerdict, build: int, release: SptRelease) -> str:
-    """Say ``verdict`` in a sentence."""
-    needs = f"SPT {release.version} needs build {release.client_build}"
+def _message(verdict: InstallationVerdict, state: InstallationState) -> str:
+    """Say how a game that can be used stands to the release."""
     if verdict == "fits":
-        return f"Your game fits: {needs}."
-    if verdict == "newer":
-        return f"Your game has build {build}, but {needs}. sptmod cannot turn the game back to that version yet."
-    return f"Your game has build {build}, but {needs}. Update the game first with its launcher or Steam."
+        return f"Your game fits: SPT {state.spt_version} needs build {state.client_build}."
+    return f"{_builds(state)} The copy is turned back to that build; your own game stays as it is."
+
+
+def _builds(state: InstallationState) -> str:
+    """Say which build the game has and which one is needed."""
+    return (
+        f"Your game has build {state.source_build}, but SPT {state.spt_version} needs build {state.client_build}."
+    )
 
 
 def _is_same(one: InstallationState, other: InstallationState) -> bool:

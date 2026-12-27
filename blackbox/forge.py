@@ -91,6 +91,8 @@ class FakeForge(RecordingServer):
         self.mods: list[PublishedMod] = []
         self.releases: list[PublishedRelease] = []
         self._spt_versions = list(spt_versions)
+        self._patches: list[Document] = []
+        self._patch_files: dict[str, bytes] = {}
         self._publishing = threading.Lock()
         self._api: dict[str, Callable[[Request], Reply | None]] = {
             "/ping": lambda _: _success("pong"),
@@ -225,6 +227,23 @@ class FakeForge(RecordingServer):
             )
             self.releases.append(release)
         return release
+
+    def publish_patch(self, source_build: int, target_build: int, document: bytes, blobs: Sequence[bytes]) -> str:
+        """Publish what turns the game back from one build to another, and return the path of its document."""
+        folder = f"{_MIRROR_PATH}/main/patches"
+        path = f"{folder}/{source_build}_to_{target_build}.json"
+        with self._publishing:
+            self._patch_files[path] = document
+            self._patch_files |= {f"{folder}/blobs/{hashlib.sha256(blob).hexdigest()}": blob for blob in blobs}
+            self._patches.append(
+                {
+                    "SourceClientVersion": source_build,
+                    "TargetClientVersion": target_build,
+                    "Document": hashlib.sha256(document).hexdigest(),
+                    "Mirrors": [{"Name": "Main", "Document": f"{self.origin}{path}"}],
+                }
+            )
+        return path
 
     def _answer(self, request: Request) -> Reply | None:
         """Route one request; None means no service documents it."""
@@ -370,10 +389,13 @@ class FakeForge(RecordingServer):
         )
 
     def _mirror(self, path: str) -> Reply | None:
-        """Serve the manifest of SPT's mirrors, or an archive on one of them."""
+        """Serve a manifest of SPT's mirrors, or a file on one of them."""
         if path == f"{_MIRROR_PATH}/release.json":
             return _json_reply(200, {"Releases": [self._manifest_entry(release) for release in self.releases]})
+        if path == f"{_MIRROR_PATH}/mirrors.json":
+            return _json_reply(200, {"Patches": list(self._patches)})
         archives = {mirror: release.archive for release in self.releases for mirror in release.mirror_paths}
+        archives |= self._patch_files
         if path not in archives:
             return None
         return Reply(200, archives[path], {"Accept-Ranges": "bytes"}, ranged=True)

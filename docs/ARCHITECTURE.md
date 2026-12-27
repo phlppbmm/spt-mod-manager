@@ -76,6 +76,9 @@ src/sptmod/
       live_client.py    finding and reading the live game, its ConsistencyInfo
       copying.py        copying it, sharing data where the file system can
       unfinished.py     the folder it is built in: state, lock, cancel, publishing
+      patches.py        SPT's list of patches and their documents, read as untrusted input
+      patching.py       applying one patch to the copy, every result proven
+      route.py          choosing the patches for a newer game and fetching them
       release.py        unpacking and checking the release for it
     services/           all user-facing operations as pure functions
       __init__.py       facade: the service functions and their result types
@@ -2235,7 +2238,9 @@ The game and the new installation must not lie in one another. Folders are compa
 a mounted folder or another casing is recognised. A mount of a folder *inside* the game is not.
 
 The verdict compares builds: `fits`, `newer`, or `too_old`. A game that is too old cannot be used; SPT's patches only lead
-back in time, so the player has to update it first.
+back in time, so the player has to update it first. For a newer one the copy is turned back (see below). Whether a creation
+can start is `ready` alone, never the verdict: a newer game is not ready when no published patches lead to the build. The
+message then says whether the game has to be updated first or SPT has not published the patch yet.
 
 ### The steps
 
@@ -2243,6 +2248,8 @@ back in time, so the player has to update it first.
 |---|---|
 | `check` | The game, the folder and the space. `plan_new_installation` does the same without writing and names steps, download size, needed and free space. |
 | `copy` | Everything except `Logs/` and `*.bak`. On Linux files share their data with the original where the file system can (`FICLONE`), on Windows the system's own copy does. Never a hard link: a later write would change both. |
+| `patch-download` | Only for a newer game: every file the patches need, checked by its SHA-256. |
+| `patch` | Only for a newer game: the patches are applied to the copy, one after the other. |
 | `download` | The release archive, from `sptrelease/download.py`, kept in the download cache. Checking its checksum is reported as this step too, so progress never goes back in the plan. |
 | `extract` | Unpacked beside the copy, checked to be a whole SPT for the needed build, then moved over it. The *whole* release is taken, `BepInEx/config` included, because updates never write that. Links, a `.git` and archives over 20 GB unpacked are refused. Nothing downloaded is run. |
 | `setup` | Everything moves to its place, then the folder is set up in sptmod. |
@@ -2252,6 +2259,35 @@ The releases come from `sptrelease/listing.py`; offered are those from 4.0.0 on 
 listing and asks only when the version is not in it. An archive nobody names the size of (5.0) counts as 1.0 GB.
 
 Progress percentages count within a step. The steps are a plain list, so later stages add theirs to it.
+
+### Turning a newer game back
+
+`route.py` reads `mirrors.json` and takes the fewest patches that lead to the needed build. `patches.py` reads that list and
+the documents as untrusted input: https only unless `SPTMOD_SPT_MIRROR_URL` names the host, exact checksums and sizes, no path
+that could lead elsewhere. Documents are kept in the cache as `patch-documents/<sha256>`, downloads beside the copy in
+`sptmod-unfinished/patches/`, each patch's until it is applied.
+
+`patching.py` applies one patch. Every original is proven against the `ConsistencyInfo` of the copy before the first change,
+and every result against the one the patch brings before it replaces anything. So a file is always an original or a proven
+result, and repeating the call goes on. Original and result can have the same size and byte sum; then the lists cannot tell
+them apart, and the SHA-256 of the result is noted down first. The release is only added to a copy whose `ConsistencyInfo`
+names the needed build.
+
+- The chosen patches and how many are applied are part of `state.json`. A continued creation keeps them, unless the game was
+  updated before its copy was complete. A state without them is one from before patches.
+- SPT may withdraw a patch. While none is applied and some of the downloads are missing, a continued creation looks at the
+  published list: when the chosen patches are gone from it, it takes the ones offered now and completes the copy for them,
+  where whole files count as done. While the list cannot be reached, nothing changes. Once a patch is applied, the choice is
+  final, because the copy fits no other patch any more.
+- What the first patch removes or replaces as a whole is not copied. Later patches cannot be used for that, because each result
+  is checked as a whole client.
+- Only files a patch changes are proven by content, and only after the copy and the download; one that is damaged or modified
+  is a refusal then. Damage of the same size in a file no patch touches is not noticed. Files the first document changes by a
+  delta of their own have to be there with their size before anything is copied; what bundles change is not known then. A
+  missing file no patch touches and the game can do without stays the accepted warning (`live_client.is_needed` decides).
+- The space for patched files is estimated until they are downloaded (half the game when the copy shares its data, otherwise
+  its largest file), then worked out from the patches and checked before the first change.
+- While a delta is applied to one file, a request to cancel waits for that file.
 
 ### Interruption
 

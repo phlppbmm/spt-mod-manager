@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Final
@@ -127,7 +127,7 @@ def read_live_client(path: Path, origin: str = "chosen") -> LiveClient:
     return LiveClient(path=folder, version=version, build=build, size=copy.size, origin=origin)
 
 
-def check_files(copy: CopyPlan) -> list[str]:
+def check_files(copy: CopyPlan, needed: Collection[str] = ()) -> list[str]:
     """Compare what ``copy`` takes from the game with the files the game lists, by name and size.
 
     Returns what the player should know: that files are missing the game can
@@ -137,7 +137,8 @@ def check_files(copy: CopyPlan) -> list[str]:
     Raises:
         LiveClientError: a file the game cannot do without is missing or has
             another size: one the game marks as critical, one directly in its
-            folder, or a part of its code.
+            folder, or a part of its code. So is one of ``needed``, which are
+            paths with ``/`` in any casing.
     """
     consistency = read_consistency(copy.source)
     if consistency is None:
@@ -152,8 +153,9 @@ def check_files(copy: CopyPlan) -> list[str]:
         for entry in consistency.entries
         if (entry.path.casefold(), entry.size) not in present and not is_left_out(entry.path)
     ]
+    also_needed = {path.casefold() for path in needed}
     for entry in damaged:
-        if entry.is_critical or "/" not in entry.path or entry.path.casefold().startswith(_CODE_PREFIX):
+        if is_needed(entry) or entry.path.casefold() in also_needed:
             raise LiveClientError(
                 f"Escape from Tarkov in {copy.source} is damaged: {entry.path} is missing or incomplete. "
                 f"{_REPAIR_ADVICE}"
@@ -164,6 +166,17 @@ def check_files(copy: CopyPlan) -> list[str]:
     more = ", ..." if len(damaged) > _MOST_NAMED else ""
     count = "1 file of your game is" if len(damaged) == 1 else f"{len(damaged)} files of your game are"
     return [f"{count} missing or incomplete: {names}{more}. {_REPAIR_ADVICE}"]
+
+
+def is_needed(entry: ConsistencyEntry) -> bool:
+    """Return whether the game cannot do without the listed file.
+
+    That is one it marks as critical, one directly in its folder, or a part of
+    its code. Logs and backups never are.
+    """
+    if is_left_out(entry.path):
+        return False
+    return entry.is_critical or "/" not in entry.path or entry.path.casefold().startswith(_CODE_PREFIX)
 
 
 def read_consistency(folder: Path) -> Consistency | None:

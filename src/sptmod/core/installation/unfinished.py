@@ -26,6 +26,7 @@ from sptmod.core.errors import (
     OperationInProgressError,
 )
 from sptmod.core.installation.copying import plain_reason
+from sptmod.core.installation.patches import Patch
 from sptmod.core.models import Json
 from sptmod.core.workspace import (
     LOCK_FILE_NAME,
@@ -36,6 +37,7 @@ from sptmod.core.workspace import (
 )
 
 _CLIENT_DIR_NAME: Final = "client"
+_PATCHES_DIR_NAME: Final = "patches"
 _STATE_DRAFT_NAME: Final = "state.json.part"
 _CANCEL_FILE_NAME: Final = "cancel"
 # What may lie in the folder before anything is written down about the installation.
@@ -55,6 +57,9 @@ class InstallationState:
         spt_version: The SPT version being installed.
         client_build: The client build that version needs.
         done: The names of the steps that are complete.
+        route: The patches that turn the copy back to that build, in order;
+            empty when the game has it already.
+        patched: How many of them are applied.
     """
 
     source: str
@@ -62,6 +67,8 @@ class InstallationState:
     spt_version: str
     client_build: int
     done: tuple[str, ...]
+    route: tuple[Patch, ...] = ()
+    patched: int = 0
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,11 @@ class Unfinished:
     def client(self) -> Path:
         """The folder the installation is built in."""
         return self._folder / _CLIENT_DIR_NAME
+
+    @property
+    def patches(self) -> Path:
+        """The folder for the patches, their downloads and the work on them."""
+        return self._folder / _PATCHES_DIR_NAME
 
     def ensure_usable(self) -> None:
         """Make sure an installation can be created or continued in the target.
@@ -383,6 +395,7 @@ class Unfinished:
 
 def _parsed(content: Json) -> _Record | None:
     """Return the record ``content`` stands for, or ``None`` if it is none."""
+    more: dict[str, Json] = content if isinstance(content, dict) else {}
     match content:
         case {
             "source": str() as source,
@@ -394,11 +407,33 @@ def _parsed(content: Json) -> _Record | None:
         }:
             steps = tuple(name for name in done if isinstance(name, str))
             entries = tuple(name for name in moving if isinstance(name, str))
-            if len(steps) == len(done) and len(entries) == len(moving):
-                return _Record(InstallationState(source, source_build, spt_version, client_build, steps), entries)
+            # Installations begun before patches were possible say nothing about them.
+            route, patched = _parsed_route(more.get("route", [])), more.get("patched", 0)
+            is_whole = len(steps) == len(done) and len(entries) == len(moving)
+            if is_whole and route is not None and isinstance(patched, int) and 0 <= patched <= len(route):
+                state = InstallationState(source, source_build, spt_version, client_build, steps, route, patched)
+                return _Record(state, entries)
         case _:
             pass
     return None
+
+
+def _parsed_route(content: Json) -> tuple[Patch, ...] | None:
+    """Return the patches ``content`` stands for, or ``None`` if it holds anything else."""
+    route: list[Patch] = []
+    for item in content if isinstance(content, list) else [None]:
+        match item:
+            case {
+                "source_build": int() as source_build,
+                "target_build": int() as target_build,
+                "document_sha256": str() as document_sha256,
+                "document_urls": list() as urls,
+            }:
+                addresses = tuple(url for url in urls if isinstance(url, str))
+                route.append(Patch(source_build, target_build, document_sha256, addresses))
+            case _:
+                return None
+    return tuple(route)
 
 
 def _names(folder: Path) -> set[str]:

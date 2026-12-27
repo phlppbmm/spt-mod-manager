@@ -1851,8 +1851,16 @@ so instead of promising more.
    `SPT_Data/database/templates/items.json`, `winhttp.dll` and `doorstop_config.ini`. None of these files may be empty,
    and two runtime directories that map to the same place are refused. A wrapper folder is refused, not unwrapped. The
    `ArchiveError` names what is missing.
+   The folder decides, not the release: when `GameLayout.is_il2cpp` says SPT 5, all of these files are required whether
+   or not the folder has them, and so are `version.dll`, `dotnet/coreclr.dll`, `dotnet/System.Private.CoreLib.dll`,
+   `BepInEx/core/BepInEx.Unity.IL2CPP.dll`, a zip in `BepInEx/unity-libs/`, `plugins/sptushonka/SPTushonka.Core.dll` and
+   `patchers/sptushonka-prepatch.dll`. Antivirus programs delete some of them, and applying the installed release again
+   brings them back. `SPT_Data/checks.dat` is not read: it lists 489 of the 2,603 files there, and its hashes need a new
+   dependency. Before step 6, a release of SPT 5 for a folder of SPT 4 and the reverse are refused by the names of their
+   files (`is_of_other_generation`), so also when no installed version can be read.
 8. Under the game lock: `ensure_installable` again, then one switch deletes the program files the release no longer
-   ships and puts the include set in place, with the release's `SPT_Runtime/` prefix rewritten to the layout's runtime
+   ships (in SPT 5 also in `dotnet/`, the zip in `BepInEx/unity-libs/` and leftovers of SPT 4's client files) and puts the
+   include set in place, with the release's `SPT_Runtime/` prefix rewritten to the layout's runtime
    directory. Everything lands in **one** commit `spt: <version>` — no trailers, so the touched paths stay unowned by any
    mod and later changes to them classify as `game_files_changed`. Afterwards `sptmod.sptversion` is resolved again from
    the freshly written `SPT.Server.exe` and stored.
@@ -1891,7 +1899,10 @@ The undo refuses with a `GitError` and changes nothing when:
 - there is no such change, or the state before it holds no server program, as in a folder set up before program files
   were tracked: "There is no SPT version change to undo.";
 - the state before it is no complete SPT by the rule of step 7 (a server program, `SPT_Data`, `BepInEx/core` and the
-  named files the game folder has now). The message names what is missing;
+  named files the game folder has now, or all of SPT 5). The message names what is missing. An SPT 5 set up by an
+  sptmod that did not know it has no recorded `version.dll` and `dotnet/`. The next operation records them, after an
+  update found at the same time, so they never pass for files of the version before it;
+- it leads from SPT 5 to SPT 4 or the reverse, because the game itself is another one;
 - other SPT files changed separately from it, so the versions would be mixed. That is a `snapshot: game files updated`
   without a server program, recorded after the change or within a day before it. For a `spt:` change only later ones
   count, because sptmod wrote the whole program set. `SPT_Data/configs/**`, the JSON files directly in the runtime
@@ -1913,7 +1924,9 @@ belong to nobody are reported only by the undo itself.
 **What a version change never touches:** player profiles and everything else under `<runtime>/user/`,
 `BepInEx/config/**` (BepInEx and mod settings), and every plugin or patcher that is not SPT's own. These are
 structurally outside `is_game_program_path`, so they are neither written nor deleted nor part of the commit; a
-release that shipped such a file would have it dropped silently. The four loader files in the game root are matched by
+release that shipped such a file would have it dropped silently. SPT 5.0.0 ships two, `BepInEx/config/BepInEx.cfg` and
+`com.bepis.bepinex.configurationmanager.cfg`: an update never writes them, but a new installation needs them from the
+release, and `release_files` does not return them. The four loader files in the game root are matched by
 name, case-sensitively, exactly as git applies the whitelist patterns.
 
 **The mods are looked at twice, over two different questions.** Beforehand the service answers whether a mod has any

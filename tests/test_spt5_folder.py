@@ -317,8 +317,12 @@ def test_changed_client_files_an_older_version_adopted_count_as_spts(game: Path)
     assert not (report.modified_mod_settings or report.other_modified)
 
 
-def test_completing_the_records_leaves_an_earlier_update_undoable(game: Path, tmp_path: Path) -> None:
-    """What was only recorded late is no part of an update and does not stop its undo."""
+def test_an_earlier_update_an_older_version_recorded_is_not_undone(game: Path, tmp_path: Path) -> None:
+    """The state before it never held the loader and the .NET runtime, so they are named.
+
+    They are the same here, but nothing recorded says so: usually an update
+    brings its own, and going back would mix two versions.
+    """
     record_before_spt5(game)
     rules = (game / ".gitignore").read_bytes()
     kept = {path: (game / path).read_bytes() for path in NEW_IN_SPT5}
@@ -332,7 +336,8 @@ def test_completing_the_records_leaves_an_earlier_update_undoable(game: Path, tm
     _install(game, tmp_path)
 
     plan = services.plan_spt_undo(game)
-    assert (plan.available, plan.to_version) == (True, SERIES_5_0.installed)
+    assert not plan.available
+    assert "version.dll" in plan.reason
 
 
 def test_going_back_to_a_setup_that_missed_files_of_spt5_keeps_them(game: Path, tmp_path: Path) -> None:
@@ -349,7 +354,7 @@ def test_going_back_to_a_setup_that_missed_files_of_spt5_keeps_them(game: Path, 
     return_to_setup(game)
 
     after = managed_files(game)
-    assert {path for path in before if path != ".gitignore" and before[path] != after.get(path)} == set()
+    assert {path for path, entry in before.items() if path != ".gitignore" and entry != after.get(path)} == set()
 
 
 def test_going_back_to_a_setup_with_spt4_takes_spt5_away(tmp_path: Path) -> None:

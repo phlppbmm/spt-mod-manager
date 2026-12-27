@@ -90,6 +90,7 @@ SERIES_4_0 = Series("SPT", "4.0.1", "4.0.2", "4.0.3")
 SERIES_4_1 = Series("SPT_Runtime", "4.1.0", "4.1.1", "4.1.2")
 SERIES_5_0 = Series("SPT_Runtime", "5.0.0", "5.0.1", "5.0.2", is_il2cpp=True)
 BOTH_LAYOUTS = [pytest.param(SERIES_4_0, id="4.0-layout"), pytest.param(SERIES_4_1, id="4.1-layout")]
+ALL_LAYOUTS = [*BOTH_LAYOUTS, pytest.param(SERIES_5_0, id="5.0-layout")]
 
 
 def build_installation(root: Path, series: Series) -> Path:

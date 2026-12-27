@@ -48,6 +48,7 @@ _PROGRAM_FILES = (
 _IGNORED_NOISE = (
     "{runtime}/user/logs/server.log",
     "{runtime}/user/cache/entry.bin",
+    "{runtime}/user/cache/bundles/0A1B2C3D/weapons/plugin.dll",
     "{runtime}/user/certs/cert.pem",
     "{runtime}/user/profiles/backups/old.json",
     "{runtime}/SPT_Data/cache/entry.bin",

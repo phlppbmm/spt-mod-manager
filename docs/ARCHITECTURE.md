@@ -40,13 +40,14 @@ src/sptmod/
       launcher.py       one launch: the server, the sign-in, the game client
       spawn.py          starting server/client/watcher in the official launcher's environment
       client_files.py   SPT 5.0: patching the game files, clean-up before a start, putting the originals back
+      bundles.py        SPT 5.0: fetching the mod files of the server that are missing here
       first_start.py    what the files an SPT 5.0 game writes tell about its start
       watch.py          waiting for the game to close, cleanup afterwards
       state.py          the launch state file and the launch log of a game directory
       status.py         what of an installation runs, and closing it again
       process.py        starting, finding and closing the processes of a launch
     child_environment.py  the player's own environment for every started program
-    sptserver.py        SPT launcher API of this machine or a Fika host (address, ping, profiles, login)
+    sptserver.py        SPT launcher API of this machine or a Fika host (address, ping, profiles, login, mod files)
     repo.py             THE git layer; the ONLY module allowed to use subprocess
     git_settings.py     the settings and variables every git call gets
     durable.py          flushing what was written to the disk
@@ -242,7 +243,7 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   environment is passed on unchanged.
 - `httpx` only in `core/forge/client.py` (read-only Forge API with throttling),
   `core/sptserver.py` (an SPT server — this machine's or a Fika host's — with a
-  self-signed cert and zlib bodies) and `core/sptrelease/client.py` (the SPT
+  self-signed cert and zlib bodies, for SPT 5.0 also its mod files) and `core/sptrelease/client.py` (the SPT
   release sources on api.github.com, anonymous, one GET each) — one module per remote
   service. The release *archive* is downloaded through `ForgeClient.stream`,
   which takes an arbitrary URL, so no fourth module appears.
@@ -1669,7 +1670,12 @@ its own game; a newer launch that took over is left alone.
 
 **Stopping during a launch:** `stop_game` clears the notes first. A launch that
 finds its notes or its server gone after it started the game fails with
-"The launch was stopped." and closes the game again.
+"The launch was stopped." and closes the game again. A stop has nothing to clear
+while a launch has noted nothing yet: until its server is started, when nothing was
+remembered before (for SPT 5.0 that includes patching the game files), and on a
+Fika host until the game is started (for SPT 5.0 that includes loading mod files).
+Such a stop reports that there is nothing to close, and the launch goes on. The app
+offers no Stop during a launch.
 
 **Server reuse:** `launch_profile` will reuse a server that is already running
 unless it fails to answer or the port is held by a different program. A program
@@ -1762,6 +1768,27 @@ the originals back, see "Going back to the state at setup".
 both only while it patches, so no change of SPT swaps the patches meanwhile; the
 return holds both throughout. Taking the launch lock never waits, except in the
 watcher, which holds no other.
+
+**Mod files of the server (SPT 5.0):** the client of 5.0 no longer downloads the
+bundles of the server's mods and relies on its launcher for it. `bundles.py` does
+that after the sign-in, on a Fika host as on a server of this machine: GET
+`/singleplayer/bundles` lists them, `/files/bundle/<name>` sends one. The step is
+`bundles`, at 80 to 95 %, and names count, file and megabytes.
+
+- A file is here when `user/cache/bundles/<CRC-32>/<name>` has the listed size, or
+  when `<mod>/bundles/<name>` has that size and the listed write time or checksum.
+  These are the rules of the official launcher, so both share one cache. The cache
+  is never recorded.
+- The list may come from a stranger. A name that is absolute, holds `..`, a
+  backslash, a drive or a reserved Windows name refuses the whole list before the
+  first download, and links that lead out of the cache or the mod are not followed.
+- A file is written beside its place, checked for size and CRC-32 (which the official
+  launcher does not do) and renamed. Each gets three attempts, one after the other;
+  the free space is checked first.
+- No list (`404`, `null` or empty) means nothing to do. An unreadable list or a file
+  that does not arrive fails the launch like every later step.
+- `ClearCacheOnLaunch` of the launcher settings is not followed: sptmod never empties
+  a cache.
 
 **Windows spawn:** plain `EscapeFromTarkov.exe` with the working directory as the
 game root. Process flags are `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
@@ -2548,7 +2575,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `tests/test_launch_watch.py` (watcher: client pid poll, server lifecycle,
   `started_by_sptmod` flag), `tests/test_launch_spt5_start.py` (an SPT 5.0 launch
   as a whole: refusals, the game files, the long first start, how far a game got),
-  `tests/test_launch_client_files.py` (patching, clean-up and restore on their own),
+  `tests/test_launch_bundles.py` (the mod files of the server, hostile lists and
+  broken downloads), `tests/test_launch_client_files.py` (patching, clean-up and restore on their own),
   `tests/test_spt5_client_files.py` (the same across SPT changes, the official
   launcher and the return to the setup).
 - Ownership and switch tests: `tests/test_sequences_take_out.py` (install, update,

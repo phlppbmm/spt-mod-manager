@@ -18,6 +18,7 @@ import time
 import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 from blackbox.client_files import ORIGINALS
 
@@ -30,6 +31,11 @@ GAME_GATE = "game-may-finish-its-files"
 # A stub a crashed test run left behind ends on its own after this time.
 _LIFETIME_SECONDS = 600
 _POLL_SECONDS = 0.01
+
+
+def bundles_folder(directory: Path) -> Path:
+    """Return the folder with the mod files the server offers to other players."""
+    return directory / "bundles"
 
 
 def note_path(directory: Path, pid: int) -> Path:
@@ -162,6 +168,23 @@ def _accounts() -> dict[str, dict[str, object]]:
     return found
 
 
+def _offered(directory: Path) -> list[dict[str, object]]:
+    """Return the list the server of SPT 5 describes its mod files with."""
+    folder = bundles_folder(directory)
+    return [
+        {
+            "FileName": file.relative_to(folder).as_posix(),
+            "ModPath": "./user/mods/Host",
+            "Crc": zlib.crc32(file.read_bytes()),
+            "Size": file.stat().st_size,
+            "ModifiedUtcTicks": 0,
+            "Dependencies": [],
+        }
+        for file in sorted(folder.rglob("*"))
+        if file.is_file()
+    ]
+
+
 class _Server(ThreadingHTTPServer):
     """The launcher API over HTTPS with the scenario's self-signed certificate."""
 
@@ -194,6 +217,11 @@ class _LauncherApi(SimpleHTTPRequestHandler):
             self._answer("Pong!")
         elif page == "GET /launcher/v2/profiles":
             self._answer(list(self.server.accounts.values()))
+        elif page == "GET /singleplayer/bundles":
+            self._send(json.dumps(_offered(self.server.directory)).encode())
+        elif page.startswith("GET /files/bundle/"):
+            name = unquote(self.path.removeprefix("/files/bundle/"))
+            self._send((bundles_folder(self.server.directory) / name).read_bytes())
         elif page == "PUT /launcher/v2/login":
             self._sign_in(self.server)
         else:
@@ -217,6 +245,10 @@ class _LauncherApi(SimpleHTTPRequestHandler):
         body = json.dumps({"Response": response}).encode()
         if self.headers.get("responsecompressed") != "0":
             body = zlib.compress(body)
+        self._send(body)
+
+    def _send(self, body: bytes) -> None:
+        """Send ``body`` as it is."""
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

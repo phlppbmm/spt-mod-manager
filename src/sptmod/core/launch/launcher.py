@@ -19,6 +19,7 @@ from sptmod.core.errors import (
     ServerPortBusyError,
 )
 from sptmod.core.game_dir import GameLayout, GameProcess, detect_layout
+from sptmod.core.launch.bundles import fetch_bundles
 from sptmod.core.launch.client_files import prepare_client_files
 from sptmod.core.launch.first_start import files_missing
 from sptmod.core.launch.process import live_ref, running_ref, terminate
@@ -55,6 +56,8 @@ _FOLDER_TIMEOUT: Final = 300.0
 # mod set and the server, and between the profiles of a host and the sign-in.
 _CLIENT_FILES_LOCAL: Final = (4, 5)
 _CLIENT_FILES_ON_HOST: Final = (40, 80)
+# Between the sign-in and the start of the game, for SPT 5.0.
+_BUNDLES: Final = (80, 95)
 class LaunchStep(StrEnum):
     """The phases a launch reports progress for."""
 
@@ -64,6 +67,7 @@ class LaunchStep(StrEnum):
     WAITING = "waiting"
     HOST = "host"
     LOGIN = "login"
+    BUNDLES = "bundles"
     CLIENT = "client"
     DONE = "done"
 
@@ -248,6 +252,7 @@ def _launch(
             )
 
         log(path, f"The SPT server signed {nickname} in.")
+        _fetch_bundles(layout, base_url, progress)
         _report(progress, LaunchStep.CLIENT, 95, "Starting the game")
         client = _start_client(layout, base_url, state, started)
         _report(progress, LaunchStep.DONE, 100, _starting_message(path))
@@ -292,6 +297,7 @@ def _launch_on_host(
             f"{profile.nickname}. Profiles that need a password cannot be used."
         )
     log(path, f"The host signed {profile.nickname} in.")
+    _fetch_bundles(layout, fika_host, progress)
 
     _report(progress, LaunchStep.CLIENT, 95, "Starting the game")
     previous = read_state(path)
@@ -334,12 +340,7 @@ def _prepare_spt5(
     if not layout.is_il2cpp:
         return
     check_spt5_ready(layout, starts_server=starts_server)
-    first, last = percents
-
-    def report(step: str, percent: int, message: str) -> None:
-        del step
-        _report(progress, LaunchStep.CLIENT_FILES, first + percent * (last - first) // 100, message)
-
+    report = _as_step(progress, LaunchStep.CLIENT_FILES, percents)
     root = layout.root
     try:
         handle = acquire_lock(root / LOCK_FILE_NAME, LAUNCHING, report, _FOLDER_TIMEOUT, POLL_SECONDS)
@@ -350,6 +351,27 @@ def _prepare_spt5(
             log(root, "The game files were patched for this SPT version.")
     finally:
         release_lock(handle)
+
+
+def _fetch_bundles(layout: GameLayout, base_url: str, progress: Progress | None) -> None:
+    """Fetch the mod files of the server that are missing here, which the client of SPT 5.0 no longer does.
+
+    Raises:
+        LaunchError: They cannot be listed, fetched or stored.
+    """
+    if layout.is_il2cpp:
+        fetch_bundles(layout, base_url, _as_step(progress, LaunchStep.BUNDLES, _BUNDLES))
+
+
+def _as_step(progress: Progress | None, name: LaunchStep, percents: tuple[int, int]) -> Progress:
+    """Return a callback that reports work of its own as the step ``name`` of the launch, between ``percents``."""
+    first, last = percents
+
+    def report(step: str, percent: int, message: str) -> None:
+        del step
+        _report(progress, name, first + percent * (last - first) // 100, message)
+
+    return report
 
 
 def _starting_message(path: Path) -> str:

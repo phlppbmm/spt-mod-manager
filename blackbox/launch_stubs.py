@@ -170,6 +170,12 @@ class LaunchStubs:
             if note["role"] == role
         ]
 
+    def offer_bundle(self, name: str, content: bytes) -> None:
+        """Let every server offer the mod file ``name`` to the players that join it."""
+        file = stub_programs.bundles_folder(self._directory) / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+
     def seen_by(self, game: StubProcess) -> dict[str, bytes]:
         """Return the game files SPT 5 patches, as ``game`` found them when it started."""
         path = stub_programs.seen_path(self._directory, game.pid)

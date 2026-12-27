@@ -9,6 +9,7 @@ respx, and the files BepInEx generates are written by the tests.
 import json
 import os
 import subprocess
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import respx
 from client_folder import ASSEMBLY, CLIENT, FIRST_SPT, NEXT_BUILD, NEXT_CLIENT, ClientFolder
 from fixture_types import SpawnSleeper
 from fixtures_launch import LaunchableGameDir, kill_launchable_processes, process_ref, stub_dump, write_launch_state
-from launch_helpers import capture_progress, login_ok, pong_route, ticking, wait_until
+from launch_helpers import capture_progress, login_ok, pong_route, running_in, ticking, wait_until
 from sptmod.core import game_dir
 from sptmod.core.errors import GameRunningError, LaunchError, LauncherSettingsError, OperationInProgressError
 from sptmod.core.game_dir import GameProcess
@@ -32,7 +33,7 @@ from sptmod.core.launch import (
     launch_status,
     watch_game,
 )
-from sptmod.core.sptserver import PING_PATH, PROFILES_PATH
+from sptmod.core.sptserver import BUNDLE_FILE_PATH, BUNDLES_PATH, PING_PATH, PROFILES_PATH
 from sptmod.core.workspace import LOCK_FILE_NAME, acquire_lock, release_lock
 
 pytestmark = pytest.mark.timeout(5)
@@ -63,6 +64,7 @@ def _free_then_answering(router: respx.MockRouter) -> None:
     pong = httpx.Response(200, json={"Response": "Pong!"})
     router.get(PING_PATH).mock(side_effect=[httpx.ConnectError("refused"), pong, pong])
     login_ok(router)
+    router.get(BUNDLES_PATH).respond(200, json=[])
 
 
 def _host_answers(router: respx.MockRouter, d: LaunchableGameDir) -> None:
@@ -71,6 +73,7 @@ def _host_answers(router: respx.MockRouter, d: LaunchableGameDir) -> None:
     login_ok(router)
     profile = {"profileId": d.profile_id, "username": d.username, "nickname": d.nickname}
     router.get(PROFILES_PATH).respond(200, json={"Response": [profile]})
+    router.get(BUNDLES_PATH).respond(200, json=[])
 
 
 @pytest.fixture(name="spt5")
@@ -326,6 +329,75 @@ def test_a_folder_of_an_older_spt_is_neither_patched_nor_cleaned_up(fake_launcha
 
 
 # --------------------------------------------------------------------------
+# the mod files of the server
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("on_host", [False, True], ids=["local-server", "fika-host"])
+def test_missing_mod_files_are_fetched_between_sign_in_and_game(spt5: LaunchableGameDir, on_host: bool) -> None:
+    """The step lies between 80 and 95 percent, and the file is there before the game is started."""
+    content = b"a rifle"
+    entry = {"FileName": "rifle.bundle", "ModPath": "user/mods/Guns", "Crc": zlib.crc32(content), "Size": 7}
+    stored = spt5.root / f"SPT_Runtime/user/cache/bundles/{entry['Crc']:08X}/rifle.bundle"
+    events: list[tuple[str, int]] = []
+    ready: list[bool] = []
+
+    def _look(step: str, percent: int, message: str) -> None:
+        del message
+        events.append((step, percent))
+        if step == "client":
+            ready.append(stored.exists())
+
+    with respx.mock(base_url=HOST if on_host else spt5.base_url) as router:
+        if on_host:
+            _host_answers(router, spt5)
+        else:
+            _free_then_answering(router)
+        router.get(BUNDLES_PATH).respond(200, json=[entry])
+        router.get(f"{BUNDLE_FILE_PATH}rifle.bundle").respond(200, content=content)
+        launch_profile(
+            spt5.root, spt5.profile_id, True, _look, fika_host=HOST if on_host else "", poll_seconds=0.01
+        )
+
+    assert ready == [True]
+    assert list(dict.fromkeys(step for step, _ in events))[-4:] == ["login", "bundles", "client", "done"]
+    percents = [percent for _, percent in events]
+    assert percents == sorted(percents)
+    assert {percent for step, percent in events if step == "bundles"} >= {80, 95}
+
+
+@pytest.mark.parametrize("on_host", [False, True], ids=["local-server", "fika-host"])
+def test_mod_files_that_cannot_be_fetched_undo_the_launch(spt5: LaunchableGameDir, on_host: bool) -> None:
+    """No game is started, the server of this launch is closed again and nothing is remembered."""
+    with respx.mock(base_url=HOST if on_host else spt5.base_url) as router:
+        if on_host:
+            _host_answers(router, spt5)
+        else:
+            _free_then_answering(router)
+        router.get(BUNDLES_PATH).respond(500)
+        with pytest.raises(LaunchError, match="mod files"):
+            launch_profile(spt5.root, spt5.profile_id, fika_host=HOST if on_host else "", poll_seconds=0.01)
+
+    assert not running_in(spt5.root)
+    assert not Path(f"{spt5.umu_path}.dump.json").exists()
+    assert not (spt5.root / LAUNCH_STATE_FILE_NAME).exists()
+
+
+def test_the_server_of_an_older_spt_is_not_asked_for_mod_files(fake_launchable_dir: LaunchableGameDir) -> None:
+    """The client of SPT 4.1 fetches them itself, and the launch goes from the sign-in to the game."""
+    d = fake_launchable_dir
+    events, progress = capture_progress()
+
+    with respx.mock(base_url=HOST, assert_all_called=False) as router:
+        _host_answers(router, d)
+        question = router.get(BUNDLES_PATH).respond(500)
+        launch_profile(d.root, d.profile_id, True, progress, fika_host=HOST)
+
+    assert not question.called
+    assert [(step, percent) for step, percent, _ in events][-3:] == [("login", 80), ("client", 95), ("done", 100)]
+
+
+# --------------------------------------------------------------------------
 # the long first start
 # --------------------------------------------------------------------------
 
@@ -370,7 +442,7 @@ def test_the_status_says_so_until_the_files_are_ready(spt5: LaunchableGameDir) -
 def test_the_status_of_an_older_spt_never_says_so(fake_launchable_dir: LaunchableGameDir) -> None:
     """SPT 4.1 generates no such files, so their absence means nothing there."""
     d = fake_launchable_dir
-    with respx.mock(base_url=HOST) as router:
+    with respx.mock(base_url=HOST, assert_all_called=False) as router:
         _host_answers(router, d)
         launch_profile(d.root, d.profile_id, fika_host=HOST)
 

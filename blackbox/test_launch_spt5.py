@@ -5,6 +5,7 @@ folder with the files that tell SPT 5.0 apart.
 """
 
 import json
+import zlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from blackbox.game import build_game, game_client_files, profile_document
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.json_values import as_object
 from blackbox.launch_scenario import LaunchScenario
-from blackbox.launch_stubs import LaunchStubs
+from blackbox.launch_stubs import LaunchStubs, ReservedPort
 from blackbox.layouts import SPT_50
 
 # What the official launcher removes before a start, as far as the synthetic game has it.
@@ -78,7 +79,7 @@ def test_spt5_starts_on_patched_files_with_both_dll_overrides_and_can_be_stopped
     patched = patched_files(SPT_50.spt_version)
     assert spt5.stubs.seen_by(game) == patched
     steps = list(dict.fromkeys(event.step for event in launched.progress))
-    assert steps == ["client-files", "server", "waiting", "login", "client", "done"]
+    assert steps == ["client-files", "server", "waiting", "login", "bundles", "client", "done"]
     percents = [event.percent for event in launched.progress]
     assert percents == sorted(percents)
     assert game.environment["WINEDLLOVERRIDES"] == "winhttp=n,b;version=n,b"
@@ -111,6 +112,36 @@ def test_going_back_to_the_setup_brings_the_original_game_files_back(spt5: Launc
     assert not before.without(_CLEANED_UP).differences(kept.without(copies))
     spt5.arrange_launch()
     assert spt5.stubs.seen_by(spt5.stubs.wait_for("game")) == patched_files(SPT_50.spt_version)
+
+
+def test_joining_a_host_brings_its_mod_files(spt5: LaunchScenario, tmp_path: Path) -> None:
+    """Join the server of another installation that offers a mod file, twice.
+
+    The client of SPT 5.0 cannot load a raid without it and does not fetch it
+    itself. It lies in the cache the client reads, under its checksum, before
+    the game starts. The second launch has nothing left to load.
+    """
+    stubs, sptmod = spt5.stubs, spt5.sptmod
+    content = b"UnityFS\x00" + bytes(range(256))
+    stubs.offer_bundle("weapons/big rifle.bundle", content)
+    port = ReservedPort()
+    host = build_game(tmp_path / "host", SPT_50)
+    stubs.prepare(host, port.number)
+    stubs.start_server(host)
+    sptmod.arrange_rpc("set_fika_settings", role="client", host_address=f"127.0.0.1:{port.number}")
+
+    first = spt5.launch()
+
+    assert first.succeeded, first.describe()
+    stored = f"{SPT_50.runtime}/user/cache/bundles/{zlib.crc32(content):08X}/weapons/big rifle.bundle"
+    assert sptmod.game.path(stored).read_bytes() == content
+    assert any("1 of 1" in event.message and "big rifle" in event.message for event in first.progress)
+    stubs.wait_for("game")
+    spt5.stop()
+    again = spt5.launch()
+    assert again.succeeded, again.describe()
+    assert not any("big rifle" in event.message for event in again.progress)
+    port.release()
 
 
 @pytest.mark.usefixtures("dotnet")

@@ -3,16 +3,19 @@
 This is the second module allowed to use ``httpx``: the SPT server is a
 different remote service than the Forge, reached with a self-signed
 certificate, zlib bodies and PUT writes. Only the calls a launch needs live
-here — reachability, the profiles of a Fika host, and sign-in.
+here — reachability, the profiles of a Fika host, sign-in, and the mod files
+of the server.
 """
 
 import http
 import json
 import ssl
 import zlib
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -26,6 +29,10 @@ REQUEST_TIMEOUT: Final = 10.0
 PING_PATH: Final = "/launcher/v2/ping"
 LOGIN_PATH: Final = "/launcher/v2/login"
 PROFILES_PATH: Final = "/launcher/v2/profiles"
+BUNDLES_PATH: Final = "/singleplayer/bundles"
+BUNDLE_FILE_PATH: Final = "/files/bundle/"
+# What the official launcher allows a server to take before it answers.
+BUNDLE_TIMEOUT: Final = 100.0
 PONG: Final = "Pong!"
 
 # Addresses that mean "every interface" in the server configuration; the game
@@ -34,6 +41,9 @@ _ANY_HOSTS: Final[tuple[str, ...]] = ("", "0.0.0.0", "::", "[::]")
 
 # Asks the server for a plain JSON answer instead of a zlib-deflated one.
 _RAW_RESPONSE_HEADERS: Final[dict[str, str]] = {"responsecompressed": "0"}
+
+_BUNDLE_LIST_LIMIT: Final = 64 << 20
+_PIECE: Final = 1 << 20
 
 type PortState = Literal["free", "spt", "foreign", "timeout"]
 
@@ -142,6 +152,78 @@ def host_profiles(base_url: str, timeout: float = REQUEST_TIMEOUT) -> list[Remot
         return []
     read = (_remote_profile(entry) for entry in listed)
     return [profile for profile in read if profile is not None]
+
+
+def bundle_list(base_url: str, timeout: float = BUNDLE_TIMEOUT) -> list[Json]:
+    """Return the mod files the SPT server at ``base_url`` lists, as it describes them.
+
+    Empty when it has none or does not know the question. The answer may come
+    from a stranger, so its size is limited and its entries are not judged here.
+
+    Raises:
+        LaunchError: The server stopped answering, or its answer is no list.
+    """
+    body = b""
+    try:
+        with (
+            httpx.Client(verify=False, timeout=timeout) as client,
+            client.stream("GET", f"{base_url}{BUNDLES_PATH}", headers=_RAW_RESPONSE_HEADERS) as response,
+        ):
+            if response.status_code == http.HTTPStatus.NOT_FOUND:
+                return []
+            response.raise_for_status()
+            for piece in response.iter_bytes(_PIECE):
+                body += piece
+                if len(body) > _BUNDLE_LIST_LIMIT:
+                    break
+    except httpx.HTTPError as error:
+        raise LaunchError(f"The server did not send the list of its mod files: {error}") from error
+    try:
+        listed = _limited_json(body)
+    except (ValueError, zlib.error, RecursionError) as error:
+        raise LaunchError(
+            "The list of mod files the server sent cannot be read. Tell whoever runs the server."
+        ) from error
+    return listed
+
+
+def _limited_json(body: bytes) -> list[Json]:
+    """Return the list in ``body``, plain or deflated, empty for ``null``.
+
+    Raises:
+        ValueError: It is something else or too large.
+        zlib.error: It is neither JSON nor deflated.
+        RecursionError: It is nested without end.
+    """
+    if body.startswith(b"x"):  # the first byte of every deflated answer, and of no JSON
+        unpacker = zlib.decompressobj()
+        body = unpacker.decompress(body, _BUNDLE_LIST_LIMIT)
+        if not unpacker.eof:
+            raise ValueError("cut short or too large")
+    listed: Json = json.loads(body)
+    if listed is None:
+        return []
+    if not isinstance(listed, list):
+        raise ValueError("no list")
+    return listed
+
+
+def bundle_content(base_url: str, name: str, timeout: float = BUNDLE_TIMEOUT) -> Generator[bytes]:
+    """Yield the content of the mod file ``name`` of the server at ``base_url`` in pieces.
+
+    Raises:
+        LaunchError: The server stopped answering or does not have it.
+    """
+    headers = _RAW_RESPONSE_HEADERS | {"Accept-Encoding": "identity"}
+    try:
+        with (
+            httpx.Client(verify=False, timeout=timeout) as client,
+            client.stream("GET", f"{base_url}{BUNDLE_FILE_PATH}{quote(name)}", headers=headers) as response,
+        ):
+            response.raise_for_status()
+            yield from response.iter_bytes(_PIECE)
+    except httpx.HTTPError as error:
+        raise LaunchError(f"The server did not send it: {error}") from error
 
 
 def _remote_profile(entry: Json) -> RemoteProfile | None:

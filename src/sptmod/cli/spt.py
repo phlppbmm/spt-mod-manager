@@ -68,8 +68,13 @@ def _confirm_spt_change(wanted: str, current: str, yes: bool) -> None:
     """Ask before the version changes, naming the safety copy in plain words."""
     if yes:
         return
+    change = (
+        f"install SPT {current} again"
+        if current and compare_versions(wanted, current) == 0
+        else f"change SPT from {current or 'the installed version'} to {wanted}"
+    )
     if not _confirmed(
-        f"change SPT from {current or 'the installed version'} to {wanted}? "
+        f"{change}? "
         "Your profiles, settings and installed mods stay as they are, and the "
         "current state of the game folder is secured first, so you can go back"
     ):
@@ -101,6 +106,7 @@ def _spt_releases(wanted: str, newer: bool) -> services.SptReleaseList:
     """Return the release list, refusing ``wanted`` in the wrong direction.
 
     Another major version is refused in both directions, before anything is asked.
+    The installed version counts as an update to itself, which brings lost files back.
     While the installed version cannot be read there is nothing to compare
     against, so both directions are allowed. Only an empty list refuses the
     change -- there is nothing to resolve the wanted version against then --
@@ -120,7 +126,7 @@ def _spt_releases(wanted: str, newer: bool) -> services.SptReleaseList:
         return releases
     order = compare_versions(wanted, releases.current_version)
     installed = releases.current_version
-    if newer and order <= 0:
+    if newer and order < 0:
         raise typer.BadParameter(
             f"SPT {wanted} is not newer than the installed {installed}; "
             f"go back to it with 'sptmod spt downgrade'"
@@ -128,7 +134,7 @@ def _spt_releases(wanted: str, newer: bool) -> services.SptReleaseList:
     if not newer and order >= 0:
         raise typer.BadParameter(
             f"SPT {wanted} is not older than the installed {installed}; "
-            f"move up to it with 'sptmod spt update'"
+            f"{'install it again' if order == 0 else 'move up to it'} with 'sptmod spt update'"
         )
     return releases
 
@@ -224,7 +230,7 @@ def spt_update(
         ),
     ] = False,
 ) -> None:
-    """Change the game directory to a newer SPT version."""
+    """Change the game directory to a newer SPT version, or install the same one again."""
     with _handled():
         _change_spt_version(
             spt_version,

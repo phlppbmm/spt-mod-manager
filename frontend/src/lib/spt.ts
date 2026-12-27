@@ -12,7 +12,7 @@ const KNOWN_DATE_YEAR = 2000;
 
 export type ReleaseState = 'installed' | 'newer' | 'older';
 
-export type ChangeKind = 'update' | 'downgrade' | 'undo';
+export type ChangeKind = 'update' | 'downgrade' | 'reinstall' | 'undo';
 
 export interface ApplyCheck {
 	ok: boolean;
@@ -73,12 +73,20 @@ export function releaseState(release: SptReleaseInfo, current: string): ReleaseS
 	return order > 0 ? 'newer' : 'older';
 }
 
+/** The change a release offers: the installed one can be put in place again. */
+export function changeKind(state: ReleaseState): ChangeKind {
+	if (state === 'installed') {
+		return 'reinstall';
+	}
+	return state === 'newer' ? 'update' : 'downgrade';
+}
+
 /**
  * SPT keeps a download only for the newest release of every line, so most
  * older releases can be shown but not installed.
  */
 export function canApply(release: SptReleaseInfo, current: string): ApplyCheck {
-	if (releaseState(release, current) === 'installed') {
+	if (releaseState(release, current) === 'installed' && !release.downloadable) {
 		return { ok: false, reason: `SPT ${release.version} is already installed.` };
 	}
 	if (release.new_installation_reason !== '') {
@@ -143,6 +151,12 @@ export function confirmationFor(
 		return {
 			title: 'Undo the last SPT change?',
 			body: `${undoSentence(undoPlan)} ${keeps} ${safety} ${warning}`
+		};
+	}
+	if (kind === 'reinstall') {
+		return {
+			title: `Install ${target} again?`,
+			body: `This brings back files of SPT that were lost or changed. ${keeps} ${safety}`
 		};
 	}
 	return {

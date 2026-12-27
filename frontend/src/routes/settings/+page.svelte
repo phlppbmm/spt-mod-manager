@@ -66,6 +66,7 @@
 		confirmationFor,
 		formatReleaseDate,
 		modCheckView,
+		changeKind,
 		needsModCheck,
 		releaseState,
 		undoView,
@@ -1264,21 +1265,20 @@
 										<td>{formatReleaseDate(release.published_at)}</td>
 										<td>{stateLabel(release)}</td>
 										<td>
-											{#if state !== 'installed'}
+											{#if state !== 'installed' || check.ok}
 												<button
 													type="button"
 													class="btn-sm"
 													disabled={!check.ok || sptBusy || changing}
 													title={check.reason}
 													onclick={() =>
-														ask(
-															release,
-															state === 'newer' ? 'update' : 'downgrade'
-														)}
+														ask(release, changeKind(state))}
 												>
-													{state === 'newer'
-														? 'Update'
-														: 'Go back to this version'}
+													{state === 'installed'
+														? 'Install again'
+														: state === 'newer'
+															? 'Update'
+															: 'Go back to this version'}
 												</button>
 												{#if release.new_installation_reason !== ''}
 													<span class="note">{release.new_installation_reason}</span>

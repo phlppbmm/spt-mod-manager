@@ -617,7 +617,7 @@ managed, whatever `adopt` says; one odd mod never ends the setup.
 `BepInEx/plugins` or `BepInEx/patchers`. A prepatcher of SPT 5 that was put there by
 hand is a mod of its own, named by its folder, like the client half of a server mod.
 When an update of a mod ships files into that folder, the entry becomes part of the mod:
-the same switch removes it first, and a warning names it. That holds only for an active
+the same switch removes it first, and a warning names it and the files the new version replaced. That holds only for an active
 entry without a Forge link that has nothing else and that no other mod was put over.
 SPT's own client files are no mods. Name,
 version and GUID come from `package.json`. What is missing there comes from the folder
@@ -2007,7 +2007,8 @@ it serves the stored listing, `--refresh` fetches a new one, and a source that r
 words while the table, the installed version and the installed build stay on show),
 `sptmod spt update <version>` and `sptmod spt downgrade [version]`, the latter without an argument being the undo.
 Both changing commands confirm first unless `--yes`/`-y` is given, and the confirmation refuses on closed stdin, so
-`--yes` is required for non-interactive use. `update` refuses a version that is not newer and `downgrade` one that is
+`--yes` is required for non-interactive use. `update` to the installed version installs it again, which brings lost files
+back; it refuses an older one and `downgrade` one that is
 not older (exit 2, typer's parameter error); when the installed version cannot be read there is nothing to compare
 against and the direction check is skipped. Both also take `--allow-incompatible-mods`, kept apart from `--yes`
 because the one waives a verdict and the other only waives a prompt. Both print the verdict before the confirmation
@@ -2033,7 +2034,7 @@ codes `SPT_RELEASE_UNAVAILABLE` (503 in prose), `CLIENT_BUILD_MISMATCH` (409) an
 
 **UI:** the Settings page gains an "SPT version" section (installed version, installed EFT build, a "Check for new
 versions" button that is the only refetch inside an app run, the releases of the line with their required build,
-date and state, per row an Update / "Go back to this version" button disabled with a reason when there is no
+date and state, per row an Update / "Go back to this version" / "Install again" button disabled with a reason when there is no
 download or when the release needs a new installation, that reason also standing next to the button, and
 "Undo the last SPT change"). The installed version and the EFT build are rendered from the response
 whatever `source_ok` says, because they are read from the game folder and not from the network, and a response with

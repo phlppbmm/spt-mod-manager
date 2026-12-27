@@ -3,6 +3,7 @@ import {
 	DISMISSED_RELEASE_KEY,
 	announcedVersions,
 	canApply,
+	changeKind,
 	compareVersions,
 	confirmBlocked,
 	confirmationFor,
@@ -166,10 +167,10 @@ describe('releaseState', () => {
 });
 
 describe('canApply', () => {
-	it('refuses the release that is already installed and names its version', () => {
+	it('lets the installed release be put in place again', () => {
 		const check = canApply(makeRelease({ version: '4.1.0' }), '4.1.0');
 
-		expect(check).toEqual({ ok: false, reason: 'SPT 4.1.0 is already installed.' });
+		expect(check).toEqual({ ok: true, reason: '' });
 	});
 
 	it('reports the installed version even when that release lost its download', () => {
@@ -313,6 +314,22 @@ describe('confirmationFor', () => {
 		const confirmation = confirmationFor(makeRelease({ version: '4.0.1' }), '4.1.0', 'downgrade');
 
 		expect(confirmation.title).toBe('Go back to SPT 4.0.1?');
+	});
+
+	it('says what installing the same version again is for', () => {
+		const confirmation = confirmationFor(makeRelease({ version: '4.1.0' }), '4.1.0', 'reinstall');
+
+		expect(confirmation.title).toBe('Install SPT 4.1.0 again?');
+		expect(confirmation.body).toContain('brings back files of SPT that were lost');
+		expect(confirmation.body).not.toContain('may stop working');
+	});
+
+	it.each([
+		{ state: 'installed' as const, expected: 'reinstall' },
+		{ state: 'newer' as const, expected: 'update' },
+		{ state: 'older' as const, expected: 'downgrade' }
+	])('offers $expected for a release that is $state', ({ state, expected }) => {
+		expect(changeKind(state)).toBe(expected);
 	});
 
 	it('asks about an undo without naming any version', () => {

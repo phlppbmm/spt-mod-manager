@@ -670,6 +670,9 @@ def _plan_parts(
         removal = plan_removal(repo, layout, ledger, entry.mod, ModState.REMOVED, arriving)
         plan.steps.extend(removal.steps)
         plan.discard.extend(removal.kept)
+        new = {file: content for part in parts for file, content in part.files.items()}
+        replaced = [file.name for file in ledger.owned(entry.mod.name) if ledger.tree.get(file) != new.get(file)]
+        changed = f". The new version replaced {', '.join(replaced)}, with any changes of yours" if replaced else ""
         plan.warnings.append(
             Conflict(
                 kind="tracked-file",
@@ -677,6 +680,7 @@ def _plan_parts(
                 message=(
                     f"{parts[0].mod.name} now comes with {entry.mod.source} itself, so the mod "
                     f"{entry.mod.name} you had adopted from there is part of it and not listed any more"
+                    f"{changed}"
                 ),
                 path=Path(entry.mod.source),
                 mod=entry.mod.name,

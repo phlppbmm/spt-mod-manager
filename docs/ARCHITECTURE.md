@@ -110,8 +110,10 @@ src/sptmod/
       matching.py       which Forge mods an installed mod could be
     sptrelease/
       __init__.py       package docstring only
-      client.py         the ONLY module allowed httpx for the SPT release source
+      client.py         the ONLY module allowed httpx for the SPT release source and SPT's mirrors
       cache.py          the stored release listing (one JSON file per set of sources)
+      listing.py        the stored or freshly read releases; `installable_releases`
+      download.py       `download_release`: the release archive, checked against its checksum
       apply.py          pure path/version logic of a release (include set, stale set,
                         completeness, required client build, version comparison)
   watch.py              process entry for detached game watcher
@@ -241,8 +243,8 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
 - `httpx` only in `core/forge/client.py` (read-only Forge API with throttling),
   `core/sptserver.py` (an SPT server — this machine's or a Fika host's — with a
   self-signed cert and zlib bodies) and `core/sptrelease/client.py` (the SPT
-  release sources on api.github.com, anonymous, one GET each) — one module per remote
-  service. The release *archive* is downloaded through `ForgeClient.stream`,
+  release sources on api.github.com, anonymous, one GET each, and the manifests on SPT's mirrors) — one module per
+  remote service. The release *archive* is downloaded through `ForgeClient.stream`,
   which takes an arbitrary URL, so no fourth module appears.
 - Core raises typed exceptions only; no print/logging outside cli/ and server/.
 - One API contract, four transports: service function ↔ `sptmod rpc <name>`
@@ -292,7 +294,9 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   candidates; they belong to the baseline commit (constant
   `SPT_OWN_CLIENT_PATHS`, the same in every layout). A commit that adopted one
   of them, made by an sptmod that did not know SPT 5, counts as SPT's: the "mod"
-  is not listed (`mods_in`) and owns nothing (`ownership.py`).
+  is not listed (`mods_in`) and owns nothing (`ownership.py`). If that version
+  also switched it off and its files are gone, `ensure_installable` refuses with
+  a `ConflictError` that points to the return to setup.
 
 ## Git layer specifics
 
@@ -1780,12 +1784,28 @@ Tarkov build is parsed from the release name (`SPT 4.1.2 (40743)`); when a name 
 inconsistent across versions. Two sources were rejected. The Forge's `/spt/versions` does list every 4.x in one
 page, but it mirrors the release metadata rather than hosting the releases; the download URLs, sizes and publication
 dates come from the GitHub release APIs, so those are read directly. The installer feed `release.json` describes only
-the newest release.
+the newest release of each line, so it cannot be the list; it only completes it, as described next.
+
+**SPT's mirrors.** GitHub lists 5.0.0 without an asset; the archive is only on SPT's mirrors. For a listed release
+without an asset, `release.json` on `patcher`, `mirror` and `si.sp-tushonka.com` (asked in this order until one
+answers) supplies the addresses and the checksum. It names only the line (`5.0`), so the version is taken from the file
+name (`SPT-5.0.0-48982-6f2bddd.7z`). Releases with an asset keep it, versions GitHub does not list are ignored, and when
+every listed release has an asset the mirrors are not asked. Only `https` addresses with a usable checksum count: `Sha256`
+(hex) first, then `Hash` (base64 MD5, all that 5.0.0 has). The MD5 proves a whole download; that it is SPT's rests on
+HTTPS. The manifest names no size, so a `HEAD` request asks the mirrors for it; an unknown size stays `None`. Nothing
+here can fail the list: with all mirrors down those releases just have no download, and a silent host costs at most
+10 seconds. `SptReleaseClient.manifest(name)` reads any manifest of these hosts (`mirrors.json` too), up to 4 MiB.
+
+A refresh while no mirror answers keeps the downloads the stored listing knew.
+
+**For other parts of the core:** `listing.installable_releases()` returns every published release with a download
+(version, client build, size, addresses, checksum), and `download.download_release(release, progress)` returns its checked
+archive. The latter is what `apply_spt_release` uses.
 
 **The stored release listing.** `core/sptrelease/cache.py` keeps the last listing as one JSON file in the user's
 cache directory (`platformdirs.user_cache_path("sptmod")/spt-releases/<key>.json`, so `XDG_CACHE_HOME` relocates it
-like every other cache), named by a hash of the configured source URLs: a mirror named by `SPTMOD_SPT_RELEASE_URL`
-neither reads nor overwrites what the default sources answered. There is **no expiry**. `list_spt_releases` serves
+like every other cache), named by a hash of the configured source URLs and mirror hosts: a mirror named by
+`SPTMOD_SPT_RELEASE_URL` neither reads nor overwrites what the default sources answered. There is **no expiry**. `list_spt_releases` serves
 the stored listing and asks the sources nothing; only `refresh=True` fetches, and a successful fetch replaces the
 stored copy. That is what makes one app run cost one fetch: the shell asks for the refresh at startup, every view
 opened afterwards is served from the frontend view cache or, failing that, from this file, and the "Check for new
@@ -1809,11 +1829,12 @@ confirmation — over an *empty* list, not over `source_ok`, so a listing downlo
 other; an empty list that nothing failed for (the installed series has no published release) is refused with
 `cli/spt.py:NO_RELEASES` instead of an empty reason. And a version the *stored* listing does not know is looked for at the source once before it is called
 unpublished, so a release published after the listing was downloaded installs without anyone knowing to refresh
-first; if that look-up fails too, the raised message is the source failure plus the date of the listing, never
+first. A version the stored listing knows without a download is looked for in the same way, because the mirrors may have
+been down when it was stored. If that look-up fails too, the raised message is the source failure plus the date of the listing, never
 "there is no such version". "There is no published SPT x" is therefore only ever said after the source itself was
 asked.
 
-**Almost no release keeps its asset** — an asset survives only on the newest patch of a line at the time its
+**Almost no release keeps its asset on GitHub** — an asset survives only on the newest patch of a line at the time its
 repository stopped publishing that line (verified: 4 of the 86 merged releases have one; the 4.1 line has two,
 4.1.2 from `sp-tarkov/build` and 4.1.5 from `SP-Tushonka/build`, plus 4.0.13 and 3.11.4; the mirror URLs in older
 release bodies answer 404). `list_spt_releases` therefore reports every release of the installed series with a
@@ -1832,8 +1853,14 @@ so instead of promising more.
    change stops, unless the keyword-only `allow_incompatible_mods=True` says to go ahead. The guard sits after the
    resolution, so the refusals of step 2 keep their precedence and wording, and before the download, so a refused
    change costs no bandwidth.
-4. Download through the existing cache (`forge/download.download_cached`) with the key `spt-<version>`; the key is
-   non-numeric, so it cannot collide with the numeric Forge version ids. Size verification is the cache's usual one.
+4. Download (`sptrelease/download.download_release`) through the existing cache with the key
+   `spt-<version>-<checksum>`, or `spt-<version>` without a checksum; both are non-numeric, so they cannot collide with
+   the numeric Forge version ids. The archive is compared with its checksum before it joins the cache, and again when it
+   is taken from there; for a GitHub asset that is its `digest`, and one without
+   a digest is checked by its size as before. An address that is unreachable or has another file leads to the next. A
+   continued part may stem from a wrong file, so when the result does not fit, the same address is asked once more for
+   the whole file. If no address has the right file, the change is refused and nothing is kept or changed. What the
+   progress callback raises stops the download, comes out unchanged and leaves the part for the next call.
 5. Extract into the staging area. py7zr stays the primary backend; SPT release archives are LZMA2 + BCJ2, which py7zr
    does not implement, so `archive._extract_7z` falls back to libarchive-c on
    `UnsupportedCompressionMethodError`. Member names are validated in a first read pass before extraction, as for
@@ -2538,6 +2565,7 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `_apply.py`, `_refusals.py` and `_revert.py` (list/apply/undo, include and
   exclude set, stale deletion, build check, re-apply without a commit),
   `tests/test_spt_release_check.py` (incomplete releases),
+  `tests/test_spt_release_mirrors.py` (releases on SPT's mirrors, checksums, continued downloads),
   `tests/test_spt_undo_targets.py`, `tests/test_spt_undo_refusals.py` and
   `tests/test_spt_second_look.py` (what an undo takes back and refuses),
   `tests/test_cli_spt.py` (`sptmod spt
@@ -2563,7 +2591,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
 | Variable | Effect |
 |---|---|
 | `SPTMOD_FORGE_URL` | Forge API base URL (mirrors/testing) |
-| `SPTMOD_SPT_RELEASE_URL` | SPT release list endpoint (mirrors/testing); keys its own stored listing |
+| `SPTMOD_SPT_RELEASE_URL` | SPT release list endpoint (mirrors/testing); keys its own stored listing. SPT's mirrors are then not asked |
+| `SPTMOD_SPT_MIRROR_URL` | replaces SPT's mirror hosts with one: the address `release.json` lies below, e.g. `http://localhost:8000`; plain `http` download addresses are accepted then |
 | `SPTMOD_CLI` | path to `sptmod` binary (Tauri RPC driver); wins over the bundled sidecar |
 | `SPTMOD_DOWNLOAD_CACHE_MAX_GB` | cap for the download cache (default 20, fractional allowed, non-finite/invalid/≤0 falls back) |
 | `SPTMOD_PROCESS_SCAN` | `off` switches both scans of the process table for SPT off; inherited by children |

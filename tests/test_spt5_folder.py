@@ -27,6 +27,7 @@ from spt_installation import (
     update_outside,
 )
 from sptmod.core import services
+from sptmod.core.errors import ConflictError
 from sptmod.core.game_dir import detect_layout, is_game_program_path, is_spt_own_path
 from sptmod.core.repo import Repo
 
@@ -366,3 +367,54 @@ def test_going_back_to_a_setup_with_spt4_takes_spt5_away(tmp_path: Path) -> None
 
     assert not any((root / path).exists() for path in NEW_IN_SPT5 | SPT_CLIENT_FILES)
     assert (root / "BepInEx/plugins/spt/spt-core.dll").is_file()
+
+
+def _switch_off(root: Path, name: str, state: str) -> None:
+    """Take a part of SPT out the way a version did that had adopted it as a mod."""
+    git(root, "rm", "-r", "--quiet", "--", f"BepInEx/plugins/{name}")
+    git(root, "commit", "--quiet", "-m", f"mod: {name} {state}\n\nMod: {name}\nMod-State: {state}")
+
+
+@pytest.mark.parametrize("state", ["disabled", "removed"])
+def test_a_switched_off_part_of_spt_stops_operations_until_the_return_to_setup(
+    game: Path, tmp_path: Path, state: str
+) -> None:
+    """Without its own plugins SPT cannot work, and no list shows them any more.
+
+    Looking still works, an operation says what to do and changes nothing, and
+    after the return to the setup everything is back and mods install again,
+    also when a later SPT comes without that part.
+    """
+    record_before_spt5(game)
+    before = managed_files(game)
+    _switch_off(game, "sptushonka", state)
+    (game / PLUGINS / "sptushonka").mkdir(parents=True, exist_ok=True)
+    assert services.list_mods(game, include_all=True) == []
+    services.status(game)
+    recorded = _subjects(game)
+
+    with pytest.raises(ConflictError, match="switched off") as refusal:
+        _install(game, tmp_path)
+
+    assert is_plain(str(refusal.value))
+    assert _subjects(game) == recorded
+    return_to_setup(game)
+    after = managed_files(game)
+    assert {path for path in before if path != ".gitignore" and before[path] != after.get(path)} == set()
+    _install(game, tmp_path)
+    for path in SPT_CLIENT_FILES:
+        (game / path).unlink()
+    _install(game, tmp_path, "Another")
+    assert [mod.name for mod in services.list_mods(game)] == ["Another", "Newcomer"]
+
+
+def test_a_switched_off_part_of_spt_the_player_put_back_stops_nothing(game: Path, tmp_path: Path) -> None:
+    """Copying the files from the release is as good a way to get them back."""
+    record_before_spt5(game)
+    files = {path: (game / path).read_bytes() for path in SPT_CLIENT_FILES}
+    _switch_off(game, "sptushonka", "disabled")
+    write_files(game, dict(files))
+
+    _install(game, tmp_path)
+
+    assert _recorded(game) >= SPT_CLIENT_FILES

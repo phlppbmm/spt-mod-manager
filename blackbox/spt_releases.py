@@ -79,6 +79,14 @@ def publish(forge: FakeForge, layout: Layout, version: str) -> PublishedRelease:
     return forge.publish_release(version, layout.client_build, release_archive(layout, version))
 
 
+def publish_on_mirrors(forge: FakeForge, layout: Layout, version: str) -> PublishedRelease:
+    """Publish SPT ``version`` the way 5.0 is: listed without a download, which two mirrors have."""
+    archive = release_archive(layout, version)
+    return forge.publish_release(
+        version, layout.client_build, archive, downloadable=False, mirrors=("main", "other")
+    )
+
+
 def with_version(tree: Tree, layout: Layout, old: str, new: str) -> Tree:
     """Return the game folder ``tree`` after its SPT went from ``old`` to ``new``."""
     server = f"{layout.runtime}/SPT.Server.Linux"

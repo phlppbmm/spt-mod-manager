@@ -15,8 +15,10 @@ service is documented to answer are recorded, and
 :meth:`~blackbox.http_server.RecordingServer.verify` fails on them.
 """
 
+import hashlib
 import json
 import threading
+from base64 import b64encode
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -37,6 +39,7 @@ from blackbox.http_server import RecordingServer, Reply, Request
 
 _API_PREFIX = "/api/v0"
 _RELEASES_PATH = "/spt/releases"
+_MIRROR_PATH = "/spt/mirror"
 _MAX_PER_PAGE = 50
 _DEFAULT_PER_PAGE = 12
 _FIRST_MOD_ID = 101
@@ -56,6 +59,8 @@ class PublishedRelease:
         published_at: When it was published.
         downloadable: Whether the release still offers its archive; most old
             SPT releases do not.
+        mirror_paths: Where SPT's mirrors serve the bytes, in the order the
+            manifest names them; empty when it does not name the release.
     """
 
     version: str
@@ -64,6 +69,7 @@ class PublishedRelease:
     file_path: str
     published_at: datetime
     downloadable: bool = True
+    mirror_paths: tuple[str, ...] = ()
 
 
 class FakeForge(RecordingServer):
@@ -102,6 +108,11 @@ class FakeForge(RecordingServer):
     def releases_url(self) -> str:
         """The URL of the SPT release list, for ``SPTMOD_SPT_RELEASE_URL``."""
         return f"{self.origin}{_RELEASES_PATH}"
+
+    @property
+    def mirror_url(self) -> str:
+        """The host with the mirror manifest, for ``SPTMOD_SPT_MIRROR_URL``."""
+        return f"{self.origin}{_MIRROR_PATH}"
 
     @staticmethod
     def api_path(endpoint: str) -> str:
@@ -165,9 +176,23 @@ class FakeForge(RecordingServer):
         return entry
 
     def publish_release(
-        self, version: str, client_build: str, archive: bytes, *, downloadable: bool = True
+        self,
+        version: str,
+        client_build: str,
+        archive: bytes,
+        *,
+        downloadable: bool = True,
+        mirrors: Sequence[str] = (),
     ) -> PublishedRelease:
-        """Publish an SPT release; later ones count as newer."""
+        """Publish an SPT release; later ones count as newer.
+
+        Args:
+            version: The SPT version.
+            client_build: The Escape from Tarkov build in the release title.
+            archive: The bytes of the download.
+            downloadable: Whether the release list offers the archive.
+            mirrors: The names of the mirrors that have the archive.
+        """
         with self._publishing:
             release = PublishedRelease(
                 version=version,
@@ -176,6 +201,9 @@ class FakeForge(RecordingServer):
                 file_path=f"/cdn/spt/SPT-{version}-{client_build}.7z",
                 published_at=datetime(2025, 6, 1 + len(self.releases), 12, tzinfo=UTC),
                 downloadable=downloadable,
+                mirror_paths=tuple(
+                    f"{_MIRROR_PATH}/{name}/SPT-{version}-{client_build}-0a1b2c3.7z" for name in mirrors
+                ),
             )
             self.releases.append(release)
         return release
@@ -184,6 +212,10 @@ class FakeForge(RecordingServer):
         """Route one request; None means no service documents it."""
         with self._publishing:
             path = request.path
+            if path.startswith(f"{_MIRROR_PATH}/"):
+                return self._mirror(path)
+            if request.method != "GET":
+                return None
             if path == _RELEASES_PATH:
                 return self._release_list(request)
             if path.startswith(f"{_API_PREFIX}/mod/"):
@@ -318,6 +350,27 @@ class FakeForge(RecordingServer):
                 for release in reversed(self.releases)
             ],
         )
+
+    def _mirror(self, path: str) -> Reply | None:
+        """Serve the manifest of SPT's mirrors, or an archive on one of them."""
+        if path == f"{_MIRROR_PATH}/release.json":
+            return _json_reply(200, {"Releases": [self._manifest_entry(release) for release in self.releases]})
+        archives = {mirror: release.archive for release in self.releases for mirror in release.mirror_paths}
+        if path not in archives:
+            return None
+        return Reply(200, archives[path], {"Accept-Ranges": "bytes"}, ranged=True)
+
+    def _manifest_entry(self, release: PublishedRelease) -> Document:
+        """Describe a release as the manifest does: by its line, and with an MD5 only."""
+        checksum = b64encode(hashlib.md5(release.archive, usedforsecurity=False).digest()).decode()
+        return {
+            "SPTVersion": release.version.rpartition(".")[0],
+            "ClientVersion": release.client_build,
+            "Mirrors": [
+                {"Name": "Mirror", "DownloadUrl": f"{self.origin}{path}", "Hash": checksum}
+                for path in release.mirror_paths
+            ],
+        }
 
     def _thumbnail(self, request: Request) -> Reply | None:
         """Serve a picture only to a request naming the Forge as its referrer."""

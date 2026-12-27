@@ -113,6 +113,15 @@ def current_mods(repo: Repo) -> list[ModInfo]:
 
 def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
     """Return what :func:`current_mods` does for the history ``commits``, newest first."""
+    return [mod for mod in _recorded_mods(commits) if not is_spt_own_path(Path(mod.source))]
+
+
+def spt_parts_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
+    """Return the parts of SPT an older version adopted, not knowing them as such."""
+    return [mod for mod in _recorded_mods(commits) if is_spt_own_path(Path(mod.source))]
+
+
+def _recorded_mods(commits: Sequence[CommitInfo]) -> list[ModInfo]:
     heads: dict[str, CommitInfo] = {}
     described: dict[str, ModInfo] = {}
     for commit in commits:
@@ -131,9 +140,6 @@ def mods_in(commits: Sequence[CommitInfo]) -> list[ModInfo]:
         if detail is None:
             # Every install writes the full trailer set, so a mod without a
             # descriptive commit exists only in histories written by hand.
-            continue
-        if is_spt_own_path(Path(detail.source)):
-            # An older version adopted a part of SPT it did not know as such.
             continue
         state = _state_of(head)
         mods.append(

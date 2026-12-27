@@ -6,6 +6,7 @@ status. The guard :func:`ensure_installable` and the lock-free
 :func:`take_snapshot` live here too, because both build on :func:`status`.
 """
 
+import os
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -15,6 +16,7 @@ from typing import Final
 from sptmod.core.change import has_lost_head, is_kept_aside
 from sptmod.core.errors import (
     NOT_SET_UP,
+    ConflictError,
     DirtyTreeError,
     GitError,
     OperationInProgressError,
@@ -48,6 +50,7 @@ from sptmod.core.services.common import (
     mods_in,
     owning_mod_dir,
     resolve_mod,
+    spt_parts_in,
 )
 from sptmod.core.services.introduction import files_left_alone
 from sptmod.core.services.removal import mod_folders, remove_leftovers
@@ -406,10 +409,17 @@ def ensure_installable(repo: Repo, commits: list[CommitInfo] | None = None) -> l
 
     ``commits`` is the history, when the caller has read it since it took the
     lock. Returns the history as it is afterwards, newest first.
+
+    Raises:
+        ConflictError: an older version switched off a part of SPT.
+        DirtyTreeError: the game folder holds files sptmod does not manage.
+        GameRunningError: the SPT server or client is running.
+        GitError: git failed.
     """
     ensure_game_not_running()
     layout = detect_layout(repo.path)
     commits = read_history(repo) if commits is None else commits
+    _refuse_switched_off_spt(repo, commits)
     repo.write_whitelist(layout)
     if remove_leftovers(repo, layout, commits):
         commits = repo.log()
@@ -422,6 +432,25 @@ def ensure_installable(repo: Repo, commits: list[CommitInfo] | None = None) -> l
     if report.modified_profiles or report.modified_configs:
         take_snapshot(repo.path, "automatic snapshot before changing mods")
     return repo.log()
+
+
+def _refuse_switched_off_spt(repo: Repo, commits: list[CommitInfo]) -> None:
+    """Refuse a folder where a part of SPT adopted as a mod was taken out and is still gone.
+
+    What was recorded there since tells that it came back in between.
+    """
+    for part in spt_parts_in(commits):
+        if part.state in ACTIVE_STATES:
+            continue
+        last = [change for change in repo.changes_in("HEAD", [Path(part.source)]) if change.files][-1:]
+        if any(
+            change.commit.hash == part.commit and not any(os.path.lexists(repo.path / file) for file in change.files)
+            for change in last
+        ):
+            raise ConflictError(
+                "SPT's own plugins are switched off in this folder, so the game cannot work; go back to "
+                "the state at setup or copy them from the SPT release to get them back."
+            )
 
 
 def _store_detected_version(repo: Repo) -> None:

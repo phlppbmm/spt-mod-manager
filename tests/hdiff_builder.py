@@ -6,12 +6,17 @@ two cannot share one misunderstanding. ``build_patch`` is all most tests need;
 ``PatchParts`` lets a test damage one field and encode the rest unchanged.
 """
 
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from importlib import import_module
 from itertools import groupby
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
-from backports import zstd
+if TYPE_CHECKING:
+    from backports import zstd
+else:
+    zstd = import_module("compression.zstd" if sys.version_info >= (3, 14) else "backports.zstd")
 
 ZSTD_KIND: Final = b"HDIFF13&zstd"
 STREAMS: Final = ("covers", "control", "values", "supplied")

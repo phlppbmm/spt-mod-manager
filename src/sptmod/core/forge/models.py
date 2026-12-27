@@ -30,14 +30,28 @@ class SourceCodeLink:
 
 
 @dataclass(frozen=True)
+class ForgeBuild:
+    """One downloadable file of a version, made for the SPT versions it names."""
+
+    id: int
+    link: str | None
+    content_length: int | None
+    spt_version_constraint: str
+
+
+@dataclass(frozen=True)
 class ForgeVersionSummary:
-    """The reduced version shape delivered by ``include=versions`` on /mods."""
+    """The reduced version shape delivered by ``include=versions`` on /mods.
+
+    ``builds`` is None when the API left them out.
+    """
 
     id: int
     version: str
     spt_version_constraint: str
     downloads: int
     published_at: str | None
+    builds: tuple[ForgeBuild, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -112,7 +126,8 @@ class ForgeVersion:
     """A mod version from /mod/{modId}/versions.
 
     Note: content_length may be None for historical versions. link is the
-    download URL.
+    download URL. With several builds both belong to the one for the newest
+    SPT; builds is None when the API left them out.
     """
 
     id: int
@@ -129,6 +144,7 @@ class ForgeVersion:
     updated_at: str | None
     dependencies: list[ForgeVersionDependency] = field(default_factory=list[ForgeVersionDependency])
     virus_total_links: list[str] = field(default_factory=list[str])
+    builds: tuple[ForgeBuild, ...] | None = None
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@ The package keeps the SQL schema with the dataclasses it mirrors
 (:mod:`sptmod.core.forge.catalog.store`) apart.
 """
 
-from sptmod.core.forge.catalog.rows import is_compatible, is_newer
+from sptmod.core.forge.catalog.rows import download_of, is_compatible, is_newer, supports
 from sptmod.core.forge.catalog.schema import (
     APP_NAME,
     CATALOG_STATES,
@@ -49,6 +49,8 @@ __all__ = [
     "NoCompatibleVersionError",
     "SyncResult",
     "default_db_path",
+    "download_of",
     "is_compatible",
     "is_newer",
+    "supports",
 ]

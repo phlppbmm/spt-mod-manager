@@ -13,9 +13,9 @@ from sptmod.core.errors import (
     ArchiveError,
     PartialInstallError,
 )
-from sptmod.core.forge.catalog import Catalog, NoCompatibleVersionError
+from sptmod.core.forge.catalog import Catalog, NoCompatibleVersionError, download_of
 from sptmod.core.forge.client import ForgeClient
-from sptmod.core.forge.download import download_cached, dropping_unusable_download
+from sptmod.core.forge.download import download_cached, download_key, dropping_unusable_download
 from sptmod.core.forge.resolve import plan_install
 from sptmod.core.models import (
     InstallPlan,
@@ -299,21 +299,29 @@ def _resolve_plan(
         )
         return replace(
             plan,
-            entries=[_with_link(entry, catalog, client) for entry in plan.entries],
+            entries=[_with_download(entry, catalog, client, installed) for entry in plan.entries],
         )
 
 
-def _with_link(entry: PlanEntry, catalog: Catalog, client: ForgeClient) -> PlanEntry:
-    """Fill the download link of ``entry`` from Forge when the cache has none.
+def _with_download(entry: PlanEntry, catalog: Catalog, client: ForgeClient, spt_version: str) -> PlanEntry:
+    """Give ``entry`` the download of the build for ``spt_version``.
 
-    A synced catalog holds version summaries without a link; only
-    :meth:`Catalog.fetch_versions` loads the full version records.
+    The Forge is asked every time: the link of a version leads to another file
+    as soon as its author adds a build for a newer SPT. An entry whose version
+    it does not list keeps the link it has.
+
+    Raises:
+        NoCompatibleVersionError: none of the builds is for ``spt_version``.
     """
-    if entry.link:
-        return entry
     versions = catalog.fetch_versions(client, entry.mod_id)
-    fetched = next(v for v in versions if v.id == entry.version_id)
-    return replace(entry, link=fetched.link, content_length=fetched.content_length)
+    known = next((version for version in versions if version.id == entry.version_id), None)
+    if known is None:
+        return entry
+    download = download_of(known, spt_version)
+    if download is None:
+        raise NoCompatibleVersionError(f"{entry.name} {entry.version} has no download for SPT {spt_version}.")
+    link, content_length = download
+    return replace(entry, link=link, content_length=content_length) if link else entry
 
 
 def _install_plan(
@@ -352,15 +360,16 @@ def _install_entry(
 ) -> InstallResult:
     """Download one planned entry and install it as its own commit."""
     reporter = prefixed_progress(progress, f"{entry.name} {entry.version}")
+    key = download_key(entry.version_id, entry.version, entry.link)
     archive = download_entry(
         client,
         entry.link,
         entry.content_length,
-        entry.version_id,
+        key,
         entry.name,
         reporter,
     )
-    with dropping_unusable_download(str(entry.version_id)):
+    with dropping_unusable_download(key):
         return install_archive(
             path,
             archive,
@@ -380,7 +389,7 @@ def download_entry(
     client: ForgeClient,
     link: str | None,
     content_length: int | None,
-    version_id: int,
+    key: str,
     name: str,
     progress: Progress | None,
 ) -> Path:
@@ -394,7 +403,7 @@ def download_entry(
     return download_cached(
         client,
         link,
-        str(version_id),
+        key,
         progress=progress,
         expected_length=content_length,
     )

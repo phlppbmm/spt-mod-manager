@@ -1,6 +1,7 @@
 """Persistent cache for downloaded mod archives.
 
-Layout below the cache directory, keyed by the Forge version id::
+Layout below the cache directory, keyed by the Forge version id, followed
+by ``-<build id>`` for a version with several builds::
 
     <key>/meta.json          {"name", "size", "url"}
     <key>/<name>             the complete archive

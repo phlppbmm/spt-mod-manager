@@ -23,7 +23,7 @@ from sptmod.core.errors import (
     SptReleaseUnavailableError,
     SptReleaseWriteError,
 )
-from sptmod.core.forge.catalog import Catalog, CatalogMod, is_compatible
+from sptmod.core.forge.catalog import Catalog, CatalogMod, supports
 from sptmod.core.forge.download import dropping_unusable_download
 from sptmod.core.game_dir import (
     GameLayout,
@@ -457,9 +457,7 @@ def _judge_mods(
         versions = [] if known is None else catalog.get_versions(known.id)
         if not versions:
             skipped.append(mod.name)
-        elif any(
-            is_compatible(entry.spt_version_constraint, version) for entry in versions
-        ):
+        elif any(supports(entry, version) for entry in versions):
             compatible.append(mod.name)
         else:
             incompatible.append(mod.name)

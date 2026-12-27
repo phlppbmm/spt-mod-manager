@@ -31,8 +31,9 @@ from sptmod.core.errors import (
     ConflictError,
     DependencyError,
 )
+from sptmod.core.forge.catalog import download_of
 from sptmod.core.forge.client import ForgeClient, UpdatesResult
-from sptmod.core.forge.download import dropping_unusable_download
+from sptmod.core.forge.download import download_key, dropping_unusable_download
 from sptmod.core.forge.matching import are_halves
 from sptmod.core.forge.models import UpToDateMod
 from sptmod.core.game_dir import (
@@ -425,7 +426,7 @@ def _updates_report(
     for current in result.up_to_date:
         for mod in reported.get(str(current.mod_id), ()):
             if _is_older(mod.version, current.version, unknown=False):
-                link, content_length = _published_download(current, client, db_path)
+                link, content_length = _published_download(current, client, db_path, result.spt_version)
                 report.available.append(
                     UpdateCandidate(
                         name=mod.name,
@@ -452,14 +453,15 @@ def _updates_report(
 
 
 def _published_download(
-    current: UpToDateMod, client: ForgeClient, db_path: Path | None
+    current: UpToDateMod, client: ForgeClient, db_path: Path | None, spt_version: str
 ) -> tuple[str, int | None]:
-    """Return the download link and the size of the version ``current`` is about."""
+    """Return the link and the size of the version ``current`` is about, for ``spt_version``."""
     with open_catalog(db_path) as catalog:
         versions = catalog.fetch_versions(client, current.mod_id)
-    return next(
-        ((known.link or "", known.content_length) for known in versions if known.id == current.id), ("", None)
-    )
+    link, content_length = next(
+        (download_of(known, spt_version) for known in versions if known.id == current.id), None
+    ) or (None, None)
+    return link or "", content_length
 
 
 def _has_already(mod: ModInfo, asked: str, new: str) -> bool:
@@ -503,17 +505,18 @@ def _apply_update(
     with tempfile.TemporaryDirectory(prefix="sptmod-", dir=staging_dir()) as temp_name:
         temp = Path(temp_name)
         report_step(reporter, InstallStep.CHECK, "downloading the new version")
+        key = download_key(candidate.version_id, candidate.new_version, candidate.link)
         archive = download_entry(
             client,
             candidate.link,
             candidate.content_length,
-            candidate.version_id,
+            key,
             mod.name,
             reporter,
         )
         unpacked = temp / "unpacked"
         unpacked.mkdir()
-        with dropping_unusable_download(str(candidate.version_id)):
+        with dropping_unusable_download(key):
             report_step(reporter, InstallStep.EXTRACT, f"extracting {archive.name}")
             extract(archive, unpacked)
 

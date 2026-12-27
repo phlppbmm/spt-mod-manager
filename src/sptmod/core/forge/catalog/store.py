@@ -12,10 +12,11 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from sptmod.core.forge.catalog.rows import builds_to_json as _builds_to_json
 from sptmod.core.forge.catalog.rows import delta_filter as _delta_filter
 from sptmod.core.forge.catalog.rows import first_seen_at as _first_seen_at
 from sptmod.core.forge.catalog.rows import highest as _highest
-from sptmod.core.forge.catalog.rows import is_compatible, is_newer
+from sptmod.core.forge.catalog.rows import is_newer, supports
 from sptmod.core.forge.catalog.rows import links_to_json as _links_to_json
 from sptmod.core.forge.catalog.rows import merge_version as _merge_version
 from sptmod.core.forge.catalog.rows import mod_from_forge as _mod_from_forge
@@ -314,8 +315,7 @@ class Catalog:
             query: Substring matched case-insensitively against name and
                 author; an empty query matches every cached mod.
             compatible_with: SPT version (e.g. ``3.11.5``); keeps only mods with
-                at least one cached version whose ``spt_version_constraint``
-                the version satisfies.
+                at least one cached version that has a build for it.
 
         Returns:
             The matching mods ordered by name.
@@ -357,7 +357,7 @@ class Catalog:
         return [
             version
             for version in versions
-            if is_compatible(version.spt_version_constraint, compatible_with)
+            if supports(version, compatible_with)
         ]
 
     def resolve_version(
@@ -550,7 +550,7 @@ class Catalog:
             return "unchanged"
         self._db.execute(
             f"INSERT OR REPLACE INTO versions ({_VERSION_COLUMNS})"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 merged.id,
                 merged.mod_id,
@@ -562,6 +562,7 @@ class Catalog:
                 merged.published_at,
                 merged.updated_at,
                 merged.fika_compatibility,
+                _builds_to_json(merged.builds),
             ),
         )
         return "new" if existing is None else "updated"

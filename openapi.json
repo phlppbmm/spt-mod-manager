@@ -3425,6 +3425,20 @@
                 "type": "null"
               }
             ]
+          },
+          "builds": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ForgeBuild"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Builds"
           }
         },
         "required": [
@@ -4347,6 +4361,49 @@
         "description": "Parameters of ``find_live_clients``, which takes none.",
         "properties": {},
         "title": "FindLiveClientsRequest",
+        "type": "object"
+      },
+      "ForgeBuild": {
+        "description": "One downloadable file of a mod version, made for the SPT versions it names.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link"
+          },
+          "content_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Length"
+          },
+          "spt_version_constraint": {
+            "title": "Spt Version Constraint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "link",
+          "content_length",
+          "spt_version_constraint"
+        ],
+        "title": "ForgeBuild",
         "type": "object"
       },
       "GetFikaSettingsRequest": {

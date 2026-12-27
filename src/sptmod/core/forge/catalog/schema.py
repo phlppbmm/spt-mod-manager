@@ -14,7 +14,7 @@ from typing import Final, Literal
 import platformdirs
 
 from sptmod.core.errors import SptmodError
-from sptmod.core.forge.client import FikaCompatibility
+from sptmod.core.forge.client import FikaCompatibility, ForgeBuild
 
 APP_NAME: Final = "sptmod"
 DB_FILE_NAME: Final = "forge-catalog.db"
@@ -23,7 +23,7 @@ DATA_VERSION_KEY: Final = "data_version"
 # Bump when a sync starts caching NEW per-mod data (e.g. added columns):
 # caches synced under an older data version force their next sync to run
 # full, so existing rows pick the new fields up without a manual --full.
-DATA_VERSION: Final = "2"
+DATA_VERSION: Final = "3"
 SYNC_OVERLAP_DAYS: Final = 1
 SYNC_PAGE_STEP: Final = "page"
 
@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS versions (
     downloads INTEGER NOT NULL DEFAULT 0,
     published_at TEXT,
     updated_at TEXT,
-    fika_compatibility TEXT
+    fika_compatibility TEXT,
+    builds TEXT
 );
 CREATE INDEX IF NOT EXISTS versions_mod_id_idx ON versions (mod_id);
 
@@ -103,7 +104,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 """
 
-VERSION_COLUMN_MIGRATIONS: Final[tuple[str, ...]] = ("fika_compatibility TEXT",)
+VERSION_COLUMN_MIGRATIONS: Final[tuple[str, ...]] = ("fika_compatibility TEXT", "builds TEXT")
 
 MOD_COLUMNS: Final = (
     "id, hub_id, guid, name, slug, teaser, thumbnail, author, downloads,"
@@ -114,7 +115,7 @@ MOD_COLUMNS: Final = (
 )
 VERSION_COLUMNS: Final = (
     "id, mod_id, version, link, content_length, spt_version_constraint,"
-    " downloads, published_at, updated_at, fika_compatibility"
+    " downloads, published_at, updated_at, fika_compatibility, builds"
 )
 DESCRIPTION_COLUMNS: Final = "description, description_updated_at"
 
@@ -183,7 +184,8 @@ class CatalogVersion:
     ``link``, ``content_length`` and ``fika_compatibility`` are None for
     versions that only ever arrived through the ``include=versions`` summary of
     /mods; they are filled once :meth:`Catalog.fetch_versions` loads the full
-    version list.
+    version list. ``builds`` is None while the Forge has not said which files
+    the version has; ``link`` may then be the one for another SPT version.
     """
 
     id: int
@@ -196,6 +198,7 @@ class CatalogVersion:
     published_at: str | None
     updated_at: str | None
     fika_compatibility: FikaCompatibility | None = None
+    builds: tuple[ForgeBuild, ...] | None = None
 
 
 @dataclass(frozen=True)

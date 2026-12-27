@@ -1521,6 +1521,8 @@ export interface components {
             /** Updated At */
             updated_at: string | null;
             fika_compatibility?: components["schemas"]["FikaCompatibility"] | null;
+            /** Builds */
+            builds?: components["schemas"]["ForgeBuild"][] | null;
         };
         /**
          * CheckProfilesRequest
@@ -2037,6 +2039,20 @@ export interface components {
          * @description Parameters of ``find_live_clients``, which takes none.
          */
         FindLiveClientsRequest: Record<string, never>;
+        /**
+         * ForgeBuild
+         * @description One downloadable file of a mod version, made for the SPT versions it names.
+         */
+        ForgeBuild: {
+            /** Id */
+            id: number;
+            /** Link */
+            link: string | null;
+            /** Content Length */
+            content_length: number | null;
+            /** Spt Version Constraint */
+            spt_version_constraint: string;
+        };
         /**
          * GetFikaSettingsRequest
          * @description Parameters of ``get_fika_settings``.

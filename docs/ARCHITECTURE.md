@@ -878,8 +878,11 @@ not-yet-committed files would look like manual installs.
 
 A persistent cache for downloaded mod archives lives sibling to the staging
 directory under `user_cache_path("sptmod")/downloads`. Each archive is keyed by
-its Forge `version_id` (globally unique object id); the download `link` is a
-redirecting CDN URL and not identity. On-disk layout: `<id>/meta.json` +
+its Forge `version_id` (globally unique object id), followed by `-<build id>` when
+the link ends in one, which it does for a version with several builds
+(`download_key`): two installations on different SPT versions share this cache,
+and the size does not tell two builds apart when it is equal or unknown. The
+rest of the `link` is a redirecting CDN URL and not identity. On-disk layout: `<id>/meta.json` +
 `<id>/<archive name>` for complete files, `<id>.part` + `<id>.part.json` for
 unclaimed partials, `<id>.<token>.part` for one claimed by a process.
 
@@ -958,19 +961,29 @@ download cache.
   summaries carry none; `_merge_version` preserves stored values). Delta sync
   via `filter[updated_between]` (one-day overlap, idempotent upserts); a FULL
   sync prunes rows the API no longer returns — but never on an empty response.
-  `DATA_VERSION` stays "2" (no resync forced). Unicode-correct casefold search;
+  `DATA_VERSION` is "3": the first sync after the builds were added runs full. Unicode-correct casefold search;
   `%`/`_` literal. Both `CatalogMod` and `CatalogVersion` schemas expose all fields.
 - `browse_catalog` judges the entries against the SPT version of the game
   directory unless a caller passes `spt_version=`, which lets the UI ask what
   is ready for a release the player has not installed yet.
+- Builds: a version can have one file per SPT range (`CatalogVersion.builds`, a JSON column; NULL = the Forge has
+  not said). `rows.supports` judges compatibility by the builds and falls back to the version's own constraint, and
+  `rows.download_of` picks the link. A version with several builds carries a joined constraint
+  (`~5.0.0 || ~4.1.2`) that `version_matches` does not read, so before builds were known such a version fitted no SPT
+  at all. Its own link is the build for the newest SPT and is never used. `plan_install` asks the Forge for the
+  versions of the target again while the builds of any of them are unknown. Every plan entry, dependencies
+  included, has its versions fetched before its download is chosen, because the version's own link moves to a new
+  build as soon as there is one; the link of the dependency answer counts only for a version the Forge does not
+  list. `merge_version` keeps known builds when an
+  answer has none and drops a stored link when the builds changed. `/mods/updates` names the right build itself.
 - Compatibility filter: an EMPTY `spt_version_constraint` counts as
   INCOMPATIBLE (old hub imports would otherwise flood the filter — 749 false
   positives measured). Install-time §6 checks stay tolerant (warning).
 - `resolve.plan_install`: `/mods/dependencies` per-pair value IS the direct
   dependency-node list (`[]` = none; an OMITTED pair = unresolvable target).
   Dependencies-first ordering, diamond dedup, cycle detection, fail-closed
-  `_is_satisfied` on unparseable versions. Plan entries with `link=None`
-  (sync-only cache) get links via `catalog.fetch_versions` automatically.
+  `_is_satisfied` on unparseable versions. Every plan entry gets its
+  link via `catalog.fetch_versions` (see "Builds").
 - `install_mod`: one commit per plan entry with `Mod-Forge-Id`,
   `Mod-Forge-Version-Id`, `Mod-Source`=URL; `Mod-Version` falls back to the
   plan entry's version for metadata-less archives (check_updates needs valid
@@ -2051,7 +2064,7 @@ declared for the target SPT version; `incompatible` — it holds versions of the
 the warning and the only verdict that refuses anything; `skipped` — the list knows nothing about the mod, so there is
 nothing to judge, which is reported but on its own refuses nothing. Mods are linked to list entries the way they are
 everywhere else, by the Forge id of the install commit first and by name otherwise, and the verdict itself comes from
-the catalog's own `is_compatible(spt_version_constraint, target)` rather than a second matching rule — so the catalog
+the catalog's own `supports(version, target)` rather than a second matching rule — so the catalog
 rule that an *empty* constraint counts as incompatible holds here too. Two cases leave `checked=False` with a
 plain-language `notice` and refuse nothing: the mod list was never downloaded (`Catalog.last_synced_at()` is `None`,
 and the notice asks for the mod list to be downloaded), and it cannot be opened at all (`CatalogUnavailableError`,

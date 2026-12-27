@@ -211,6 +211,17 @@ def download(
     return target
 
 
+def download_key(version_id: int, version: str, link: str | None) -> str:
+    """Return the identity in the download cache of the file behind ``link``.
+
+    A link ending in a build id stands for one of several files of the version,
+    so that id is part of the key. The last part of any other link is the
+    version itself.
+    """
+    build = (link or "").rpartition("/")[2]
+    return f"{version_id}-{build}" if build.isdecimal() and build != version else str(version_id)
+
+
 def download_cached(
     client: ForgeClient,
     url: str,
@@ -231,7 +242,7 @@ def download_cached(
     Args:
         client: The Forge client whose HTTP machinery performs the streaming.
         url: The direct download URL.
-        key: The identity of the archive in the cache, the Forge version id.
+        key: The identity of the archive in the cache, see :func:`download_key`.
         progress: Optional callback invoked while bytes arrive, with
             monotonically growing percentages between 0 and 100 that count a
             continued download from where it stopped.

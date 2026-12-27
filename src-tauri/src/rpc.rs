@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::driver;
 
-pub const FUNCTIONS: [&str; 67] = [
+pub const FUNCTIONS: [&str; 70] = [
     "list_directories",
     "locate_directory",
     "init_game_dir",

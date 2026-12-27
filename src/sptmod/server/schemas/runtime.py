@@ -110,7 +110,9 @@ class LaunchStatus(CoreModel):
     The ``_stoppable`` flags say that sptmod can close this process: it started
     it and it is still that same process. A process found only by its name, and
     a server that was already running when the launch began, are reported but
-    never closed.
+    never closed. ``preparing_files`` is true while an SPT 5.0 game sptmod
+    started still generates its files, which takes minutes and must not be
+    interrupted.
     """
 
     server_running: bool
@@ -120,6 +122,7 @@ class LaunchStatus(CoreModel):
     profile_id: str
     server_stoppable: bool
     client_stoppable: bool
+    preparing_files: bool
 
 
 class StopGameRequest(CoreModel):

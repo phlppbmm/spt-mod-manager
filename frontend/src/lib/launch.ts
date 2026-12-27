@@ -2,6 +2,9 @@ import type { LaunchStatus } from './api/client';
 
 export const STOP_SERVER_KEY = 'sptmod.stop_server_on_exit';
 
+export const LONG_START_NOTE =
+	'The first start takes several minutes while the game prepares its files. Do not close the game.';
+
 const RUNNING_POLL_MS = 3000;
 const IDLE_POLL_MS = 10000;
 
@@ -27,6 +30,9 @@ export function isGameUp(status: LaunchStatus | null): boolean {
 export function bannerText(status: LaunchStatus | null): string {
 	if (status === null || !isGameUp(status)) {
 		return '';
+	}
+	if (status.preparing_files) {
+		return `${LONG_START_NOTE} Mod changes are paused`;
 	}
 	const running = status.client_running ? 'The game' : 'The SPT server';
 	return `${running} is running, mod changes are paused`;

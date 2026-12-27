@@ -53,6 +53,7 @@ function status(overrides: Partial<LaunchStatus> = {}): LaunchStatus {
 		profile_id: '',
 		server_stoppable: false,
 		client_stoppable: false,
+		preparing_files: false,
 		...overrides
 	};
 }
@@ -114,6 +115,12 @@ describe('bannerText', () => {
 			id: 'client-only',
 			running: { client_running: true },
 			expected: 'The game is running, mod changes are paused'
+		},
+		{
+			id: 'client-preparing-its-files',
+			running: { client_running: true, preparing_files: true },
+			expected:
+				'The first start takes several minutes while the game prepares its files. Do not close the game. Mod changes are paused'
 		},
 		{
 			id: 'client-and-server',

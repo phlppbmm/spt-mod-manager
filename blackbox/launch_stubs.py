@@ -100,7 +100,8 @@ class LaunchStubs:
                 ``exits`` at once, ``refuses-logins``, ``closes-slowly`` and
                 answers until :meth:`let_server_close`, or ``is-no-spt`` and
                 knows no page a launcher asks for.
-            client: ``plays``, or ``exits`` with an error at once.
+            client: ``plays``, ``exits`` with an error at once, or
+                ``prepares-files`` until :meth:`let_game_finish_its_files`.
             visible: Whether server and game carry the process names of SPT.
         """
         behaviour = {"server": server, "client": client, "names": "visible" if visible else "hidden"}
@@ -109,6 +110,10 @@ class LaunchStubs:
     def let_server_answer(self) -> None:
         """Let a server that ``waits`` accept connections."""
         (self._directory / stub_programs.SERVER_GATE).touch()
+
+    def let_game_finish_its_files(self) -> None:
+        """Let a game that ``prepares-files`` write the last one."""
+        (self._directory / stub_programs.GAME_GATE).touch()
 
     def wait_for_closing_server(self) -> None:
         """Wait until a server that ``closes-slowly`` was asked to close."""
@@ -164,6 +169,12 @@ class LaunchStubs:
             for path, note in notes
             if note["role"] == role
         ]
+
+    def seen_by(self, game: StubProcess) -> dict[str, bytes]:
+        """Return the game files SPT 5 patches, as ``game`` found them when it started."""
+        path = stub_programs.seen_path(self._directory, game.pid)
+        note: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
+        return {name: content.encode() for name, content in note.items()}
 
     def running(self, role: str) -> list[StubProcess]:
         """Return the stubs of ``role`` that run right now."""

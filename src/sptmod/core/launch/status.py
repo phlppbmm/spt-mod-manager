@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sptmod.core import game_dir
 from sptmod.core.errors import LaunchError
+from sptmod.core.launch.first_start import files_missing
 from sptmod.core.launch.launcher import CLOSING, launch_lock
 from sptmod.core.launch.process import TERMINATE_TIMEOUT, live_ref, running_pid, terminate
 from sptmod.core.launch.state import CLIENT_MODE, LaunchState, ProcessRef, clear_state, read_state
@@ -20,6 +21,8 @@ class LaunchStatus:
     ``_stoppable`` flags say that sptmod can close this process: it started it
     and it is still that same process. A process found only by its name, and a
     server sptmod did not start, are reported but never closed.
+    ``preparing_files`` is true while an SPT 5.0 game sptmod started still
+    generates its files, which takes minutes and must not be interrupted.
     """
 
     server_running: bool
@@ -29,6 +32,7 @@ class LaunchStatus:
     profile_id: str
     server_stoppable: bool
     client_stoppable: bool
+    preparing_files: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,7 +60,8 @@ def launch_status(path: Path) -> LaunchStatus:
         if state.mode == CLIENT_MODE
         else running_pid(state.server, running, "server")
     )
-    client = running_pid(_live_client(state), running, "client")
+    own_client = _live_client(state)
+    client = running_pid(own_client, running, "client")
     return LaunchStatus(
         server_running=server != 0,
         client_running=client != 0,
@@ -66,7 +71,8 @@ def launch_status(path: Path) -> LaunchStatus:
         server_stoppable=server != 0
         and state.server_started_by_sptmod
         and live_ref(state.server) is not None,
-        client_stoppable=_live_client(state) is not None,
+        client_stoppable=own_client is not None,
+        preparing_files=own_client is not None and files_missing(path),
     )
 def stop_game(path: Path, *, terminate_timeout: float = TERMINATE_TIMEOUT) -> StopResult:
     """Close the game and the SPT server sptmod started at ``path``.

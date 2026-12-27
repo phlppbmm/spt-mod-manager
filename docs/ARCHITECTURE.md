@@ -39,6 +39,8 @@ src/sptmod/
       __init__.py       facade: the launch names the rest of the tree uses
       launcher.py       one launch: the server, the sign-in, the game client
       spawn.py          starting server/client/watcher in the official launcher's environment
+      client_files.py   SPT 5.0: patching the game files, clean-up before a start, putting the originals back
+      first_start.py    what the files an SPT 5.0 game writes tell about its start
       watch.py          waiting for the game to close, cleanup afterwards
       state.py          the launch state file and the launch log of a game directory
       status.py         what of an installation runs, and closing it again
@@ -647,6 +649,14 @@ that cannot be recorded and unreadable files. A mod that could not be read at se
 and was adopted later comes back as it was when it was adopted, and the result says
 that its state at setup is unknown. When nothing changed since the setup, nothing is
 committed and a notice says so.
+
+In a folder of SPT 5.0 the originals of the game files sptmod patched go back as
+well, also when nothing else changed. That happens last: a return that fails before
+leaves a game that starts, and one that is cut short is completed by the next one.
+What cannot be put back, because no original is kept, is named in the notice and
+does not fail the return. The launch lock is held throughout, so a return during a
+launch is refused (`LAUNCH_FAILED`), and a launch during a return as well. The plan
+does not mention the game files.
 
 Accepted limits: the return does not recreate empty folders, and a file it has to
 recreate gets the system's default permission bits.
@@ -1526,7 +1536,7 @@ builds — this has not been checked against a live Fika session.
 All three game-launch service functions (`launch_profile`, `launch_status`,
 `stop_game`) delegate to `core/launch/` and `core/sptserver.py`. The sequence
 is: undo an interrupted change, if there is one → apply the mod set the profile
-is bound to → port probe via GET `/launcher/v2/ping` → start `SPT.Server.*` if the port is free → poll readiness every 1 second with a 120-second bound → PUT
+is bound to → port probe via GET `/launcher/v2/ping` → start `SPT.Server.*` if the port is free → poll readiness every 1 second with a 300-second bound → PUT
 `/launcher/v2/login` (zlib-compressed body, `responsecompressed: 0` header) →
 spawn the game client with the exact argv, cwd and environment from the official
 launcher's logic → spawn a detached watcher that polls the process table every
@@ -1692,7 +1702,66 @@ sets process-wide). `tokenize_launch_settings` mirrors the launcher's
 literal quotes, an unterminated run reaches the end, an empty run still yields
 a token; a `DefaultEnv` value keeps its surrounding quotes stripped (either
 kind). The working directory is the game root. If `LauncherSettings.json` is missing or unusable on
-Linux, `LauncherSettingsError` is raised (Windows has no equivalent check).
+Linux, `LauncherSettingsError` is raised (Windows has no equivalent check);
+for SPT 5.0 sptmod works out what is missing first, see below.
+
+**SPT 5.0:** `GameLayout.is_il2cpp` alone decides about all of this; SPT 4 is
+launched without any of it.
+
+- *Check before anything starts* (`_prepare_spt5` in `launcher.py`, inside the
+  launch lock): the .NET the server asks for, if this launch starts one, and on
+  Linux the prefix, `umu-run` and a Proton build. What the official launcher did
+  not write is worked out, so it need not have run once. A launch on a Fika host
+  checks as soon as the host is known to have the profile. A bound mod set has
+  been applied by then, as in every launch.
+- *Client files* (`client_files.py`, right after that check): the patches of the
+  installed SPT are applied, see below. The step is `client-files`, at 4 to 5 % of
+  a local launch and 40 to 80 % of one on a Fika host. A game that runs is refused
+  before; a server that runs may be reused, because patching only reads `SPT_Data`.
+- *DLL overrides:* `winhttp=n,b` and `version=n,b` are added to
+  `WINEDLLOVERRIDES` for each of the two DLLs the player did not name.
+- *The long first start:* BepInEx generates `BepInEx/interop/` from the game and
+  writes `assembly-hash.txt` there last, which takes minutes. Nothing in a launch
+  takes that for a hang: the readiness bound concerns the server only, and the
+  watcher waits as long as the started process lives, which also covers umu setting
+  up a prefix. While that file is missing, the closing progress message says that
+  the start takes several minutes and that the game should not be closed, and
+  `launch_status` reports `preparing_files` for a game sptmod started. The mods
+  banner and the Profiles tab then ask the player to leave the game open.
+- *How far a game got:* when it ends, the watcher notes in the launch log whether
+  `tushonka.log` (the sign that `version.dll` was loaded) and
+  `BepInEx/LogOutput.log` are newer than the launch.
+
+**Client files of SPT 5.0:** the game runs on a patched `GameAssembly.dll` and
+`global-metadata.dat`. The patches lie in `SPT_Data/Launcher/Patches/` and so belong
+to the SPT version; the two files are the game's and are never recorded. The
+original stays beside each as `.spt-bak`, the name the official launcher uses, so
+both can be used in turn. `.sptmod-client-files.json` notes the hashes of patch,
+original and result, because `GameAssembly.dll` keeps its size.
+
+| Found at a start | What happens |
+|---|---|
+| Result of the installed patch, as noted | nothing |
+| A backup or file that is an original | patched from it, the backup made if missing |
+| Patched for this SPT, no original kept | played as it is; the launch log says so |
+| Anything else, or the wrong client version | refused, nothing changed or started |
+
+What an original is, is decided by `ConsistencyInfo` (the game's own file list) when
+it names the file, then by the note, then by the patch itself. Everything is built
+under other names and flushed before the first file is replaced. Before that,
+BepInEx's `assembly-hash.txt` is deleted, so it generates its files anew and
+`preparing_files` is right. Then the folder is cleaned up as by the official
+launcher (`BattlEye/`, `Logs/`, `ConsistencyInfo` and others, unless
+`ExcludeFromCleanup` names them; `hwecho.dll` always).
+
+A change of SPT and its undo do not touch these files: the next start finds another
+patch and makes them anew from the original. The return to the state at setup puts
+the originals back, see "Going back to the state at setup".
+
+*Lock order:* the launch lock first, then the lock of the folder. A launch holds
+both only while it patches, so no change of SPT swaps the patches meanwhile; the
+return holds both throughout. Taking the launch lock never waits, except in the
+watcher, which holds no other.
 
 **Windows spawn:** plain `EscapeFromTarkov.exe` with the working directory as the
 game root. Process flags are `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
@@ -1724,10 +1793,10 @@ recorded client on Linux is only the wrapper, the game frequently outlives it:
 `stop_game` therefore looks at the scan once more afterwards, purely to say in
 its `message` that the game is still running and has to be closed by hand.
 
-**What sptmod deliberately does not do:** Pre-launch cleanup (the launcher
-deletes `BattlEye/`, `Logs/`, `ConsistencyInfo`, and others before every start;
-a user must run the official launcher once to set up `LauncherSettings.json`
-anyway, so cleanup can be done outside sptmod). Server log tailing or console
+**What sptmod deliberately does not do:** Pre-launch cleanup and patching for SPT 4
+(its launcher deletes `BattlEye/`, `Logs/`, `ConsistencyInfo`, and others before
+every start; a user must run the official launcher once to set up
+`LauncherSettings.json` anyway, so cleanup can be done outside sptmod). Server log tailing or console
 capture. Profile management beyond login. Multi-server support. The `LauncherSettings.json`
 field `Servers[]` is ignored; only the local server is addressed.
 
@@ -2477,7 +2546,11 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   `tests/test_launch_status.py` (remembered state against the process table),
   `tests/test_launch_stop.py` (what `stop_game` closes and what it leaves alone),
   `tests/test_launch_watch.py` (watcher: client pid poll, server lifecycle,
-  `started_by_sptmod` flag).
+  `started_by_sptmod` flag), `tests/test_launch_spt5_start.py` (an SPT 5.0 launch
+  as a whole: refusals, the game files, the long first start, how far a game got),
+  `tests/test_launch_client_files.py` (patching, clean-up and restore on their own),
+  `tests/test_spt5_client_files.py` (the same across SPT changes, the official
+  launcher and the return to the setup).
 - Ownership and switch tests: `tests/test_sequences_take_out.py` (install, update,
   disable, enable and remove in sequence), `tests/test_sequences_settings.py`
   (edited settings), `tests/test_sequences_git_environment.py` (foreign git
@@ -2602,6 +2675,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   is detected by truncated name and by the program of its command line, both
   verified against a live Proton launch).
 - Pre-launch cleanup and patching (which the official launcher does) are out of
-  scope; sptmod starts the game as-is.
+  scope for SPT 4; sptmod starts that game as-is.
+- SPT 5.0 was never started through sptmod with a real game; patching was only
+  tested with synthetic files.
 - Fika client mode assumes the game needs nothing but the host's `BackendUrl`;
   not verified against a live Fika session.

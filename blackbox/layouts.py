@@ -1,4 +1,4 @@
-"""The two game folder layouts sptmod supports."""
+"""The game folder layouts sptmod supports."""
 
 from dataclasses import dataclass
 
@@ -16,11 +16,13 @@ class Layout:
         runtime: The name of the server folder in the game root.
         spt_version: The SPT version the server executable reports.
         client_build: The Escape from Tarkov build the client reports.
+        il2cpp: Whether the client is the one of SPT 5, built with IL2CPP.
     """
 
     runtime: str
     spt_version: str
     client_build: str
+    il2cpp: bool = False
 
     @property
     def mods(self) -> str:
@@ -42,3 +44,4 @@ class Layout:
 
 SPT_40 = Layout(runtime="SPT", spt_version="4.0.11", client_build="40087")
 SPT_41 = Layout(runtime="SPT_Runtime", spt_version="4.1.2", client_build="40743")
+SPT_50 = Layout(runtime="SPT_Runtime", spt_version="5.0.0", client_build="48982", il2cpp=True)

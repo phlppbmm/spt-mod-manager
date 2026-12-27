@@ -1,4 +1,4 @@
-"""Synthetic game folders for SPT 4.0 (``SPT/``) and 4.1+ (``SPT_Runtime/``).
+"""Synthetic game folders for SPT 4.0 (``SPT/``), 4.1 and 5.0 (``SPT_Runtime/``).
 
 :func:`build_game` writes an unmodded installation that has been played once:
 the program files of the SPT release, the game itself, a profile, configs, and
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from blackbox.archives import ModBuild, library, zip_archive
+from blackbox.client_files import ORIGINALS, patch_files
 from blackbox.layouts import CONFIG_ROOT, SPT_41, Layout
 from blackbox.pe import build_executable
 from blackbox.snapshot import Tree
@@ -118,6 +119,18 @@ def spt_program_files(layout: Layout) -> dict[str, bytes]:
         "doorstop_config.ini": f"[General]\r\nenabled=true\r\n; {version}\r\n".encode(),
         ".doorstop_version": f"4.4.0 {version}\n".encode(),
         "LICENSE-BepInEx.txt": f"LGPL 2.1, SPT {version}\n".encode(),
+        **(_il2cpp_program_files(runtime, version) if layout.il2cpp else {}),
+    }
+
+
+def _il2cpp_program_files(runtime: str, version: str) -> dict[str, bytes]:
+    """Return what a release of SPT 5 ships besides, for a client built with IL2CPP."""
+    return {
+        "version.dll": library(f"proxy {version}"),
+        "dotnet/coreclr.dll": library(f"coreclr {version}"),
+        "BepInEx/core/BepInEx.Unity.IL2CPP.dll": library(f"BepInEx for IL2CPP {version}"),
+        "BepInEx/unity-libs/6000.5.7.zip": zip_archive({"UnityEngine.CoreModule.dll": library("unity")}),
+        **patch_files(runtime, version),
     }
 
 
@@ -129,13 +142,14 @@ def release_archive(layout: Layout) -> bytes:
 def game_client_files(layout: Layout) -> dict[str, bytes]:
     """Return the files of the game itself, which sptmod must never touch."""
     client_version = f"0.16.9.5-{layout.client_build}.36018"
+    code = ORIGINALS if layout.il2cpp else {"EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll": library("assembly")}
     return {
+        **code,
         "EscapeFromTarkov.exe": build_executable({"ProductVersion": client_version, "FileVersion": "2022.3.43.1"}),
         "UnityPlayer.dll": library("unity"),
         "ConsistencyInfo": b'{"Version":"' + client_version.encode() + b'"}',
         "BattlEye/BEClient_x64.dll": library("battleye"),
         "EscapeFromTarkov_Data/globalgamemanagers": b"\x00\x01managers",
-        "EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll": library("assembly"),
         "EscapeFromTarkov_Data/StreamingAssets/Windows/assets.bundle": b"UnityFS\x00bundle",
     }
 

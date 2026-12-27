@@ -572,6 +572,7 @@ def launch_profile(
         GameRunningError: The game is already running.
         ModFileWriteError: An earlier operation was interrupted and could not
             be undone; nothing was started.
+        OperationInProgressError: Another operation did not finish in time.
         ServerPortBusyError: Another program holds the server's address.
         FikaHostUnreachableError: The Fika host does not answer as an SPT
             server.

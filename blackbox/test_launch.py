@@ -30,6 +30,7 @@ _NOTHING_RUNS: dict[str, Json] = {
     "profile_id": "",
     "server_stoppable": False,
     "client_stoppable": False,
+    "preparing_files": False,
 }
 
 
@@ -103,6 +104,7 @@ def test_launch_starts_server_and_game_and_stop_closes_both(
         "profile_id": DEFAULT_PROFILE_ID,
         "server_stoppable": True,
         "client_stoppable": True,
+        "preparing_files": False,
     }
 
     stubs.wait_for("game")

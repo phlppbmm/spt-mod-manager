@@ -104,6 +104,7 @@ export function launchStatus(overrides: Partial<LaunchStatus> = {}): LaunchStatu
 		profile_id: '',
 		server_stoppable: false,
 		client_stoppable: false,
+		preparing_files: false,
 		...overrides
 	};
 }

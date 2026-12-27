@@ -217,6 +217,7 @@ def test_launch_status_rpc_reports_nothing_running_for_an_untouched_directory(
                 "profile_id": "",
                 "server_stoppable": False,
                 "client_stoppable": False,
+                "preparing_files": False,
             },
         }
     ]

@@ -6,13 +6,14 @@ and the way back is one switch like every other operation.
 
 import os.path
 from collections.abc import Collection
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
 from sptmod.core.change import Step, apply_change
-from sptmod.core.errors import NOT_SET_UP, GitError, ModFileWriteError
+from sptmod.core.errors import NOT_SET_UP, GitError, LaunchError, ModFileWriteError
 from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
     DOTNET_DIR,
@@ -25,6 +26,8 @@ from sptmod.core.game_dir import (
     resolve_spt_version,
     store_spt_version,
 )
+from sptmod.core.launch.client_files import CLIENT_FILES_NOTE_NAME, restore_client_files
+from sptmod.core.launch.launcher import RETURNING, launch_lock
 from sptmod.core.models import (
     ACTIVE_STATES,
     MOD_TYPES,
@@ -55,8 +58,12 @@ NO_SETUP_STATE: Final = (
     "the state at setup, so there is nothing to go back to."
 )
 NOTHING_CHANGED: Final = "Nothing has changed since the setup, so there is nothing to take back."
+NOTHING_ELSE_CHANGED: Final = "Nothing else has changed since the setup."
+ORIGINALS_ARE_BACK: Final = (
+    "The original game files are back in place, so the next start of the game takes several minutes."
+)
 
-_OPERATION: Final = "going back to the state at setup"
+_OPERATION: Final = RETURNING
 _WHITELIST_FILE: Final = Path(".gitignore")
 
 
@@ -186,25 +193,34 @@ def restore_setup(path: Path) -> RestoreSetupResult:
     recorded and the history of a developer copy stay and are named in the
     notice.
 
+    In a folder of SPT 5.0 the originals of the game files sptmod patched are
+    put back as well. That comes last: a return that fails earlier leaves a game
+    that starts, and one that is cut short is completed by the next.
+
     Raises:
         NotAGameDirError: ``path`` is no SPT game directory.
         GameRunningError: the SPT server or client is running.
         OperationInProgressError: another operation holds the game directory.
+        LaunchError: SPT 5.0 is being launched or closed.
         ModFileWriteError: a file could not be read, copied or written; nothing
             has changed.
         GitError: the state at setup was not recorded, or git failed.
     """
     layout = detect_layout(path)
     repo = Repo(path)
-    with game_lock(path, _OPERATION):
+    keeps_launches_out = launch_lock(path, RETURNING) if layout.is_il2cpp else nullcontext()
+    with keeps_launches_out, game_lock(path, _OPERATION):
         ensure_game_not_running()
         introduction = read_introduction(repo)
         if introduction is None:
             raise GitError(_unavailable(repo))
         way = _work_out(repo, layout, introduction, store=True)
         if not way.steps:
+            game_files = _put_originals_back(layout)
             return RestoreSetupResult(
-                notice=" ".join([NOTHING_CHANGED, *_exceptions(way)]),
+                notice=" ".join(
+                    [NOTHING_ELSE_CHANGED if game_files else NOTHING_CHANGED, *_exceptions(way), *game_files]
+                ),
                 version=resolve_spt_version(layout, repo) or "",
             )
         backups = back_up_profiles(
@@ -226,7 +242,28 @@ def restore_setup(path: Path) -> RestoreSetupResult:
         # Where SPT does not say its version, the one given at setup holds again.
         store_spt_version(repo, introduction.spt_version)
         version = resolve_spt_version(layout, repo) or ""
-    return RestoreSetupResult(notice=" ".join(_exceptions(way)), version=version, backups=backups)
+        game_files = _put_originals_back(layout)
+    return RestoreSetupResult(notice=" ".join([*_exceptions(way), *game_files]), version=version, backups=backups)
+
+
+def _put_originals_back(layout: GameLayout) -> list[str]:
+    """Undo the patching of the game files and say what came of it, nothing when none are patched.
+
+    Everything else is back by now, so what fails here is told instead of raised.
+    """
+    if not layout.is_il2cpp or not (layout.root / CLIENT_FILES_NOTE_NAME).exists():
+        return []
+    try:
+        patched = restore_client_files(layout)
+    except LaunchError as error:
+        return [str(error)]
+    if not patched:
+        return [ORIGINALS_ARE_BACK]
+    return [
+        f"These game files stay patched, because no original of them is kept: "
+        f"{', '.join(file.as_posix() for file in patched)}. Copy them again from your own "
+        f"Escape from Tarkov installation to have the originals back."
+    ]
 
 
 def _unavailable(repo: Repo) -> str:

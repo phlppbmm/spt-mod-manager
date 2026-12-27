@@ -2,8 +2,8 @@
 
 Each one is started through a small script :mod:`blackbox.launch_stubs` writes,
 notes how it was started in the folder of the scenario, and then behaves as
-``behaviour.json`` in that folder says. Only the standard library is imported,
-so a stub starts in milliseconds and needs no installed package.
+``behaviour.json`` in that folder says. Nothing outside the standard library and
+this suite is imported, so a stub starts in milliseconds and needs no installed package.
 """
 
 import json
@@ -19,11 +19,14 @@ import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from blackbox.client_files import ORIGINALS
+
 CERTIFICATE = "certificate.pem"
 BEHAVIOUR = "behaviour.json"
 SERVER_GATE = "server-may-answer"
 SERVER_CLOSING = "server-is-closing"
 SERVER_CLOSE_GATE = "server-may-close"
+GAME_GATE = "game-may-finish-its-files"
 # A stub a crashed test run left behind ends on its own after this time.
 _LIFETIME_SECONDS = 600
 _POLL_SECONDS = 0.01
@@ -37,6 +40,11 @@ def note_path(directory: Path, pid: int) -> Path:
 def answering_path(directory: Path, pid: int) -> Path:
     """Return the file the server stub ``pid`` creates once it accepts connections."""
     return directory / f"answering-{pid}"
+
+
+def seen_path(directory: Path, pid: int) -> Path:
+    """Return the file the game stub ``pid`` notes the patchable game files in."""
+    return directory / f"seen-{pid}.json"
 
 
 def logins_path(directory: Path) -> Path:
@@ -89,8 +97,21 @@ def run_umu(directory: Path) -> None:
 
 
 def run_game(directory: Path) -> None:
-    """Play the game: run until a signal ends it."""
-    _start(directory, "game")
+    """Play the game: run until a signal ends it.
+
+    One that ``prepares-files`` generates what BepInEx makes at the first
+    start of SPT 5.0, and finishes that once the scenario allows it.
+    """
+    seen = {name: Path(name).read_text(encoding="utf-8") for name in ORIGINALS if Path(name).exists()}
+    seen_path(directory, os.getpid()).write_text(json.dumps(seen), encoding="utf-8")
+    behaviour = _start(directory, "game")
+    if behaviour["client"] == "prepares-files":
+        generated = Path("BepInEx/interop")
+        generated.mkdir()
+        (generated / "Assembly-CSharp.dll").write_bytes(b"generated")
+        while not (directory / GAME_GATE).exists():
+            time.sleep(_POLL_SECONDS)
+        (generated / "assembly-hash.txt").write_text("hash", encoding="utf-8")
     signal.pause()
 
 

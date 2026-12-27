@@ -19,8 +19,10 @@ from sptmod.core.errors import (
     ServerPortBusyError,
 )
 from sptmod.core.game_dir import GameLayout, GameProcess, detect_layout
+from sptmod.core.launch.client_files import prepare_client_files
+from sptmod.core.launch.first_start import files_missing
 from sptmod.core.launch.process import live_ref, running_ref, terminate
-from sptmod.core.launch.spawn import spawn_client, spawn_server, spawn_watcher
+from sptmod.core.launch.spawn import check_spt5_ready, spawn_client, spawn_server, spawn_watcher
 from sptmod.core.launch.state import (
     CLIENT_MODE,
     LaunchState,
@@ -31,25 +33,33 @@ from sptmod.core.launch.state import (
     write_state,
 )
 from sptmod.core.models import Json, Progress
-from sptmod.core.workspace import acquire_lock, release_lock
+from sptmod.core.workspace import LOCK_FILE_NAME, acquire_lock, release_lock
 
 LAUNCH_LOCK_FILE_NAME: Final = ".sptmod-launch.lock"
 # What the holder of the launch lock is doing, as recorded in the lock file.
 LAUNCHING: Final = "starting the game"
 CLOSING: Final = "closing the game and its server"
+RETURNING: Final = "going back to the state at setup"
 _REFUSALS: Final[dict[str, str]] = {
     LAUNCHING: "A launch is already in progress. Wait for it to finish.",
     CLOSING: "The game or its server is still being closed. Try again in a moment.",
+    RETURNING: "The game folder is being put back to its state at setup. Wait for it to finish.",
 }
 _REFUSAL_BY_UNKNOWN: Final = "The game is still being started or closed. Try again in a moment."
 READY_TIMEOUT: Final = 300.0
 POLL_SECONDS: Final = 1.0
 _WAIT_PERCENT_START: Final = 10
 _WAIT_PERCENT_SPAN: Final = 60
+_FOLDER_TIMEOUT: Final = 300.0
+# Where the client files of SPT 5.0 lie in the progress of a launch: between the
+# mod set and the server, and between the profiles of a host and the sign-in.
+_CLIENT_FILES_LOCAL: Final = (4, 5)
+_CLIENT_FILES_ON_HOST: Final = (40, 80)
 class LaunchStep(StrEnum):
     """The phases a launch reports progress for."""
 
     MODSET = "modset"
+    CLIENT_FILES = "client-files"
     SERVER = "server"
     WAITING = "waiting"
     HOST = "host"
@@ -128,8 +138,12 @@ def launch_profile(
             server.
         LoginFailedError: The server does not know the profile.
         LauncherSettingsError: The settings of the official SPT launcher are
-            missing or unusable.
-        LaunchError: A program is missing, could not be started, the server
+            missing or unusable, or for SPT 5.0 something the game needs on
+            Linux cannot be found.
+        OperationInProgressError: Another operation did not finish in time, so
+            the game files of SPT 5.0 could not be patched.
+        LaunchError: The game files of SPT 5.0 do not fit or cannot be patched,
+            a program or the .NET the server needs is missing, could not be started, the server
             did not answer in time, the launch was stopped while it ran, the
             host knows no such profile, another launch is already in progress,
             the programs of an earlier one are still being closed, or what was
@@ -189,10 +203,11 @@ def _launch(
     if answer == "foreign":
         raise ServerPortBusyError(_port_busy_message(base_url))
 
-    if read_state(path) != previous:
-        raise LaunchError("The launch was stopped.")
     own_server = _own_server(previous)
     server_started = answer == "free" or (answer == "timeout" and own_server is not None)
+    _prepare_spt5(layout, progress, _CLIENT_FILES_LOCAL, starts_server=server_started)
+    if read_state(path) != previous:
+        raise LaunchError("The launch was stopped.")
     state = LaunchState(profile_id=profile_id, stop_server_on_exit=stop_server_on_exit)
     with _undone_on_failure(path, previous) as started:
         if server_started:
@@ -235,7 +250,7 @@ def _launch(
         log(path, f"The SPT server signed {nickname} in.")
         _report(progress, LaunchStep.CLIENT, 95, "Starting the game")
         client = _start_client(layout, base_url, state, started)
-        _report(progress, LaunchStep.DONE, 100, "The game is starting")
+        _report(progress, LaunchStep.DONE, 100, _starting_message(path))
     return LaunchResult(
         profile_id=profile_id,
         nickname=nickname,
@@ -268,6 +283,7 @@ def _launch_on_host(
 
     _report(progress, LaunchStep.HOST, 40, "Reading the profiles on the host")
     profile = _host_profile(fika_host, profile_id, request_timeout)
+    _prepare_spt5(layout, progress, _CLIENT_FILES_ON_HOST, starts_server=False)
 
     _report(progress, LaunchStep.LOGIN, 80, f"Signing in as {profile.nickname}")
     if not sptserver.login(fika_host, profile.username, request_timeout):
@@ -290,7 +306,7 @@ def _launch_on_host(
     with _undone_on_failure(path, previous) as started:
         _note(path, state)
         client = _start_client(layout, fika_host, state, started)
-        _report(progress, LaunchStep.DONE, 100, "The game is starting")
+        _report(progress, LaunchStep.DONE, 100, _starting_message(path))
     return LaunchResult(
         profile_id=profile_id,
         nickname=profile.nickname,
@@ -298,6 +314,52 @@ def _launch_on_host(
         client_pid=client.pid,
         server_started=False,
     )
+
+
+def _prepare_spt5(
+    layout: GameLayout, progress: Progress | None, percents: tuple[int, int], *, starts_server: bool
+) -> None:
+    """Make a folder of SPT 5.0 ready to be launched, before anything is started.
+
+    The folder is held while the game files are patched, so that no change of
+    SPT swaps the patches meanwhile. ``percents`` is where that step begins and
+    ends in the progress of the launch.
+
+    Raises:
+        LauncherSettingsError: Something the game needs on Linux is missing.
+        OperationInProgressError: Another operation did not finish in time.
+        LaunchError: .NET is missing or too old for the server, or the game
+            files do not fit or cannot be patched.
+    """
+    if not layout.is_il2cpp:
+        return
+    check_spt5_ready(layout, starts_server=starts_server)
+    first, last = percents
+
+    def report(step: str, percent: int, message: str) -> None:
+        del step
+        _report(progress, LaunchStep.CLIENT_FILES, first + percent * (last - first) // 100, message)
+
+    root = layout.root
+    try:
+        handle = acquire_lock(root / LOCK_FILE_NAME, LAUNCHING, report, _FOLDER_TIMEOUT, POLL_SECONDS)
+    except OSError as error:
+        raise LaunchError(f"{root} cannot be written: {error}") from error
+    try:
+        if prepare_client_files(layout, report):
+            log(root, "The game files were patched for this SPT version.")
+    finally:
+        release_lock(handle)
+
+
+def _starting_message(path: Path) -> str:
+    """Return the closing progress message, which warns of a start that takes long."""
+    if files_missing(path):
+        return (
+            "The game is starting. The first start after setting up or updating SPT takes several minutes. "
+            "Do not close the game."
+        )
+    return "The game is starting"
 
 
 def _host_profile(
@@ -385,7 +447,7 @@ def _start_client(
             not be started or noted.
     """
     path = layout.root
-    client = spawn_client(layout, state.profile_id, base_url)
+    client = spawn_client(layout, state.profile_id, base_url, spt5=layout.is_il2cpp)
     started.append(client)
     server_gone = state.server_started_by_sptmod and live_ref(state.server) is None
     if server_gone or read_state(path) != state:
@@ -515,13 +577,14 @@ def _report(progress: Progress | None, step: str, percent: int, message: str) ->
 def launch_lock(path: Path, operation: str) -> Generator[None]:
     """Keep every other launch at ``path`` out while the block runs.
 
-    ``operation`` is :data:`LAUNCHING` or :data:`CLOSING` and decides what a
-    launch that is refused in the meantime says. When the lock file cannot be
+    ``operation`` is :data:`LAUNCHING`, :data:`CLOSING` or :data:`RETURNING`
+    and decides what a launch that is refused in the meantime says. Whoever
+    needs the lock of the folder as well takes it after this one. When the lock file cannot be
     read, the refusal claims neither.
 
     Raises:
         LaunchError: Another launch is running, the programs of an earlier one
-            are still being closed, or the lock file cannot be written.
+            are still being closed, the folder goes back to its setup, or the lock file cannot be written.
     """
     try:
         handle = acquire_lock(path / LAUNCH_LOCK_FILE_NAME, operation, None, 0.0, 0.0)

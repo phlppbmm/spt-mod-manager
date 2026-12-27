@@ -296,6 +296,17 @@ describe('while the game is running', () => {
 	});
 });
 
+describe('while the game prepares its files', () => {
+	it('asks the player in the banner to leave the game open', async () => {
+		stubPage({ catalog: [outdated], mods: [installedGamma] });
+		rpc.returns('launch_status', launchStatus({ client_running: true, preparing_files: true }));
+		render(Page);
+
+		const banner = await screen.findByText(/Mod changes are paused/);
+		expect(banner).toHaveTextContent('The first start takes several minutes');
+	});
+});
+
 describe('while only the SPT server is running', () => {
 	it.each([
 		{ id: 'sptmod started it', stoppable: true },

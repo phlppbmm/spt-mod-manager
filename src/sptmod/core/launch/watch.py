@@ -11,6 +11,7 @@ from typing import Final
 import psutil
 
 from sptmod.core import game_dir
+from sptmod.core.launch.first_start import progress_of_start
 from sptmod.core.launch.launcher import CLOSING, LAUNCH_LOCK_FILE_NAME
 from sptmod.core.launch.process import TERMINATE_TIMEOUT, live_ref, running_ref, terminate
 from sptmod.core.launch.state import (
@@ -82,6 +83,9 @@ def watch_game(
             state = _adopt(path, state, client)
             sleep(poll_seconds)
         log(path, "The game and the process the launch started are both gone.")
+        reached = progress_of_start(path, client.started_at)
+        if reached:
+            log(path, reached)
     else:
         log(
             path,

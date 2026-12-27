@@ -191,6 +191,26 @@ describe('closing a running game', () => {
 	});
 });
 
+describe('a game that prepares its files', () => {
+	const running = launchStatus({ client_running: true, client_stoppable: true, profile_id: 'aaa' });
+	const note = /first start takes several minutes.* Do not close the game\./;
+
+	it('asks the player to leave it open', async () => {
+		stubMount({ status: { ...running, preparing_files: true } });
+		render(Page);
+
+		expect(await screen.findByText(note)).toBeInTheDocument();
+	});
+
+	it('is not mentioned once the files are ready', async () => {
+		stubMount({ status: running });
+		render(Page);
+
+		expect(await screen.findByRole('button', { name: 'Stop' })).toBeEnabled();
+		expect(screen.queryByText(note)).toBeNull();
+	});
+});
+
 describe('an SPT server that outlived its game', () => {
 	const leftover = launchStatus({
 		server_running: true,

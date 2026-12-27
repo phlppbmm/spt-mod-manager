@@ -26,7 +26,13 @@
 	} from '$lib/api/client';
 	import { subscribe, type ProgressEvent } from '$lib/api/transport';
 	import { hostLabel } from '$lib/fika';
-	import { isServerLeft, launchAction, loadStopServerOnExit, nextPollDelay } from '$lib/launch';
+	import {
+		LONG_START_NOTE,
+		isServerLeft,
+		launchAction,
+		loadStopServerOnExit,
+		nextPollDelay
+	} from '$lib/launch';
 	import { boundSetName, findSet, installTargets, missingFromError } from '$lib/modsets';
 	import Dialog from '$lib/components/Dialog.svelte';
 	import ModSetDialog from '$lib/components/ModSetDialog.svelte';
@@ -436,6 +442,10 @@
 
 		{#if changing && launching === '' && !installing}
 			<p class="note">{CHANGING_NOTE}</p>
+		{/if}
+
+		{#if gameStatus?.preparing_files}
+			<p class="note">{LONG_START_NOTE}</p>
 		{/if}
 
 		{#if isServerLeft(gameStatus) && launching === ''}

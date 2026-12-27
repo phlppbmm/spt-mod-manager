@@ -2372,7 +2372,9 @@ export interface components {
          *     The ``_stoppable`` flags say that sptmod can close this process: it started
          *     it and it is still that same process. A process found only by its name, and
          *     a server that was already running when the launch began, are reported but
-         *     never closed.
+         *     never closed. ``preparing_files`` is true while an SPT 5.0 game sptmod
+         *     started still generates its files, which takes minutes and must not be
+         *     interrupted.
          */
         LaunchStatus: {
             /** Server Running */
@@ -2389,6 +2391,8 @@ export interface components {
             server_stoppable: boolean;
             /** Client Stoppable */
             client_stoppable: boolean;
+            /** Preparing Files */
+            preparing_files: boolean;
         };
         /**
          * LaunchStatusRequest

@@ -4971,7 +4971,7 @@
         "type": "object"
       },
       "LaunchStatus": {
-        "description": "What of the installation is running right now.\n\nThe ``_stoppable`` flags say that sptmod can close this process: it started\nit and it is still that same process. A process found only by its name, and\na server that was already running when the launch began, are reported but\nnever closed.",
+        "description": "What of the installation is running right now.\n\nThe ``_stoppable`` flags say that sptmod can close this process: it started\nit and it is still that same process. A process found only by its name, and\na server that was already running when the launch began, are reported but\nnever closed. ``preparing_files`` is true while an SPT 5.0 game sptmod\nstarted still generates its files, which takes minutes and must not be\ninterrupted.",
         "properties": {
           "server_running": {
             "title": "Server Running",
@@ -5000,6 +5000,10 @@
           "client_stoppable": {
             "title": "Client Stoppable",
             "type": "boolean"
+          },
+          "preparing_files": {
+            "title": "Preparing Files",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5009,7 +5013,8 @@
           "client_pid",
           "profile_id",
           "server_stoppable",
-          "client_stoppable"
+          "client_stoppable",
+          "preparing_files"
         ],
         "title": "LaunchStatus",
         "type": "object"

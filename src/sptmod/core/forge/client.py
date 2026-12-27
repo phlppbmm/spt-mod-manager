@@ -637,7 +637,8 @@ class ForgeClient:
             iterator of byte chunks.
 
         Raises:
-            ForgeUnavailableError: On network error or HTTP error status. A 416
+            ForgeUnavailableError: On network error, HTTP error status or an
+                address no request can be made for. A 416
                 answer to a ``Range`` request is passed on unraised so the
                 caller can drop its unusable partial file and start over.
         """
@@ -655,7 +656,7 @@ class ForgeClient:
                     headers=response.headers,
                     chunks=response.iter_bytes(chunk_size),
                 )
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as error:
             raise ForgeUnavailableError(
                 f"{url} cannot be downloaded: {error}"
             ) from error

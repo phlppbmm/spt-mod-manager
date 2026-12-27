@@ -616,6 +616,9 @@ managed, whatever `adopt` says; one odd mod never ends the setup.
 `adopt_mod` takes a mod folder or a loose file below the server mods,
 `BepInEx/plugins` or `BepInEx/patchers`. A prepatcher of SPT 5 that was put there by
 hand is a mod of its own, named by its folder, like the client half of a server mod.
+When an update of a mod ships files into that folder, the entry becomes part of the mod:
+the same switch removes it first, and a warning names it. That holds only for an active
+entry without a Forge link that has nothing else and that no other mod was put over.
 SPT's own client files are no mods. Name,
 version and GUID come from `package.json`. What is missing there comes from the folder
 or file name and the main DLL: what its plugin attribute declares goes before the version
@@ -889,7 +892,8 @@ download cache.
   server mods often ship WITHOUT package.json — metadata then falls back to
   `--name`/`--version` overrides or the plan entry's version.
 - `BepInEx/patchers/` is a recognized client anchor besides `plugins/`.
-- `user/patchers` with a trusted prefix is a server anchor for a folder of SPT 5
+- `user/patchers` with a trusted prefix, or next to an accepted bare `user/mods`, is a
+  server anchor for a folder of SPT 5
   only (`find_anchor(has_server_patchers=)`). For SPT 4 it is passed over: the
   rest of the archive is installed, and one with nothing else is refused.
 - Files outside every anchor, such as a program in the archive root, are not

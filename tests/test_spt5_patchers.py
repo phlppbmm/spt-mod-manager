@@ -210,6 +210,125 @@ def test_the_prepatcher_of_a_mod_in_two_halves_goes_to_the_server_half(game: Pat
     assert (game / PLUGINS / "Traders/Traders.dll").read_bytes() == b"MZ new"
 
 
+def _adopted_apart(game: Path, forge: LinkForge, shipped: Files) -> dict[str, tuple[bytes, bool]]:
+    """Adopt a server mod and its prepatcher as two entries, and publish a version with ``shipped`` of the mod.
+
+    Returns the files of the game as they were adopted.
+    """
+    write_files(game, {f"{SERVER_MODS}/Traders/package.json": package_json("Traders", "1.0.0"), DEFINITION: "[1]"})
+    set_up(game, adopt=True)
+    listing = forge.list_mod(7, "Traders", guid=GUID)
+    forge.publish(listing, "1.0.0")
+    forge.publish(listing, "2.0.0", {f"{MODS}/Traders/package.json": package_json("Traders", "2.0.0"), **shipped})
+    forge.sync(game)
+    forge.link(game, "Traders", listing)
+    return managed_files(game)
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        pytest.param("enums.json", "[1]", id="the-same-file"),
+        pytest.param("enums.json", "[2]", id="other-content"),
+        pytest.param("renamed.json", "[1]", id="other-name"),
+    ],
+)
+def test_an_update_takes_over_the_prepatcher_adopted_apart(
+    game: Path, link_forge: LinkForge, name: str, content: str
+) -> None:
+    """The new version brings the prepatcher of an entry adopted from that folder, so the entry becomes part of it.
+
+    Exactly one file is there afterwards, because the server refuses to start
+    with two, and a warning names the entry. The prepatcher goes with the mod
+    from then on, and going back to the setup brings both entries back.
+    """
+    before = _adopted_apart(game, link_forge, {f"SPT/user/patchers/{GUID}/{name}": content})
+
+    result = link_forge.update(game, "Traders")
+
+    assert {file.name: file.read_text(encoding="utf-8") for file in (game / DEFINITION).parent.iterdir()} == {
+        name: content
+    }
+    assert [mod.name for mod in services.list_mods(game)] == ["Traders"]
+    assert [warning.mod for warning in result.warnings] == [GUID]
+    assert f"{PATCHERS}/{GUID}" in result.warnings[0].message
+    assert not git(game, "status", "--porcelain")
+    services.disable_mod(game, "Traders")
+    assert not (game / DEFINITION).parent.exists()
+    services.enable_mod(game, "Traders")
+    assert (game / PATCHERS / GUID / name).read_text(encoding="utf-8") == content
+    return_to_setup(game)
+    assert managed_files(game) == before
+    assert set(active_mods(game)) == {f"{SERVER_MODS}/Traders", f"{PATCHERS}/{GUID}"}
+
+
+def test_a_file_nobody_recorded_is_kept_when_its_folder_is_taken_over(game: Path, link_forge: LinkForge) -> None:
+    """Replacing it needs force, and its content is recorded before it goes."""
+    _adopted_apart(game, link_forge, {f"SPT/user/patchers/{GUID}/new.json": "[2]"})
+    write_files(game, {f"{PATCHERS}/{GUID}/new.json": "mine"})
+
+    with pytest.raises(ConflictError):
+        link_forge.update(game, "Traders")
+    assert (game / PATCHERS / GUID / "new.json").read_text(encoding="utf-8") == "mine"
+    link_forge.update(game, "Traders", force=True)
+
+    assert [file.name for file in (game / PATCHERS / GUID).iterdir()] == ["new.json"]
+    assert (game / PATCHERS / GUID / "new.json").read_text(encoding="utf-8") == "[2]"
+    [kept] = [commit for commit in services.history(game) if commit.subject == f"snapshot: files kept of {GUID}"]
+    assert git(game, "show", f"{kept.hash}:{PATCHERS}/{GUID}/new.json") == "mine"
+
+
+def test_an_update_never_takes_a_prepatcher_another_mod_came_with(
+    game: Path, tmp_path: Path, link_forge: LinkForge
+) -> None:
+    """Another mod is on top of the adopted prepatcher, so the update is refused and nothing changes."""
+    _adopted_apart(game, link_forge, {f"SPT/user/patchers/{GUID}/enums.json": "[2]"})
+    other = mod_archive(tmp_path / "archives", "Other", "1.0.0", {f"SPT/user/patchers/{GUID}/enums.json": "[3]"})
+    services.install_from_archive(game, other, force=True)
+    before = managed_files(game)
+
+    with pytest.raises(ConflictError) as refusal:
+        link_forge.update(game, "Traders", force=True)
+
+    assert "provided by mod Other" in str(refusal.value)
+    assert managed_files(game) == before
+
+
+def test_a_disabled_prepatcher_is_not_taken_over(game: Path, link_forge: LinkForge) -> None:
+    """The player switched it off, so the update is refused until the entry is removed, as the refusal advises."""
+    _adopted_apart(game, link_forge, {f"SPT/user/patchers/{GUID}/enums.json": "[2]"})
+    services.disable_mod(game, GUID)
+
+    with pytest.raises(ConflictError) as refusal:
+        link_forge.update(game, "Traders")
+    services.enable_mod(game, GUID)
+    services.remove_mod(game, GUID)
+    link_forge.update(game, "Traders")
+
+    assert "remove it first" in str(refusal.value)
+    assert (game / DEFINITION).read_text(encoding="utf-8") == "[2]"
+
+
+@pytest.mark.parametrize("wrapper", ["", "Traders-1.0.0/"], ids=["at-the-root", "in-a-folder"])
+@pytest.mark.parametrize("series", [SERIES_4_1, SERIES_5_0], ids=["spt-4.1", "spt-5.0"])
+def test_a_prepatcher_next_to_mods_without_the_server_folder(
+    tmp_path: Path, series: Series, wrapper: str
+) -> None:
+    """An archive starting at ``user`` brings its prepatcher along on SPT 5 and never on SPT 4."""
+    root = build_installation(tmp_path / "game", series)
+    set_up(root, adopt=True)
+    archive = tmp_path / "Traders.zip"
+    with zipfile.ZipFile(archive, "w") as target:
+        target.writestr(f"{wrapper}user/mods/Traders/package.json", package_json("Traders", "1.0.0"))
+        target.writestr(f"{wrapper}user/patchers/{GUID}/enums.json", "[1]")
+
+    result = services.install_from_archive(root, archive)
+
+    assert Path(f"{SERVER_MODS}/Traders/package.json") in result.files
+    assert (Path(DEFINITION) in result.files) is series.is_il2cpp
+    assert (root / DEFINITION).is_file() is series.is_il2cpp
+
+
 def test_going_back_to_setup_treats_prepatchers_like_server_mods(game: Path, tmp_path: Path) -> None:
     """An installed one goes, one that was there comes back, adopted or not."""
     write_files(game, {DEFINITION: "[1]", f"{PATCHERS}/com.left.alone/enums.json": "[2]"})

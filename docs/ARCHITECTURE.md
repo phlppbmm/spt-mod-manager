@@ -274,6 +274,10 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   3.x was flat (rejected with a clear message). `game_dir.detect_layout`
   returns a `GameLayout`; ALL paths (mods, profiles, whitelist, install
   targets) derive from it. `BepInEx/` is layout-independent, sits in the root.
+- SPT 5 keeps the runtime folder of 4.1, but its client is built with IL2CPP.
+  `GameLayout.is_il2cpp` says so when any of `GameAssembly.dll`,
+  `BepInEx/core/BepInEx.Unity.IL2CPP.dll` or `BepInEx/plugins/sptushonka`
+  exists (`whitelist.is_il2cpp_dir`). No version number is asked.
 - 4.x `core.json` has NO `sptVersion` field. Version chain:
   core.json → PE version resource of `SPT.Server.exe` (stdlib reader, 8 MB
   read cap) → stored answer in the game repo's git config key
@@ -283,8 +287,12 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
 - Setting a folder up, adopting mods and going back are described in "Setup and
   the way back".
 - SPT's own client files (`BepInEx/plugins/spt/`,
-  `BepInEx/patchers/spt-prepatch.dll`) are never adoption candidates; they
-  belong to the baseline commit (constant `SPT_OWN_CLIENT_PATHS`).
+  `BepInEx/patchers/spt-prepatch.dll`, and `BepInEx/plugins/sptushonka/`,
+  `BepInEx/patchers/sptushonka-prepatch.dll` since SPT 5) are never adoption
+  candidates; they belong to the baseline commit (constant
+  `SPT_OWN_CLIENT_PATHS`, the same in every layout). A commit that adopted one
+  of them, made by an sptmod that did not know SPT 5, counts as SPT's: the "mod"
+  is not listed (`mods_in`) and owns nothing (`ownership.py`).
 
 ## Git layer specifics
 
@@ -305,12 +313,19 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   re-ignore keep caches, logs, certificates, profile backups and `.sptmod-*`
   out. Re-including a directory entry alone tracks nothing, so subdirectories
   no line re-includes stay invisible.
+- A folder of SPT 5 gets five more lines (`WHITELIST_IL2CPP`): `/version.dll`,
+  everything in `/dotnet/`, and the zip directly in `BepInEx/unity-libs/`.
+  BepInEx unpacks that zip next to it at the first start; those DLLs, `interop/`,
+  `cache/` and the logs stay ignored. The text for SPT 4 is unchanged to the
+  byte, so a managed folder gets no new commit, and a player's own `version.dll`
+  or `dotnet/` stays invisible there.
 - `game_dir.is_game_program_path` was widened in lockstep with the whitelist —
   otherwise the newly visible files land in `other_untracked` and block every
   mod operation. It answers true for a file directly in the runtime directory,
   anything below `<runtime>/SPT_Data`, SPT's own client paths
   (`BepInEx/plugins/spt/`, `BepInEx/patchers/spt-prepatch.dll`), anything below
-  `BepInEx/core/`, and the four loader files in the game root. The root loader
+  `BepInEx/core/`, the four loader files in the game root and, with
+  `is_il2cpp`, the places `WHITELIST_IL2CPP` adds. The root loader
   files match case-sensitively, byte for byte like the whitelist patterns git
   applies; the SPT client paths keep their case-insensitive match.
 - A `.gitignore` the player wrote is never rewritten and blocks nothing. The
@@ -327,7 +342,9 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   them, together with the rewritten `.gitignore`, in a commit of their own,
   `snapshot: program files recorded`. It applies exactly when the server program
   is there and was never recorded, and it is no version change, so the SPT undo
-  never selects it. Untracked files below mod prefixes keep their adopt
+  never selects it. The same goes for a folder of SPT 5 whose BepInEx core was
+  recorded without `version.dll` (`lacks_il2cpp_files`): an older sptmod set it
+  up. Untracked files below mod prefixes keep their adopt
   behaviour.
 - Before any git call, `repo.ensure_git_available()` checks that git exists and
   runs (`shutil.which` plus one `git --version` probe, remembered per process;
@@ -572,7 +589,8 @@ What cannot be recorded:
   `Unreadable-Files`. The return never deletes anything at or below it.
 - A file outside the mods whose name git cannot record is named in `warnings`.
 - A managed folder that is a link, or that holds a `.git` of its own directly
-  (the runtime folder, its `user` or `user/mods`, `BepInEx` and its subfolders),
+  (the runtime folder, its `user` or `user/mods`, `BepInEx` and its subfolders,
+  `dotnet` of SPT 5),
   refuses the setup and is named.
 
 `InitResult` carries `pre_existing_mods` (the mods that can be managed), `adopted`
@@ -606,7 +624,8 @@ possible, the date of the setup, the mods that go (hand-copied ones by path), th
 mods that come back or were changed since, the profiles that change or come back
 (`profiles`) and the profiles that were not there at setup and go
 (`profiles_removed`). A folder an older version set up has no recorded state; the
-plan then gives that as the reason.
+plan then gives that as the reason. The files new in SPT 5 stay as they are when an
+sptmod that did not know them recorded the state at setup.
 
 The return never refuses because of files sptmod does not manage. It does refuse,
 and the plan says so, while a recorded file that has changed cannot be read, because

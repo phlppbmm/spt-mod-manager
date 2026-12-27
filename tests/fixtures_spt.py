@@ -91,6 +91,42 @@ def spt_release_members(version: str, client_build: str) -> dict[str, str | byte
     }
 
 
+def spt5_release_members(version: str, client_build: str) -> dict[str, str | bytes]:
+    """Return the members of an SPT 5 release archive, keyed by member name.
+
+    The runtime directory, the database and the player content are the ones of
+    :func:`spt_release_members`. Around them the archive ships what the IL2CPP
+    client needs, as SPT 5.0.0 does: another BepInEx core, a second proxy DLL,
+    the .NET runtime in ``dotnet/``, the Unity libraries as one zip and SPT's
+    client files under their new names.
+    """
+    shared = {
+        member: content
+        for member, content in spt_release_members(version, client_build).items()
+        if member.startswith("SPT_Runtime/") or member in ("winhttp.dll", "BepInEx/config/BepInEx.cfg")
+    }
+    return {
+        **shared,
+        "version.dll": f"proxy of {version}",
+        "doorstop_config.ini": (
+            f"[General]\n# {version}\ntarget_assembly = BepInEx\\core\\BepInEx.Unity.IL2CPP.dll\n"
+            "[Il2Cpp]\ncoreclr_path = dotnet\\coreclr.dll\ncorlib_dir = dotnet\n"
+        ),
+        ".doorstop_version": "4.5.0",
+        "LICENSE-BEPINEX.txt": f"BepInEx licence, shipped with {version}",
+        "dotnet/.version": f"runtime of {version}",
+        "dotnet/coreclr.dll": f"coreclr of {version}",
+        "dotnet/System.Private.CoreLib.dll": f"core library of {version}",
+        "BepInEx/core/BepInEx.Core.dll": f"BepInEx of {version}",
+        "BepInEx/core/BepInEx.Unity.IL2CPP.dll": f"BepInEx for IL2CPP of {version}",
+        "BepInEx/core/Il2CppInterop.Runtime.dll": f"interop runtime of {version}",
+        "BepInEx/unity-libs/6000.5.7.zip": f"Unity libraries of {version}",
+        "BepInEx/plugins/sptushonka/SPTushonka.Core.dll": f"SPTushonka.Core of {version}",
+        "BepInEx/plugins/sptushonka/ConfigurationManager/ConfigurationManager.dll": f"settings menu of {version}",
+        "BepInEx/patchers/sptushonka-prepatch.dll": f"sptushonka-prepatch of {version}",
+    }
+
+
 @pytest.fixture
 def make_spt_release(make_archive: MakeArchive) -> MakeSptRelease:
     """Factory building a release archive with the member shape SPT publishes.

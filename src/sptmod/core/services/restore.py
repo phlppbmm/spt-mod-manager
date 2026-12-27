@@ -15,9 +15,13 @@ from sptmod.core.change import Step, apply_change
 from sptmod.core.errors import NOT_SET_UP, GitError, ModFileWriteError
 from sptmod.core.game_dir import (
     BEPINEX_CONFIG_DIR,
+    DOTNET_DIR,
+    IL2CPP_PROXY_FILE,
+    UNITY_LIBS_DIR,
     GameLayout,
     detect_layout,
     ensure_game_not_running,
+    lacks_il2cpp_files,
     resolve_spt_version,
     store_spt_version,
 )
@@ -313,6 +317,9 @@ def _work_out(repo: Repo, layout: GameLayout, introduction: Introduction, *, sto
     now = _read_present(repo, layout, introduction, store=store)
     # The whitelist of sptmod itself and what was unreadable at setup stay as they are.
     unknown = [_WHITELIST_FILE, *introduction.unreadable]
+    if lacks_il2cpp_files(introduction.files):
+        # They were there, and without them the game does not start.
+        unknown += [IL2CPP_PROXY_FILE, DOTNET_DIR, UNITY_LIBS_DIR]
     wanted = {file: entry for file, entry in now.files.items() if is_within(file, unknown)} | introduction.files
     entries = _by_entry(layout, wanted)
     adoptions = _adoptions(repo, layout, entries)

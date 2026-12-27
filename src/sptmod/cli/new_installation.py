@@ -71,13 +71,12 @@ def _confirm(plan: services.NewInstallationPlan, yes: bool) -> None:
     """Stop unless ``plan`` can start and the player wants it to.
 
     Raises:
-        ClientBuildMismatchError: the game does not fit the release.
+        ClientBuildMismatchError: the game cannot be used for the release.
         InstallationTargetError: something else stands in the way.
     """
-    if plan.verdict != "fits":
-        raise ClientBuildMismatchError(plan.problem)
     if not plan.ready:
-        raise InstallationTargetError(plan.problem)
+        # Then it is the game that stands in the way, not the folder.
+        raise (ClientBuildMismatchError if plan.problem == plan.message else InstallationTargetError)(plan.problem)
     if not yes and not _confirmed("start? Your own game is only read and stays as it is"):
         raise typer.Abort()
 

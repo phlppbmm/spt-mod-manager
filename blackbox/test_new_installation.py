@@ -168,7 +168,7 @@ def test_a_folder_that_holds_no_usable_game(
 @pytest.mark.parametrize(
     ("build", "verdict", "advice"),
     [
-        pytest.param("41999", "newer", "cannot turn the game back", id="newer-than-spt-needs"),
+        pytest.param("41999", "newer", "has not published the patch", id="newer-without-a-patch"),
         pytest.param("40000", "too_old", "Update the game first", id="too-old-for-spt"),
     ],
 )

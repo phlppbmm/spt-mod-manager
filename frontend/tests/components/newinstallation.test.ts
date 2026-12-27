@@ -414,6 +414,42 @@ describe('the overview', () => {
 		expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
 	});
 
+	it('starts with a newer game that can be turned back, and says so before', async () => {
+		const user = userEvent.setup();
+		const newer = { ...STEAM, version: '1.4.0.0.49581', build: 49581 };
+		const steps = [
+			...STEPS.slice(0, 2),
+			{ name: 'patch-download', title: 'Download the patches for the copy', size: 6_000_000_000 },
+			{ name: 'patch', title: 'Turn the copy back to build 48982', size: 0 }
+		];
+		stub([OLD, newer]);
+		rpc.handle('plan_new_installation', (payload) => {
+			const request = payload as PlanRequest;
+			const isNewer = request.source === newer.path;
+			return plan(
+				request,
+				isNewer
+					? { source: newer, verdict: 'newer', message: 'The copy is turned back.', steps, ready: request.target !== null, problem: '' }
+					: {}
+			);
+		});
+		const run = creation();
+		mount();
+		const game = await screen.findByRole('radio', { name: /steam\/build/ });
+		await vi.waitFor(() => expect(game).toBeChecked());
+		expect(game).toHaveAccessibleName(/Newer.*The copy is turned back\./);
+
+		await user.type(screen.getByRole('textbox', { name: /folder for the new/i }), '/games/spt5');
+		await user.tab();
+		expect(await screen.findByText('Download the patches for the copy')).toBeInTheDocument();
+		await user.click(screen.getByRole('button', { name: 'Create' }));
+
+		expect(await screen.findByText('Turn the copy back to build 48982')).toBeInTheDocument();
+		expect(rpc.payloads('create_new_installation')).toHaveLength(1);
+		run.finish();
+		expect(await screen.findByText(/is ready in/)).toBeInTheDocument();
+	});
+
 	it('says why a folder cannot be used', async () => {
 		const user = userEvent.setup();
 		mount();

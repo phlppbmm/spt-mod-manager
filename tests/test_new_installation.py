@@ -52,6 +52,7 @@ from sptmod.core.errors import (
     NotAGameDirError,
     OperationInProgressError,
     SptmodError,
+    SptReleaseUnavailableError,
 )
 from sptmod.core.game_dir import is_game_dir
 from sptmod.core.installation.unfinished import Unfinished
@@ -164,20 +165,23 @@ def test_without_a_folder_only_the_game_is_judged(live: Path) -> None:
     ("build", "verdict", "words"),
     [
         pytest.param(OLDER_BUILD, "too_old", "Update the game first with its launcher or Steam", id="too-old"),
-        pytest.param(NEWER_BUILD, "newer", "cannot turn the game back to that version yet", id="newer"),
+        pytest.param(NEWER_BUILD, "newer", "download servers cannot be reached", id="newer"),
     ],
 )
 @pytest.mark.usefixtures("source")
 def test_a_game_of_another_build_is_refused_with_what_to_do(
     tmp_path: Path, target: Path, build: int, verdict: str, words: str
 ) -> None:
-    """The plan says it with and without a folder, and creating changes nothing."""
+    """The plan says it with and without a folder, and creating changes nothing.
+
+    Setup: nobody can be asked how to turn a newer game back.
+    """
     game = make_game(tmp_path / "other", build)
 
     for plan in (services.plan_new_installation(game), services.plan_new_installation(game, target)):
         assert (plan.verdict, plan.ready) == (verdict, False)
         assert words in plan.problem
-    with pytest.raises(ClientBuildMismatchError, match=words):
+    with pytest.raises((ClientBuildMismatchError, SptReleaseUnavailableError), match=words):
         services.create_new_installation(game, target, SPT)
     assert not target.parent.exists()
 

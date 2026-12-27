@@ -65,6 +65,11 @@ def spt_releases_urls() -> tuple[str, ...]:
     return (named,) if named else DEFAULT_RELEASES_URLS
 
 
+def mirror_schemes() -> tuple[str, ...]:
+    """Return how an address on SPT's mirrors may begin: plain http only when the environment names the host."""
+    return ("http", "https") if os.environ.get(SptReleaseEnv.MIRROR_URL) else ("https",)
+
+
 @dataclass(frozen=True)
 class SptMirror:
     """One address of a release archive with what its content is checked against.
@@ -301,7 +306,7 @@ class SptReleaseClient:
         self.mirror_hosts: tuple[str, ...] = (
             (named_host.rstrip("/"),) if named_host else DEFAULT_MIRROR_HOSTS if official else ()
         )
-        self._schemes = ("http", "https") if named_host else ("https",)
+        self._schemes = mirror_schemes()
         self._http = httpx.Client(
             timeout=timeout,
             follow_redirects=True,

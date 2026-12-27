@@ -324,7 +324,16 @@ describe('preferredGame', () => {
 
 	it.each([
 		{ id: 'the one that fits', games: [game('/a', 'too_old'), game('/b', 'fits')], expected: '/b' },
-		{ id: 'the first when none fits', games: [game('/a', null), game('/b', 'newer')], expected: '/a' },
+		{
+			id: 'one that can be turned back when none fits',
+			games: [game('/a', 'too_old'), game('/b', 'newer')],
+			expected: '/b'
+		},
+		{
+			id: 'the first when none can be used',
+			games: [game('/a', null), game('/b', 'too_old')],
+			expected: '/a'
+		},
 		{ id: 'nothing without a game', games: [], expected: '' }
 	])('is $id', ({ games, expected }) => {
 		expect(preferredGame(games)).toBe(expected);

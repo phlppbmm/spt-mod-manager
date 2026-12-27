@@ -45,10 +45,11 @@
 	} from '$lib/api/client';
 	import { ApiError, subscribe, type ProgressEvent } from '$lib/api/transport';
 	import Dialog from '$lib/components/Dialog.svelte';
+	import NewInstallation from '$lib/components/NewInstallation.svelte';
 	import ModSetDialog from '$lib/components/ModSetDialog.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import { addressError, FIKA_ROLES, hostLabel } from '$lib/fika';
-	import { forgetGameDir, loadGameDir } from '$lib/gamedir';
+	import { forgetGameDir, loadGameDir, saveGameDir } from '$lib/gamedir';
 	import { loadStopServerOnExit, saveStopServerOnExit } from '$lib/launch';
 	import {
 		beginRun,
@@ -58,6 +59,7 @@
 		reportChange,
 		subscribeOperations
 	} from '$lib/operations';
+	import { getCreation } from '$lib/newinstallation';
 	import { exportFileName, installTargets, missingFromError } from '$lib/modsets';
 	import { setSearchEnabled, setSubNav } from '$lib/shellstate';
 	import {
@@ -100,6 +102,7 @@
 
 	const SECTIONS = [
 		{ id: 'game-directory', label: 'Game directory' },
+		{ id: 'new-installation', label: 'New installation' },
 		{ id: 'spt-version', label: 'SPT version' },
 		{ id: 'appearance', label: 'Appearance' },
 		{ id: 'launching', label: 'Launching' },
@@ -113,6 +116,7 @@
 	];
 
 	let path: string | null = $state(null);
+	let creating = $state(getCreation().phase !== 'idle');
 	let changing = $state(changesMods(getOperations()));
 	let stopServerOnExit = $state(true);
 	let themePreference: ThemePreference = $state('system');
@@ -238,6 +242,11 @@
 			setSubNav([], null);
 		};
 	});
+
+	function openInstallation(folder: string): void {
+		saveGameDir(folder);
+		void goto('/');
+	}
 
 	async function readVersion(): Promise<void> {
 		try {
@@ -1184,6 +1193,26 @@
 					{#if restoreError !== ''}
 						<p class="error-text">{restoreError}</p>
 					{/if}
+				{/if}
+			</section>
+
+			<section class="section panel">
+				<h2 id="new-installation">New installation</h2>
+				{#if creating}
+					<NewInstallation
+						onopen={openInstallation}
+						onclose={() => (creating = false)}
+					/>
+				{:else}
+					<p class="note">
+						Create another SPT installation from your own Escape from Tarkov, in a folder of
+						its own. The installation you use now is neither replaced nor changed.
+					</p>
+					<div class="row">
+						<button type="button" onclick={() => (creating = true)}>
+							Create a new SPT installation…
+						</button>
+					</div>
 				{/if}
 			</section>
 

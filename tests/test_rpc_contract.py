@@ -160,6 +160,12 @@ SCHEMA_PARITY_PAIRS: "list[tuple[type[DataclassInstance], type[BaseModel]]]" = [
     (services.FikaSettings, schemas.FikaSettings),
     (services.HostProfile, schemas.HostProfile),
     (services.FikaInstallPlan, schemas.FikaInstallPlan),
+    (services.LiveClient, schemas.LiveClient),
+    (services.InstallableRelease, schemas.InstallableRelease),
+    (services.PlannedStep, schemas.PlannedStep),
+    (services.NewInstallationPlan, schemas.NewInstallationPlan),
+    (services.NewInstallationResult, schemas.NewInstallationResult),
+    (services.CancelResult, schemas.CancelResult),
 ]
 
 

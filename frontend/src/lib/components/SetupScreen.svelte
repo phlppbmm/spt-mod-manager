@@ -9,6 +9,7 @@
 		type NotAdoptedMod
 	} from '$lib/api/client';
 	import { ApiError } from '$lib/api/transport';
+	import NewInstallation from '$lib/components/NewInstallation.svelte';
 	import { gitMissingHint, type GitMissingHint } from '$lib/githint';
 	import {
 		beginRun,
@@ -17,6 +18,7 @@
 		reportChange,
 		subscribeOperations
 	} from '$lib/operations';
+	import { getCreation } from '$lib/newinstallation';
 	import { runBulk, type BulkFailure, type BulkProgress } from '$lib/selection';
 
 	interface Props {
@@ -45,6 +47,8 @@
 	let sptVersion = $state('');
 	let needsVersion = $state(false);
 	let changing = $state(changesMods(getOperations()));
+
+	let creating = $state(getCreation().phase !== 'idle');
 
 	let mounted = true;
 
@@ -150,6 +154,11 @@
 		return cause instanceof Error ? cause.message : String(cause);
 	}
 
+	function createNew(): void {
+		clearError();
+		creating = true;
+	}
+
 	function clearError(): void {
 		error = '';
 		gitHint = null;
@@ -179,9 +188,14 @@
 {/snippet}
 
 <section class="setup-card panel">
-	<h1>Set up sptmod</h1>
+	<h1>{creating ? 'Create a new SPT installation' : 'Set up sptmod'}</h1>
 
-	{#if !found}
+	{#if creating}
+		<NewInstallation
+			onopen={(folder) => onready(folder, false)}
+			onclose={() => (creating = false)}
+		/>
+	{:else if !found}
 		<p class="muted">Enter the folder your SPT installation lives in. sptmod validates it.</p>
 		<p class="muted">
 			Setup records the folder as it is right now. That is the state you can go back to later;
@@ -220,6 +234,12 @@
 				{busy ? 'Checking…' : 'Continue'}
 			</button>
 		</form>
+		<p class="muted">No SPT yet? sptmod can create it from your own Escape from Tarkov.</p>
+		<div class="row">
+			<button type="button" disabled={busy || picking} onclick={createNew}>
+				Create a new SPT installation…
+			</button>
+		</div>
 	{:else if failures.length > 0}
 		<p class="muted">
 			These mods could not be adopted. They stay in the folder as they are, and you can try

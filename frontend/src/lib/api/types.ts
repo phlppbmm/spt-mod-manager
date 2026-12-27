@@ -1058,6 +1058,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/find_live_clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Find Live Clients */
+        post: operations["find_live_clients_api_find_live_clients_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/list_installable_releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List Installable Releases */
+        post: operations["list_installable_releases_api_list_installable_releases_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plan_new_installation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plan New Installation */
+        post: operations["plan_new_installation_api_plan_new_installation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/create_new_installation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create New Installation */
+        post: operations["create_new_installation_api_create_new_installation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cancel_new_installation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel New Installation */
+        post: operations["cancel_new_installation_api_cancel_new_installation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1290,6 +1375,25 @@ export interface components {
         };
         /** @enum {string} */
         BrowseFilter: "all" | "installed" | "available";
+        /**
+         * CancelNewInstallationRequest
+         * @description Parameters of ``cancel_new_installation``.
+         */
+        CancelNewInstallationRequest: {
+            /**
+             * Target
+             * Format: path
+             */
+            target: string;
+        };
+        /**
+         * CancelResult
+         * @description Outcome of ``cancel_new_installation``.
+         */
+        CancelResult: {
+            /** Message */
+            message: string;
+        };
         /**
          * CatalogEntry
          * @description A cached mod joined with the installed state of the game repository.
@@ -1635,6 +1739,51 @@ export interface components {
         /** @enum {string} */
         ConflictSeverity: "error" | "warning";
         /**
+         * CreateNewInstallationRequest
+         * @description Parameters of ``create_new_installation``.
+         *
+         *     ``operation_id`` names the progress stream; a generated one is used and
+         *     echoed back when the caller sends none.
+         */
+        CreateNewInstallationRequest: {
+            /**
+             * Source
+             * Format: path
+             */
+            source: string;
+            /**
+             * Target
+             * Format: path
+             */
+            target: string;
+            /** Spt Version */
+            spt_version: string;
+            /** Operation Id */
+            operation_id?: string | null;
+        };
+        /**
+         * CreateNewInstallationResponse
+         * @description Outcome of ``create_new_installation`` plus its progress operation ID.
+         */
+        CreateNewInstallationResponse: {
+            /**
+             * Game Dir
+             * Format: path
+             */
+            game_dir: string;
+            /** Spt Version */
+            spt_version: string;
+            /** Client Build */
+            client_build: number;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+            /** Operation Id */
+            operation_id: string;
+        };
+        /**
          * DeleteModSetRequest
          * @description Parameters of ``delete_mod_set``.
          */
@@ -1883,6 +2032,11 @@ export interface components {
         };
         /** @enum {string} */
         FileChange: "added" | "modified" | "deleted";
+        /**
+         * FindLiveClientsRequest
+         * @description Parameters of ``find_live_clients``, which takes none.
+         */
+        FindLiveClientsRequest: Record<string, never>;
         /**
          * GetFikaSettingsRequest
          * @description Parameters of ``get_fika_settings``.
@@ -2319,6 +2473,20 @@ export interface components {
             warnings: components["schemas"]["Conflict"][];
         };
         /**
+         * InstallableRelease
+         * @description A published SPT release a new installation can be made with.
+         */
+        InstallableRelease: {
+            /** Spt Version */
+            spt_version: string;
+            /** Client Build */
+            client_build: number;
+            /** Download Size */
+            download_size?: number | null;
+        };
+        /** @enum {string} */
+        InstallationVerdict: "fits" | "newer" | "too_old";
+        /**
          * LaunchProfileRequest
          * @description Parameters of ``launch_profile``.
          *
@@ -2497,6 +2665,11 @@ export interface components {
             fika_path?: string | null;
         };
         /**
+         * ListInstallableReleasesRequest
+         * @description Parameters of ``list_installable_releases``, which takes none.
+         */
+        ListInstallableReleasesRequest: Record<string, never>;
+        /**
          * ListLocalSourcesRequest
          * @description Parameters of ``list_local_sources``.
          */
@@ -2567,6 +2740,25 @@ export interface components {
              * @default false
              */
             refresh: boolean;
+        };
+        /**
+         * LiveClient
+         * @description A game of the player a new installation can be made from.
+         */
+        LiveClient: {
+            /**
+             * Path
+             * Format: path
+             */
+            path: string;
+            /** Version */
+            version: string;
+            /** Build */
+            build: number;
+            /** Size */
+            size: number;
+            /** Origin */
+            origin: string;
         };
         /**
          * LocalSourceInfo
@@ -2840,6 +3032,76 @@ export interface components {
          */
         ModType: "server" | "client" | "hybrid";
         /**
+         * NewInstallationPlan
+         * @description What creating a new installation would do, and whether it can start.
+         *
+         *     ``problem`` says why while ``ready`` is false. ``needed_space`` is an
+         *     estimate, and it is what is still missing when ``continues`` is set.
+         *     ``warnings`` are sentences to show before the player starts.
+         */
+        NewInstallationPlan: {
+            source: components["schemas"]["LiveClient"];
+            /** Target */
+            target?: string | null;
+            /** Spt Version */
+            spt_version: string;
+            /** Client Build */
+            client_build: number;
+            verdict: components["schemas"]["InstallationVerdict"];
+            /** Message */
+            message: string;
+            /**
+             * Steps
+             * @default []
+             */
+            steps: components["schemas"]["PlannedStep"][];
+            /**
+             * Copy Size
+             * @default 0
+             */
+            copy_size: number;
+            /**
+             * Shares Data
+             * @default false
+             */
+            shares_data: boolean;
+            /**
+             * Download Size
+             * @default 0
+             */
+            download_size: number;
+            /**
+             * Needed Space
+             * @default 0
+             */
+            needed_space: number;
+            /**
+             * Free Space
+             * @default 0
+             */
+            free_space: number;
+            /**
+             * Continues
+             * @default false
+             */
+            continues: boolean;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /**
+             * Problem
+             * @default
+             */
+            problem: string;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+        };
+        /**
          * NotAdoptedMod
          * @description A mod that was there at setup and cannot be managed, and why.
          */
@@ -2941,6 +3203,24 @@ export interface components {
             store_path?: string | null;
         };
         /**
+         * PlanNewInstallationRequest
+         * @description Parameters of ``plan_new_installation``.
+         *
+         *     Without ``target`` only the game is judged; without ``spt_version`` the
+         *     newest release is planned.
+         */
+        PlanNewInstallationRequest: {
+            /**
+             * Source
+             * Format: path
+             */
+            source: string;
+            /** Target */
+            target?: string | null;
+            /** Spt Version */
+            spt_version?: string | null;
+        };
+        /**
          * PlanProfileCleanupRequest
          * @description Parameters of ``plan_profile_cleanup``.
          */
@@ -2974,6 +3254,24 @@ export interface components {
              * Format: path
              */
             path: string;
+        };
+        /**
+         * PlannedStep
+         * @description One step of creating a new installation.
+         *
+         *     ``name`` is the step the progress events carry; ``size`` is in bytes and
+         *     zero when there is nothing to say about it.
+         */
+        PlannedStep: {
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /**
+             * Size
+             * @default 0
+             */
+            size: number;
         };
         /**
          * ProfileBinding
@@ -5869,6 +6167,171 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FikaInstallPlan"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    find_live_clients_api_find_live_clients_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindLiveClientsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveClient"][];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_installable_releases_api_list_installable_releases_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListInstallableReleasesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallableRelease"][];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_new_installation_api_plan_new_installation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanNewInstallationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewInstallationPlan"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_new_installation_api_create_new_installation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateNewInstallationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateNewInstallationResponse"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    cancel_new_installation_api_cancel_new_installation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelNewInstallationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelResult"];
                 };
             };
             /** @description Default Response */

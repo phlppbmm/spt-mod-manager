@@ -118,6 +118,27 @@ ROUTES: Final[list[tuple[str, type[BaseModel], Any]]] = [
     ("set_fika_settings", schemas.SetFikaSettingsRequest, schemas.FikaSettings),
     ("list_host_profiles", schemas.ListHostProfilesRequest, list[schemas.HostProfile]),
     ("plan_fika_install", schemas.PlanFikaInstallRequest, schemas.FikaInstallPlan),
+    ("find_live_clients", schemas.FindLiveClientsRequest, list[schemas.LiveClient]),
+    (
+        "list_installable_releases",
+        schemas.ListInstallableReleasesRequest,
+        list[schemas.InstallableRelease],
+    ),
+    (
+        "plan_new_installation",
+        schemas.PlanNewInstallationRequest,
+        schemas.NewInstallationPlan,
+    ),
+    (
+        "create_new_installation",
+        schemas.CreateNewInstallationRequest,
+        schemas.CreateNewInstallationResponse,
+    ),
+    (
+        "cancel_new_installation",
+        schemas.CancelNewInstallationRequest,
+        schemas.CancelResult,
+    ),
 ]
 
 STANDALONE: Final[list[tuple[str, Any]]] = [

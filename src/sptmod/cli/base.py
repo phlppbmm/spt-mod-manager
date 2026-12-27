@@ -1,9 +1,8 @@
 """The typer apps, consoles, exit codes and helpers every command group shares.
 
 This module is the hub of the ``sptmod.cli`` package: it imports nothing from
-its siblings, they all import from it. ``spt_app`` and ``local_app`` are
-created here rather than in :mod:`sptmod.cli.spt` and :mod:`sptmod.cli.local`
-because ``app.add_typer`` needs them.
+its siblings, they all import from it. ``spt_app``, ``local_app`` and ``new_app``
+are created here rather than in the modules of their commands because ``app.add_typer`` needs them.
 """
 
 from collections.abc import Generator, Sequence
@@ -26,6 +25,10 @@ from sptmod.core.errors import (
     GameRunningError,
     GitError,
     GitMissingError,
+    InstallationCancelledError,
+    InstallationFailedError,
+    InstallationTargetError,
+    LiveClientError,
     ModFileWriteError,
     ModNotFoundError,
     NotAGameDirError,
@@ -47,6 +50,8 @@ spt_app = typer.Typer(help="Change the SPT version of the game directory.")
 app.add_typer(spt_app, name="spt")
 local_app = typer.Typer(help="Mods you build in a folder of your own.")
 app.add_typer(local_app, name="local")
+new_app = typer.Typer(help="Create a new SPT installation from your own game.")
+app.add_typer(new_app, name="new")
 
 console = Console()
 error_console = Console(stderr=True)
@@ -78,6 +83,10 @@ EXIT_CODES: Final[dict[type[SptmodError], int]] = {
     SptReleaseWriteError: 20,
     ModFileWriteError: 21,
     SptModsIncompatibleError: 22,
+    LiveClientError: 23,
+    InstallationTargetError: 24,
+    InstallationCancelledError: 25,
+    InstallationFailedError: 26,
 }
 
 # What a core message cannot say, because it is shown on every transport: the

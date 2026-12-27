@@ -76,6 +76,7 @@ from sptmod.core.services.profiles import (
 from sptmod.core.workspace import (
     game_lock,
     refuse_other_history,
+    refuse_unfinished,
 )
 
 # The public surface of this module: the service functions behind the CLI and
@@ -339,6 +340,14 @@ def init_game_dir(
         AlreadyInitializedError: ``path`` is set up already.
         GitError: git failed.
     """
+    refuse_unfinished(path)
+    return set_up_game_dir(path, adopt, spt_version)
+
+
+def set_up_game_dir(
+    path: Path, adopt: Sequence[Path] | bool = False, spt_version: str | None = None
+) -> InitResult:
+    """Do the work of :func:`init_game_dir`, also in a new installation that is not finished yet."""
     layout = validate_game_dir(path)
     ensure_game_not_running()
     version = (spt_version or "").strip() or _detect_spt_version(layout)
@@ -519,6 +528,7 @@ def set_spt_version(path: Path, version: str) -> str:
     if not cleaned:
         raise ValueError("the SPT version must not be empty")
     repo = Repo(path)
+    refuse_unfinished(path)
     refuse_other_history(repo)
     store_spt_version(repo, cleaned)
     return cleaned
@@ -582,6 +592,7 @@ def launch_profile(
             did not answer in time, no usable address is set for the Fika
             host, or the host knows no such profile.
     """
+    refuse_unfinished(path)
     if interrupted(path):
         with game_lock(path, "undoing an interrupted change", progress):
             pass
@@ -669,5 +680,9 @@ def stop_game(path: Path) -> StopResult:
     started; a server or game that was already running is left alone. Progress
     the game has not saved yet is lost, so callers ask before calling this. The
     result says in plain words what was closed.
+
+    Raises:
+        NotAGameDirError: a new installation in ``path`` is not finished.
     """
+    refuse_unfinished(path)
     return _stop_game(path)

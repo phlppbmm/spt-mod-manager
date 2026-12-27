@@ -74,6 +74,7 @@ def test_cli_help_lists_the_commands_in_the_intended_order() -> None:
         "browse",
         "spt",
         "local",
+        "new",
     ]
 
 
@@ -98,3 +99,14 @@ def test_cli_spt_help_lists_the_version_commands_in_the_intended_order() -> None
     result = runner.invoke(app, ["spt", "--help"])
 
     assert command_names(result.output) == ["list", "update", "downgrade"]
+
+
+def test_cli_new_help_lists_the_commands_in_the_intended_order() -> None:
+    """``sptmod new --help`` prints looking for games before creating and stopping.
+
+    Same reason as for the top-level help: the order is worth pinning because
+    nothing in the code states it.
+    """
+    result = runner.invoke(app, ["new", "--help"])
+
+    assert command_names(result.output) == ["games", "create", "cancel"]

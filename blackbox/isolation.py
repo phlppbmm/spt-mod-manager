@@ -1,7 +1,7 @@
 """The environment every child process of a scenario runs in.
 
 Nothing of the machine's user leaks in and nothing of the scenario leaks out:
-home and all application folders are fresh, inherited ``GIT_*`` and
+home and all application folders are fresh, inherited ``GIT_*``, ``WINE*`` and
 ``SPTMOD_*`` variables are gone, the Forge and the SPT release source are the
 fake ones, and every other host is behind a proxy that does not exist.
 """
@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import Protocol
 
-_DROPPED_PREFIXES = ("GIT_", "SPTMOD_", "XDG_", "PYTHON", "PYTEST")
+_DROPPED_PREFIXES = ("GIT_", "SPTMOD_", "XDG_", "PYTHON", "PYTEST", "WINE")
 # Port 1 (tcpmux) is privileged and unused, so a connection is refused at once.
 _DEAD_PROXY = "http://127.0.0.1:1"
 _LOCAL_HOSTS = "127.0.0.1,localhost"

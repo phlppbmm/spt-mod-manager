@@ -14,6 +14,7 @@ from sptmod.cli.base import (
     error_console,
     local_app,
     main,
+    new_app,
     spt_app,
 )
 from sptmod.cli.gamedir import init, restore_setup, version
@@ -29,6 +30,7 @@ from sptmod.cli.mods import (
     remove,
     update,
 )
+from sptmod.cli.new_installation import new_cancel, new_create, new_games
 from sptmod.cli.repo import export, import_mods, snapshot, status
 from sptmod.cli.reports import check, history
 from sptmod.cli.rpc import rpc
@@ -63,6 +65,10 @@ __all__ = [
     "local_list",
     "local_remove",
     "main",
+    "new_app",
+    "new_cancel",
+    "new_create",
+    "new_games",
     "remove",
     "restore_setup",
     "rpc",

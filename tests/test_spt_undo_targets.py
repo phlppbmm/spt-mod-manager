@@ -38,6 +38,9 @@ from spt_installation import (
 from sptmod.cli import app
 from sptmod.core import services
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 type Undo = Callable[[Path], str]
 type Record = Callable[[Path], None]
 

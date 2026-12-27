@@ -19,6 +19,9 @@ from introduction import is_plain
 from sptmod.core import services
 from sptmod.core.errors import ConflictError, SptmodError
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 COOL = f"{PLUGINS}/CoolMod"
 OLD = f"{MODS}/CoolMod/old"
 

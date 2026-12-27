@@ -51,6 +51,9 @@ from sptmod.core.repo import Repo
 from sptmod.core.sptserver import PING_PATH
 from sptmod.core.workspace import game_lock
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 FIRST = {f"{MODS}/CoolMod/mod.js": "code of 1.0.0", f"{MODS}/CoolMod/setup/once.txt": "read once, then deleted"}
 SECOND = {f"{MODS}/CoolMod/mod.js": "code of 2.0.0", f"{PLUGINS}/CoolMod/cool.dll": "MZ 2.0.0"}
 NEIGHBOUR_DLL = f"{PLUGINS}/Neighbour/neighbour.dll"

@@ -17,6 +17,9 @@ from link_forge import TOO_NEW, LinkForge, adopt, detail_url, plugin_files, serv
 from localsource_builds import write_build
 from sptmod.core import services
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 type Found = list[tuple[str, list[int], bool]]
 
 

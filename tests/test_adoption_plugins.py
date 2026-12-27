@@ -14,6 +14,9 @@ from game_sequences import MODS, PLUGINS, Files, package_json, write_files
 from pe_builder import build_synthetic_exe
 from sptmod.core import services
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 
 def _recorded(root: Path, files: Files, target: str) -> tuple[str, str, str]:
     """Adopt ``target`` and return the name, version and GUID it is listed with."""

@@ -18,6 +18,9 @@ from link_forge import CLIENT, SERVER, LinkForge, Listing, adopt, adopt_halves, 
 from spt_installation import SERIES_4_1, build_installation
 from sptmod.core import services
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 type Edit = Callable[[Path, LinkForge, Listing], None]
 
 

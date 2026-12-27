@@ -12,6 +12,9 @@ from link_forge import LinkForge, adopt, links, plugin_files
 from sptmod.cli import app
 from sptmod.core import services
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 
 def _run(*arguments: str, answer: str = "") -> Result:
     """Run the command line in the current folder, wide enough for every table."""

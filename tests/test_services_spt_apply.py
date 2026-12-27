@@ -38,6 +38,9 @@ from sptmod.core.sptrelease.apply import installed_program_files
 from sptmod.core.sptrelease.client import SptReleaseClient
 from sptmod.core.workspace import game_lock
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 # Members a release ships that belong to the player, to a mod or to the
 # server's own runtime data; none of them may reach the game directory.
 RELEASE_MEMBERS_KEPT_OUT = (

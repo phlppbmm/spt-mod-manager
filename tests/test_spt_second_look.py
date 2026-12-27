@@ -31,6 +31,9 @@ from spt_installation import (
 from sptmod.core import services
 from sptmod.core.errors import ArchiveError
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 LAYOUTS = pytest.mark.parametrize("series", ALL_LAYOUTS)
 NO_CHANGE = "There is no SPT version change to undo."
 WHEN = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)

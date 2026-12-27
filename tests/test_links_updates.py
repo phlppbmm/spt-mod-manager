@@ -20,6 +20,9 @@ from sptmod.cli import app
 from sptmod.core import services
 from sptmod.core.errors import ConflictError
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 type Publish = Callable[..., Listing]
 
 

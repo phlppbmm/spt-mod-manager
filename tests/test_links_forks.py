@@ -17,6 +17,9 @@ from sptmod.cli import app
 from sptmod.core import services
 from sptmod.core.errors import ConflictError
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 FORK: Files = {f"{MODS}/Library/package.json": package_json("Library", "0.1.0"), f"{MODS}/Library/lib.js": "my own"}
 ORIGINAL: Files = {
     f"{MODS}/Library/package.json": package_json("Library", "1.0.0"),

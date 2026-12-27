@@ -31,6 +31,9 @@ from sptmod.core.game_dir import SPT_VERSION_CONFIG_KEY
 from sptmod.core.models import ModFile
 from sptmod.core.repo import Repo
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 # How many characters of a commit hash a message would have to carry for a
 # user to see one.
 _SHORT_HASH_LENGTH = 7

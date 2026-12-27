@@ -21,6 +21,9 @@ from sptmod.core.errors import CatalogUnavailableError, ConflictError, ModNotFou
 from sptmod.core.forge.catalog import NoCompatibleVersionError
 from sptmod.core.repo import Repo
 
+# Every change waits until the disk has written everything, which a slow one can take seconds for.
+pytestmark = pytest.mark.timeout(60)
+
 
 @pytest.fixture
 def cool(link_game: Path, link_forge: LinkForge) -> Listing:

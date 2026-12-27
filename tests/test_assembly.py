@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from assembly_builder import attribute, client_dll, server_dll
+from assembly_builder import attribute, client_dll, ranged_dll, server_dll
 from pe_builder import build_synthetic_exe
 from sptmod.core.assembly import MAX_ASSEMBLY_BYTES, Assembly, Plugin, read_assembly
 
@@ -107,6 +107,30 @@ def test_a_token_pointing_nowhere_yields_nothing(tmp_path: Path) -> None:
     assert _read(tmp_path, stray + oversized) == Assembly()
 
 
+@pytest.mark.parametrize("is_large", [False, True], ids=["small", "large"])
+@pytest.mark.parametrize("declared", ["~4.1.3", ">=4.0.0 <6.0.0", "4.1.x || 5.0.x", "5.0", "5.0.0"])
+def test_a_server_dll_names_the_spt_versions_it_is_for(tmp_path: Path, declared: str, is_large: bool) -> None:
+    """The range is the one of the property SptVersion, however it is written.
+
+    The version of the mod is stored the same way and must not be taken for
+    it, also when the range is a single version.
+    """
+    assert _read(tmp_path, ranged_dll(declared, is_large=is_large)).spt_ranges == {declared}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(ranged_dll("~4.1.3", field="FikaVersion"), id="range-of-something-else"),
+        pytest.param(ranged_dll(""), id="empty-range"),
+        pytest.param(server_dll(stored=["~4.1.3"]), id="plain-text"),
+    ],
+)
+def test_a_dll_not_saying_its_spt_versions_names_none(tmp_path: Path, content: bytes) -> None:
+    """A range that is not the one for SPT is not reported, because a mod could be refused for it."""
+    assert _read(tmp_path, content).spt_ranges == set()
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -129,6 +153,7 @@ def test_a_file_that_is_no_assembly_yields_nothing(tmp_path: Path, content: byte
     [
         pytest.param(client_dll("com.acme.cool"), id="client"),
         pytest.param(server_dll(stored=["com.acme.server"], returned=[LONG_IDENTIFIER]), id="server"),
+        pytest.param(ranged_dll("~4.1.3"), id="server-with-range"),
     ],
 )
 def test_a_damaged_dll_never_fails(tmp_path: Path, content: bytes) -> None:

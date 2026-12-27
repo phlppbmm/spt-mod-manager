@@ -23,6 +23,7 @@ from sptmod.core.conflicts import (
     check_disabled_files,
     check_dll_duplicates,
     check_file_conflicts,
+    check_server_mods,
     check_spt_compat,
     report_settings_left_out,
 )
@@ -545,15 +546,9 @@ def _apply_update(
             )
             parts = _parts(mods, mod, layout.mod_type, record_files(repo, layout_sources(layout)), game_layout)
             arriving = {file: entry for part in parts for file, entry in part.files.items()}
+            sources = {file: source for file, source in layout_sources(layout).items() if file in arriving}
             absorbed = _absorbed_entries(ledger, game_layout, mods, arriving)
-            warnings = _check_update_conflicts(
-                repo,
-                ledger,
-                [file for file in layout.files if file in arriving],
-                meta,
-                [*parts, *absorbed],
-                force,
-            )
+            warnings = _check_update_conflicts(repo, ledger, sources, meta, [*parts, *absorbed], force)
             planned = _plan_parts(repo, game_layout, ledger, parts, absorbed, candidate, meta)
             warnings.extend(planned.warnings)
             warnings.extend(report_settings_left_out(layout.settings))
@@ -742,7 +737,7 @@ def _update_steps(
 def _check_update_conflicts(
     repo: Repo,
     ledger: Ledger,
-    arriving: Sequence[Path],
+    sources: Mapping[Path, Path],
     meta: ModMeta,
     parts: Sequence[_Part],
     force: bool,
@@ -754,6 +749,7 @@ def _check_update_conflicts(
     findings, and neither are the files a mod written over it has just the same.
     ``force`` does not count against a mod without a Forge ID.
     """
+    arriving = list(sources)
     updated = {part.mod.name for part in parts}
     agreed = {file for part in parts for file in agreed_files(ledger, part.mod.name, part.files)}
     mods = mods_in(ledger.commits)
@@ -772,6 +768,7 @@ def _check_update_conflicts(
             *check_spt_compat(
                 resolve_spt_version(detect_layout(repo.path), repo) or "", meta.spt_range
             ),
+            *check_server_mods(repo, sources),
         ],
         force,
         protected,

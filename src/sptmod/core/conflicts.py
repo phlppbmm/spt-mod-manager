@@ -1,10 +1,11 @@
 """File, DLL and dependency checks run before an install copies anything."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from sptmod.core.game_dir import PLUGINS_DIR, detect_layout
+from sptmod.core.assembly import read_assembly
+from sptmod.core.game_dir import PLUGINS_DIR, detect_layout, resolve_spt_version
 from sptmod.core.models import Conflict, ModInfo, ModState
 from sptmod.core.modmeta import (
     DLL_SUFFIX,
@@ -224,14 +225,18 @@ def check_dependencies(
     return findings
 
 
-def check_spt_compat(spt_version: str, spt_range: str) -> list[Conflict]:
+def check_spt_compat(spt_version: str, spt_range: str, *, server_dll: Path | None = None) -> list[Conflict]:
     """Check the detected SPT version against the mod's ``sptVersion`` range.
 
-    Returns at most one finding of kind ``spt-version``, always a warning,
+    Returns at most one finding of kind ``spt-version``, usually a warning,
     because published ranges are routinely stricter than reality. Returns no
     finding when ``spt_version`` or ``spt_range`` is empty, when the version is
     unknown, or when the version satisfies the range. A range the matcher does
     not understand yields a warning naming the range.
+
+    ``server_dll`` is the DLL a server of SPT 5 reads the range from. A version
+    outside of it is an error then, because that server loads no server mod at
+    all when it rejects one.
     """
     if not spt_version or not spt_range or not _is_version(spt_version):
         return []
@@ -250,6 +255,18 @@ def check_spt_compat(spt_version: str, spt_range: str) -> list[Conflict]:
         ]
     if satisfied:
         return []
+    if server_dll is not None:
+        return [
+            Conflict(
+                kind="spt-version",
+                severity="error",
+                message=(
+                    f"the server mod {server_dll.name} is for SPT {spt_range}, installed is SPT {spt_version}, "
+                    f"and the SPT server would then load none of the server mods"
+                ),
+                path=server_dll,
+            )
+        ]
     return [
         Conflict(
             kind="spt-version",
@@ -258,6 +275,29 @@ def check_spt_compat(spt_version: str, spt_range: str) -> list[Conflict]:
                 f"the mod declares SPT {spt_range}, installed is SPT {spt_version}"
             ),
         )
+    ]
+
+
+def check_server_mods(repo: Repo, sources: Mapping[Path, Path]) -> list[Conflict]:
+    """Report the server mods among ``sources`` the installed SPT would reject.
+
+    ``sources`` maps game-directory-relative paths to the extracted files. A
+    DLL that does not declare a range is no finding, and in a folder of SPT 4
+    nothing is checked.
+
+    Raises:
+        GitError: git failed.
+    """
+    layout = detect_layout(repo.path)
+    if not layout.is_il2cpp:
+        return []
+    version = resolve_spt_version(layout, repo) or ""
+    return [
+        finding
+        for target, source in sources.items()
+        if target.is_relative_to(layout.mods_dir) and target.suffix.lower() == DLL_SUFFIX
+        for spt_range in sorted(read_assembly(source).spt_ranges)
+        for finding in check_spt_compat(version, spt_range, server_dll=target)
     ]
 
 

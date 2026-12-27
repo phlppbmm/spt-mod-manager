@@ -56,7 +56,7 @@ src/sptmod/
     ownership.py        who owns which file, replayed from the history
     change.py           switching the game directory to a new state, rollback, recovery
     archive.py          extraction (.7z/.zip/.rar), traversal guard, anchor search
-    assembly.py         identifier, name and version a mod's DLL declares
+    assembly.py         identifier, name, version and SPT range a mod's DLL declares
     modmeta.py          package.json parsing, trailer mapping, npm-style semver
     conflicts.py        file/DLL/dependency/SPT-version checks (HANDOFF §6)
     profile/
@@ -302,6 +302,13 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   its mod. SPT 4.1 loads them too, but there sptmod leaves the folder alone:
   files that are there already would count as copied in by hand and block the
   next operation.
+- The server of SPT 5 loads no server mod at all when one of them declares a range
+  of SPT versions the installed one is not in. Installing or updating such a mod is
+  therefore refused there unless forced (`conflicts.check_server_mods`), whatever the
+  Forge says. The range is the literal behind the property `SptVersion` in the DLL;
+  `core/assembly.py` finds its field by name in the .NET metadata. A DLL that sets the
+  property in another way counts as unknown and is installed. In folders of SPT 4 a
+  range that does not fit stays a warning and is read from `package.json` only.
 - 4.x `core.json` has NO `sptVersion` field. Version chain:
   core.json → PE version resource of `SPT.Server.exe` (stdlib reader, 8 MB
   read cap) → stored answer in the game repo's git config key

@@ -31,6 +31,7 @@ function makeRelease(overrides: Partial<SptReleaseInfo> = {}): SptReleaseInfo {
 		content_length: 1024,
 		installed: false,
 		newer: true,
+		new_installation_reason: '',
 		...overrides
 	};
 }
@@ -351,6 +352,15 @@ describe('installableVersions', () => {
 		];
 
 		expect(installableVersions(releases)).toEqual(['4.1.5', '4.1.0']);
+	});
+
+	it('drops a release that needs a new installation, which the manager cannot change to', () => {
+		const releases = [
+			makeRelease({ version: '5.0.0', new_installation_reason: 'SPT 5.0.0 needs a new installation.' }),
+			makeRelease({ version: '4.1.5' })
+		];
+
+		expect(installableVersions(releases)).toEqual(['4.1.5']);
 	});
 
 	it('names a version once even when the source lists it twice', () => {

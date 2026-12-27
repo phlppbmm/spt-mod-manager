@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	DISMISSED_RELEASE_KEY,
+	announcedVersions,
 	canApply,
 	compareVersions,
 	confirmBlocked,
@@ -23,9 +24,9 @@ import type {
 } from './api/client';
 
 /**
- * The release rows come from the RPC schema, but only `version` and
- * `downloadable` steer the decisions in `spt.ts`; the remaining fields are
- * filled with fixed placeholders so a test states just what it varies.
+ * The release rows come from the RPC schema, but only `version`, `downloadable`,
+ * `newer` and `new_installation_reason` steer the decisions in `spt.ts`; the
+ * remaining fields are filled with fixed placeholders so a test states just what it varies.
  */
 function makeRelease(overrides: Partial<SptReleaseInfo> = {}): SptReleaseInfo {
 	return {
@@ -37,6 +38,7 @@ function makeRelease(overrides: Partial<SptReleaseInfo> = {}): SptReleaseInfo {
 		content_length: 1024,
 		installed: false,
 		newer: true,
+		new_installation_reason: '',
 		...overrides
 	};
 }
@@ -198,6 +200,61 @@ describe('canApply', () => {
 			ok: true,
 			reason: ''
 		});
+	});
+});
+
+const NEW_INSTALLATION = 'SPT 5.0.0 needs a new installation. sptmod cannot change your SPT 4.1.0 to it.';
+
+/** A list in which the next major version is out, next to `latest` of the installed line. */
+function makeListWithNextMajor(latest: string): SptReleaseList {
+	return makeList({
+		latest,
+		releases: [
+			makeRelease({ version: '5.0.0', new_installation_reason: NEW_INSTALLATION }),
+			makeRelease({ version: latest, newer: latest !== '4.1.0' })
+		]
+	});
+}
+
+describe('a release that needs a new installation', () => {
+	it.each([
+		{ id: 'with a download', downloadable: true },
+		{ id: 'without a download', downloadable: false }
+	])('cannot be chosen $id and carries the reason of the backend', ({ downloadable }) => {
+		const release = makeRelease({
+			version: '5.0.0',
+			downloadable,
+			new_installation_reason: NEW_INSTALLATION
+		});
+
+		expect(canApply(release, '4.1.0')).toEqual({ ok: false, reason: NEW_INSTALLATION });
+	});
+
+	it.each([
+		{ id: 'the installed release is the newest of its line', latest: '4.1.0' },
+		{ id: 'the installed line has no published release', latest: '' }
+	])('is announced as one while $id', ({ latest }) => {
+		const list = makeListWithNextMajor(latest);
+
+		expect(noticeFor(list, null)).toBe(`SPT 5.0.0 is out. ${NEW_INSTALLATION}`);
+		expect(noticeFor(list, announcedVersions(list))).toBeNull();
+	});
+
+	it('does not hide the update of the installed line', () => {
+		const list = makeListWithNextMajor('4.1.3');
+
+		expect(noticeFor(list, null)).toBe(
+			`SPT 4.1.3 is out. You are on 4.1.0. SPT 5.0.0 is out. ${NEW_INSTALLATION}`
+		);
+		expect(noticeFor(list, announcedVersions(list))).toBeNull();
+	});
+
+	it('stays dismissed when an update of the installed line comes out later', () => {
+		const dismissed = announcedVersions(makeListWithNextMajor('4.1.0'));
+
+		expect(noticeFor(makeListWithNextMajor('4.1.3'), dismissed)).toBe(
+			'SPT 4.1.3 is out. You are on 4.1.0.'
+		);
 	});
 });
 

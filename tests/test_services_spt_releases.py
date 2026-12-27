@@ -24,10 +24,13 @@ from fixtures_spt import (
     INSTALLED,
     NEW,
     NEWEST,
+    NEXT_MAJOR,
     OLDER,
     OTHER_SERIES,
+    PREVIOUS_MAJOR,
     SPT_RELEASE_URL_ENV,
     SptReleaseSource,
+    new_installation_reason,
     offer,
     unversioned_game_dir,
     write_client_exe,
@@ -68,7 +71,12 @@ FROM_4_1_0 = [(NEWEST, False, True), (NEW, False, True), (INSTALLED, True, False
             [(NEWEST, True, False), (NEW, False, False), (INSTALLED, False, False)],
             id="newest-installed",
         ),
-        pytest.param("3.1.2", "", [], id="other-major-series"),
+        pytest.param(
+            "3.1.2",
+            "",
+            [(version, False, True) for version in reversed(PUBLISHED)],
+            id="only-a-newer-major-published",
+        ),
     ],
 )
 def test_list_reads_the_published_releases_against_the_installed_version(
@@ -79,16 +87,17 @@ def test_list_reads_the_published_releases_against_the_installed_version(
     expected_latest: str,
     expected: list[tuple[str, bool, bool]],
 ) -> None:
-    """list_spt_releases() lists the installed series only, newest version first.
+    """list_spt_releases() lists the installed series and newer majors, newest version first.
 
     The installation reports ``installed_version``; the same five releases are
     published every time. A version is written as a ``v`` prefix, with fewer
     or more than three components or with a non-numeric one just as readably
     as a plain three-component one, because the first three numeric components
     decide everything: the major and minor pair picks the series -- releases of
-    another minor or another major line need the official installer and are
-    left out -- and the third component says which release is the installed one
-    and which ones are above it.
+    another minor line need the official installer and are left out -- and the
+    third component says which release is the installed one and which ones are
+    above it. Releases of a newer major version are shown, but never as
+    ``latest``, because the installation cannot change to them.
     """
     write_server_exe(fake_game_dir_runtime, "SPT_Runtime", installed_version)
     write_client_exe(fake_game_dir_runtime)
@@ -158,6 +167,29 @@ def test_list_reports_the_page_and_the_size_of_every_release(
     ]
 
 
+def test_list_shows_a_newer_major_version_with_the_reason_it_cannot_be_chosen(
+    spt_game_dir: Path,
+    spt_release_source: SptReleaseSource,
+    make_spt_release: MakeSptRelease,
+) -> None:
+    """list_spt_releases() says which releases need a new installation.
+
+    The next major version is out next to a newer release of the installed
+    line. Both are listed, only the major one carries a reason, and ``latest``
+    stays on the release the installation can change to, so that one is still
+    announced. An older major version is left out as before.
+    """
+    for version in (PREVIOUS_MAJOR, INSTALLED, NEW, NEXT_MAJOR):
+        offer(spt_release_source, make_spt_release, version)
+
+    listed = services.list_spt_releases(spt_game_dir)
+
+    assert [
+        (entry.version, entry.new_installation_reason) for entry in listed.releases
+    ] == [(NEXT_MAJOR, new_installation_reason(NEXT_MAJOR)), (NEW, ""), (INSTALLED, "")]
+    assert listed.latest == NEW
+
+
 def test_list_shows_every_release_when_the_installed_version_is_unknown(
     fake_game_dir_runtime: Path,
     spt_release_source: SptReleaseSource,
@@ -166,19 +198,21 @@ def test_list_shows_every_release_when_the_installed_version_is_unknown(
     """list_spt_releases() drops the series filter when it knows no version.
 
     Without a readable version nothing can be compared, so every published
-    release is offered and none of them is the installed one.
+    release is offered, also one of a later major version, and none of them is
+    the installed one.
     """
     path = unversioned_game_dir(fake_game_dir_runtime)
-    for version in (OLDER, NEW, OTHER_SERIES):
+    for version in (OLDER, NEW, NEXT_MAJOR):
         offer(spt_release_source, make_spt_release, version)
 
     listed = services.list_spt_releases(path)
 
     assert listed.current_version == ""
-    assert listed.latest == OTHER_SERIES
+    assert listed.latest == NEXT_MAJOR
+    assert not any(entry.new_installation_reason for entry in listed.releases)
     assert [
         (entry.version, entry.installed, entry.newer) for entry in listed.releases
-    ] == [(OTHER_SERIES, False, True), (NEW, False, True), (OLDER, False, True)]
+    ] == [(NEXT_MAJOR, False, True), (NEW, False, True), (OLDER, False, True)]
 
 
 def test_list_reports_no_client_build_when_the_game_client_is_missing(

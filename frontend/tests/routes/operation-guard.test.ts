@@ -74,7 +74,8 @@ const NEWER: SptReleaseInfo = {
 	downloadable: true,
 	content_length: 1024,
 	installed: false,
-	newer: true
+	newer: true,
+	new_installation_reason: ''
 };
 
 const incomplete = apiError('The set is incomplete.', 'MOD_SET_INCOMPLETE', {

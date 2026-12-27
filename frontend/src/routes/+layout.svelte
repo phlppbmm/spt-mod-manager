@@ -7,7 +7,12 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import { listSptReleases } from '$lib/api/client';
 	import { subscribeGameDir, subscribeSubNav, type SubNavState } from '$lib/shellstate';
-	import { loadDismissedRelease, noticeFor, saveDismissedRelease } from '$lib/spt';
+	import {
+		announcedVersions,
+		loadDismissedRelease,
+		noticeFor,
+		saveDismissedRelease
+	} from '$lib/spt';
 	import {
 		applyTheme,
 		loadPreference,
@@ -38,7 +43,7 @@
 	let subnav = $state<SubNavState>({ items: [], active: null });
 	let updateNotice = $state('');
 	let sptNotice: string | null = $state(null);
-	let latestSpt = $state('');
+	let announcedSpt = $state('');
 	let checkedGameDir: string | null = null;
 
 	const sectionLabel = $derived(
@@ -97,7 +102,7 @@
 			const list = await cached(gameDir, 'list_spt_releases', [], () =>
 				listSptReleases(gameDir, true)
 			).refresh({ force: true });
-			latestSpt = list.latest;
+			announcedSpt = announcedVersions(list);
 			sptNotice = noticeFor(list, loadDismissedRelease());
 		} catch {
 			sptNotice = null;
@@ -105,7 +110,7 @@
 	}
 
 	function dismissSptNotice(): void {
-		saveDismissedRelease(latestSpt);
+		saveDismissedRelease(announcedSpt);
 		sptNotice = null;
 	}
 

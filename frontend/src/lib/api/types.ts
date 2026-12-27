@@ -3419,6 +3419,9 @@ export interface components {
         /**
          * SptReleaseInfo
          * @description One published SPT release, seen from the installed one.
+         *
+         *     ``new_installation_reason`` says why the installation cannot change to a
+         *     release of another major version, and is empty for every other release.
          */
         SptReleaseInfo: {
             /** Version */
@@ -3440,6 +3443,8 @@ export interface components {
             installed: boolean;
             /** Newer */
             newer: boolean;
+            /** New Installation Reason */
+            new_installation_reason: string;
         };
         /**
          * SptReleaseList

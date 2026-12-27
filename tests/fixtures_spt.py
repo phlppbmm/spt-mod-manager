@@ -33,6 +33,8 @@ NEW = "4.1.1"
 NEWEST = "4.1.2"
 OLDER = "4.0.9"
 OTHER_SERIES = "4.2.0"
+NEXT_MAJOR = "5.0.0"
+PREVIOUS_MAJOR = "3.11.4"
 BUILD = "40743"
 OTHER_BUILD = "40999"
 
@@ -303,6 +305,14 @@ def offer(
         client_build=client_build,
         published_at=published_at,
         size=size,
+    )
+
+
+def new_installation_reason(version: str, current: str = INSTALLED) -> str:
+    """Return what a player on ``current`` is told about a release of another major version."""
+    return (
+        f"SPT {version} needs a new installation. sptmod cannot change your SPT {current} "
+        f"to it, and mods made for SPT {current} do not work there."
     )
 
 

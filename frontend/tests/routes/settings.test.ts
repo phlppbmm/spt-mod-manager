@@ -79,6 +79,7 @@ function release(overrides: Partial<SptReleaseInfo> = {}): SptReleaseInfo {
 		content_length: 1024,
 		installed: false,
 		newer: false,
+		new_installation_reason: '',
 		...overrides
 	};
 }
@@ -294,6 +295,22 @@ describe('the SPT release list', () => {
 			'title',
 			'SPT no longer offers a download for 4.0.0. The official installer at https://sp-mod.com/installer can still change the game to it.'
 		);
+	});
+
+	it('shows a release that needs a new installation with the reason, but does not offer it', async () => {
+		const reason = 'SPT 5.0.0 needs a new installation.';
+		stubMount({
+			releases: sptReleaseList({
+				current_version: '4.1.0',
+				releases: [release({ version: '5.0.0', newer: true, new_installation_reason: reason })]
+			})
+		});
+		render(Page);
+
+		await screen.findByRole('link', { name: '5.0.0' });
+		const row = within(rowOf('5.0.0'));
+		expect(row.getByText(reason)).toBeVisible();
+		expect(row.getByRole('button', { name: 'Update' })).toBeDisabled();
 	});
 
 	it('says so when the backend knows no releases', async () => {

@@ -223,8 +223,8 @@ cache resets and game directory switches.
 | `sptmod sync [--full]` | Refresh the local Forge catalog cache. |
 | `sptmod search QUERY [--compatible]` | Search the cached catalog. |
 | `sptmod browse [--installed\|--available\|--all] [--compatible]` | List the cached catalog with the installed state. |
-| `sptmod spt list` | List the SPT versions the game directory can change to, with the installed Escape from Tarkov build. |
-| `sptmod spt update VERSION [--yes]` | Change the game directory to a newer SPT version. |
+| `sptmod spt list` | List the SPT versions the game directory can change to, with the installed Escape from Tarkov build. A newer major version is listed as `new installation`. |
+| `sptmod spt update VERSION [--yes]` | Change the game directory to a newer SPT version. Another major version is refused, because it needs a new installation. |
 | `sptmod spt downgrade [VERSION] [--yes]` | Go back to an older SPT version, or undo the last SPT change when VERSION is omitted. The undo says what it takes back and is refused when it would not leave a complete SPT. |
 | `sptmod version` | Print the version. |
 

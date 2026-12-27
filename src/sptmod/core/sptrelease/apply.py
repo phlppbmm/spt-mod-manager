@@ -74,6 +74,22 @@ def same_version_line(left: str, right: str) -> bool:
     return version_key(left)[:2] == version_key(right)[:2]
 
 
+def new_installation_reason(version: str, current: str) -> str:
+    """Return why SPT ``version`` cannot replace the installed ``current``, or ``""``.
+
+    Another major version needs another game client and other mods, so it is
+    never put over an existing installation. A version without a readable major
+    component cannot be judged and has no reason.
+    """
+    majors = {version_key(version)[0], version_key(current)[0]}
+    if len(majors) == 1 or 0 in majors:
+        return ""
+    return (
+        f"SPT {version} needs a new installation. sptmod cannot change your SPT {current} "
+        f"to it, and mods made for SPT {current} do not work there."
+    )
+
+
 def release_files(unpacked: Path, layout: GameLayout) -> list[ReleaseFile]:
     """Return the files of the release below ``unpacked`` that ``layout`` takes.
 

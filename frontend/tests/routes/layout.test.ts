@@ -283,6 +283,38 @@ describe('the SPT notice', () => {
 		expect(localStorage.getItem('sptmod.dismissedSptRelease')).toBe('4.2.0');
 	});
 
+	it('says that a new major version needs a new installation, and remembers its dismissal', async () => {
+		const user = userEvent.setup();
+		const reason = 'SPT 5.0.0 needs a new installation.';
+		rpc.returns(
+			'list_spt_releases',
+			sptReleaseList({
+				current_version: '4.1.0',
+				latest: '4.1.0',
+				releases: [
+					{
+						version: '5.0.0',
+						client_build: '50000',
+						published_at: '2026-01-15T00:00:00Z',
+						url: 'https://sp-mod.com/spt/5.0.0',
+						downloadable: true,
+						content_length: 1024,
+						installed: false,
+						newer: true,
+						new_installation_reason: reason
+					}
+				]
+			})
+		);
+		mount();
+
+		setGameDir(GAME_DIR);
+		await screen.findByText(`SPT 5.0.0 is out. ${reason}`);
+		await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+
+		expect(localStorage.getItem('sptmod.dismissedSptRelease')).toBe('5.0.0');
+	});
+
 	it('stays quiet about a release that was dismissed before', async () => {
 		localStorage.setItem('sptmod.dismissedSptRelease', '4.2.0');
 		rpc.returns(

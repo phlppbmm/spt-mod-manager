@@ -1280,6 +1280,9 @@
 														? 'Update'
 														: 'Go back to this version'}
 												</button>
+												{#if release.new_installation_reason !== ''}
+													<span class="note">{release.new_installation_reason}</span>
+												{/if}
 											{/if}
 										</td>
 									</tr>

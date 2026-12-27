@@ -1870,8 +1870,9 @@ that. It is the one rule: `apply_spt_release` raises its text as `SptReleaseUnav
 asks it before any prompt, and `list_spt_releases` carries it per release as `new_installation_reason`, which is all
 the UI looks at. Releases of a *newer* major version are listed beside the installed series; older ones are not.
 `latest` stays the newest release without a reason, so a new major version never hides an update of the installed line.
-With an unreadable installed version there is nothing to compare, so no release carries a reason and only the build and
-mod checks stand in the way. The undo is not affected.
+With an unreadable installed version there is nothing to compare, so no release carries a reason. A release of SPT 5 for
+a folder of SPT 4, or the reverse, is then refused after its download, by the names of its files (step 7 below). The undo
+is not affected, except that it never leads from SPT 5 to SPT 4 or back.
 
 **Applying a release** (`services.apply_spt_release`, one function for update and downgrade):
 

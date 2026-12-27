@@ -114,11 +114,12 @@ def test_another_major_version_is_never_put_in_place(managed: Operations, forge:
     """
     layout = managed.sptmod.game.layout
     installed, newer = layout.spt_version, other_version(layout, 1)
-    published = {version: publish(forge, layout, version) for version in ("5.0.0", "3.11.4", newer)}
+    next_major = f"{int(installed.partition('.')[0]) + 1}.0.0"
+    published = {version: publish(forge, layout, version) for version in (next_major, "3.11.4", newer)}
     before = managed.sptmod.game.tree()
 
     for version, attempt in (
-        ("5.0.0", lambda: update(managed, "5.0.0", allow_incompatible=True)),
+        (next_major, lambda: update(managed, next_major, allow_incompatible=True)),
         ("3.11.4", lambda: downgrade(managed, "3.11.4")),
     ):
         outcome = attempt()

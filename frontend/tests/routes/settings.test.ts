@@ -128,6 +128,13 @@ function stubMount(stubs: MountStubs = {}): void {
 	rpc.returns('list_spt_releases', stubs.releases ?? sptReleaseList());
 	rpc.returns('plan_spt_undo', undoPlan());
 	rpc.returns('plan_restore_setup', restorePlan());
+	rpc.returns('list_waiting_mods', {
+		source: null,
+		source_version: '',
+		mods: [],
+		checked: true,
+		notice: ''
+	});
 }
 
 /**
@@ -180,7 +187,7 @@ afterEach(() => {
 });
 
 describe('mounting the page', () => {
-	it('asks the backend for the mod sets, the local mod folders, the Fika settings, the SPT releases, the undo plan and the plan of the return to setup only', async () => {
+	it('asks the backend for the mod sets, the local mod folders, the Fika settings, the SPT releases, the undo plan, the plan of the return to setup and the mods still waiting only', async () => {
 		stubMount();
 		render(Page);
 
@@ -191,6 +198,7 @@ describe('mounting the page', () => {
 				'list_local_sources',
 				'list_mod_sets',
 				'list_spt_releases',
+				'list_waiting_mods',
 				'plan_restore_setup',
 				'plan_spt_undo'
 			]);
@@ -210,6 +218,19 @@ describe('mounting the page', () => {
 		expect(screen.getByRole('link', { name: 'Game directory' })).not.toHaveAttribute(
 			'aria-current'
 		);
+	});
+
+	it('offers the move from an older installation for the stored folder', async () => {
+		stubMount();
+		render(Page);
+
+		expect(
+			await screen.findByRole('link', { name: 'Move from an older installation' })
+		).toHaveAttribute('href', '#move-installation');
+		expect(
+			await screen.findByRole('textbox', { name: 'Folder of the old installation' })
+		).toBeInTheDocument();
+		expect(rpc.payloads('list_waiting_mods')).toEqual([{ path: GAME_DIR }]);
 	});
 
 	it('shows the app version the Tauri app reported', async () => {

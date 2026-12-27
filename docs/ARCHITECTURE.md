@@ -238,6 +238,7 @@ frontend/               SvelteKit, Svelte 5 runes, adapter-static, no SSR
   src/lib/warnings.ts        what operations that worked still have to say
   src/lib/forgelinks.ts      selection, search and texts of the Forge link dialog
   src/lib/newinstallation.ts the one running creation of an installation, which outlives its screen
+  src/lib/moveinstallation.ts the one running move into the open installation, which outlives its screen
   src/lib/components/        SetupScreen, ModsView, UnmanagedMods, LinkDialog, UnlinkDialog, ModRow,
                              Dialog, ModSetEditor, ModSetDialog
   src/routes/+layout.svelte  app shell: top bar, nav tabs, window controls
@@ -2320,6 +2321,16 @@ Everything it did are normal changes of the new folder, so removing a mod and go
 there at the last move, with the Forge mod the player chose for one without a link. That choice is never written into the old
 folder. `list_waiting_mods` judges the record by the cached mod list as it is now, without a request, so it works when the old
 folder is gone. It cannot say `blocked`, and it has no candidates for unlinked mods; `plan_move` has both.
+
+**The screen** is `MoveInstallation.svelte`, a section of the Settings page. It updates the mod list before it plans; when
+that fails, it plans anyway and says so. The run (`src/lib/moveinstallation.ts`) calls `apply_move` once with all profiles
+and then once per mod, so "Stop" takes effect after the current mod. It keeps the folders it began with, whichever folder is
+opened meanwhile, and counts as a run in `operations.ts`. A failed mod is listed and the rest goes on. An error of the call
+stops the run, and "Continue" repeats that call, for the profiles with their replacements. Once the profile call worked,
+neither is sent again. Profiles that are `same` are always sent along, because the next call may first take back what an
+interrupted one wrote. The sentence that the launcher
+settings were there already is dropped from every call after the first, which has just written them. The screen does not
+offer `share_prefix` or the candidates of unlinked mods: those mods have to be linked in the old installation first.
 
 ## Desktop app (Tauri) and RPC
 

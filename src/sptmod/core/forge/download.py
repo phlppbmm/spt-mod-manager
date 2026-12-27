@@ -4,9 +4,8 @@ import errno
 import os
 import tempfile
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import replace
 from email.message import Message
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final
@@ -86,7 +85,7 @@ def _percent(downloaded: int, total: int | None) -> int:
     return min(100, round(downloaded * 100 / total))
 
 
-def _range_total(header: str | None, offset: int) -> int | None:
+def range_total(header: str | None, offset: int) -> int | None:
     """Return the full size a ``Content-Range`` reports for a resumed download.
 
     Yields None when the header is missing, unreadable, of unknown size or
@@ -219,7 +218,6 @@ def download_cached(
     *,
     progress: Progress | None = None,
     expected_length: int | None = None,
-    check: Callable[[Path], None] | None = None,
     cache_dir: Path | None = None,
 ) -> Path:
     """Download an archive once and keep it for later runs.
@@ -239,10 +237,6 @@ def download_cached(
             continued download from where it stopped.
         expected_length: The size in bytes the finished file must have, or
             None to skip the size check.
-        check: Optional look at the content, raising :class:`ArchiveError` for
-            a wrong one. An archive joins the cache only after it, and one
-            from the cache that fails it is downloaded again. Anything else it
-            raises is passed on, and the next call only checks again.
         cache_dir: The cache to use; defaults to the user's download cache.
 
     Returns:
@@ -251,27 +245,19 @@ def download_cached(
     Raises:
         ForgeUnavailableError: The URL is unreachable or answered with an HTTP
             error status.
-        ArchiveError: The downloaded size differs from ``expected_length``, or
-            ``check`` refused the file; it is discarded, so the next attempt
-            fetches all of it.
+        ArchiveError: The downloaded size differs from ``expected_length``; the
+            file is discarded, so the next attempt fetches all of it.
     """
     cached = cache.find(key, expected_length, cache_dir)
-    if cached is not None and _is_usable(cached, key, check, cache_dir):
+    if cached is not None:
         if progress is not None:
             progress(DOWNLOAD_STEP, 100, CACHE_HIT_MESSAGE)
         return cached
     state = cache.claim(key, expected_length, url, cache_dir)
     try:
-        if check is not None and 0 < state.offset == state.expected_length:
-            # Everything had arrived; only the check was stopped.
-            name, downloaded = state.name or _file_name(url, None), state.offset
-        else:
-            name, downloaded = _fetch(client, url, state, progress, expected_length)
+        name, downloaded = fetch_rest(client, url, state, progress, expected_length)
         try:
             _verify(name, downloaded, expected_length)
-            if check is not None:
-                state = replace(state, name=name, expected_length=downloaded)
-                check(state.work)
         except ArchiveError:
             cache.discard(state)
             raise
@@ -281,19 +267,6 @@ def download_cached(
         raise
     cache.sweep(key, cache_dir)
     return archive
-
-
-def _is_usable(
-    cached: Path, key: str, check: Callable[[Path], None] | None, cache_dir: Path | None
-) -> bool:
-    """Return whether a cached archive passes ``check``, removing it when it does not."""
-    try:
-        if check is not None:
-            check(cached)
-    except ArchiveError:
-        cache.remove(key, cache_dir)
-        return False
-    return True
 
 
 @contextmanager
@@ -321,14 +294,18 @@ def _is_disk_full(error: ArchiveError) -> bool:
     return False
 
 
-def _fetch(
+def fetch_rest(
     client: ForgeClient,
     url: str,
     state: cache.PartState,
     progress: Progress | None,
     expected_length: int | None,
 ) -> tuple[str, int]:
-    """Fill the work file of ``state`` with the archive behind ``url``."""
+    """Fill the work file of ``state`` with the file behind ``url``, continuing at its offset if possible.
+
+    Returns:
+        The file name the server gave and the number of bytes the file has now.
+    """
     if state.offset > 0:
         expected = (
             expected_length if expected_length is not None else (state.expected_length)
@@ -363,7 +340,7 @@ def _continue(
                 return _pump(
                     response, sink, url, progress, 0, _total_bytes(response.headers)
                 )
-        total = _range_total(response.headers.get("Content-Range"), state.offset)
+        total = range_total(response.headers.get("Content-Range"), state.offset)
         if total is None or (expected is not None and total != expected):
             return None
         with state.work.open("r+b") as sink:

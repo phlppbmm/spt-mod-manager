@@ -506,15 +506,24 @@ def test_a_wrong_archive_never_replaces_a_checked_one(mirrored: Mirrored) -> Non
 
 
 def test_a_mirror_with_an_outdated_checksum_costs_one_download(mirrored: Mirrored) -> None:
-    """An archive kept from the second mirror is used although the first one names another checksum."""
+    """An archive kept from the second mirror is used although the first one names another checksum.
+
+    The second call checks it, says that it uses it, and downloads nothing.
+    """
     outdated = mirror_json(FIRST, b"an older upload")
     mirrored.name(outdated, mirror_json(SECOND, mirrored.archive))
     (release,) = installable_releases()
 
+    reports: list[tuple[str, int, str]] = []
+
+    def look(step: str, percent: int, message: str) -> None:
+        reports.append((step, percent, message))
+
     first = download_release(release)
-    again = download_release(release)
+    again = download_release(release, look)
 
     assert first == again
+    assert reports == [("check", 100, "checking the download"), ("download", 100, "Using the downloaded file")]
     assert first.read_bytes() == mirrored.archive
     assert mirrored.downloads() == (1, 1)
 
@@ -665,6 +674,11 @@ def test_installable_releases_say_why_there_are_none(mirrored: Mirrored) -> None
         pytest.param(
             [httpx.ConnectError("boom"), httpx.Response(200, headers={"Content-Length": "5"})], 5, id="second-mirror"
         ),
+        pytest.param(
+            [httpx.Response(302, headers={"Location": "https://xn--zz--a.test/a"}), httpx.ConnectError("boom")],
+            None,
+            id="redirecting-to-an-impossible-host",
+        ),
         pytest.param([httpx.Response(200), httpx.Response(404, headers={"Content-Length": "9"})], None, id="unknown"),
         pytest.param([httpx.Response(200, headers={"Content-Length": "0"})] * 2, None, id="empty"),
     ],
@@ -746,6 +760,18 @@ def test_a_download_missing_from_the_stored_listing_is_looked_for_again(
     assert [entry.downloadable for entry in listed.releases] == [False]
     assert release_subjects(spt_game_dir)[0] == f"spt: {NEW}"
     assert mirrored.source.list_calls == 2
+
+
+def test_mirrors_that_are_down_are_named_instead_of_a_missing_download(spt_game_dir: Path, mirrored: Mirrored) -> None:
+    """Whether 4.1.1 has a download is unknown while no mirror answers, so that is what is said."""
+    mirrored.manifest.mock(return_value=httpx.Response(503))
+
+    with pytest.raises(SptReleaseUnavailableError) as error:
+        services.apply_spt_release(spt_game_dir, NEW)
+
+    assert str(error.value) == (
+        f"SPT {NEW} cannot be downloaded right now, because SPT's download servers cannot be reached. Try again later."
+    )
 
 
 def test_a_missing_download_names_the_failed_source(spt_game_dir: Path, mirrored: Mirrored) -> None:

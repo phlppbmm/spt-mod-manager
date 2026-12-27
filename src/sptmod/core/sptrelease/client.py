@@ -437,7 +437,7 @@ class SptReleaseClient:
                 continue
             try:
                 response = self._http.head(url, headers={"Accept-Encoding": "identity"}, timeout=MIRROR_TIMEOUT)
-            except httpx.HTTPError:
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
                 silent.add(host)
                 continue
             length = response.headers.get("Content-Length", "")

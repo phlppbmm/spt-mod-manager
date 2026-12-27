@@ -500,6 +500,11 @@ def _resolve_release(
             f"installed SPT {current}. Changing between series needs the "
             f"official SPT installer from {INSTALLER_URL}."
         )
+    if not release.download_url and not published.notice and not published.complete:
+        raise SptReleaseUnavailableError(
+            f"SPT {release.version} cannot be downloaded right now, because SPT's "
+            "download servers cannot be reached. Try again later."
+        )
     if not release.download_url:
         raise SptReleaseUnavailableError(
             published.notice

@@ -113,7 +113,7 @@ src/sptmod/
       client.py         the ONLY module allowed httpx for the SPT release source and SPT's mirrors
       cache.py          the stored release listing (one JSON file per set of sources)
       listing.py        the stored or freshly read releases; `installable_releases`
-      download.py       `download_release`: the release archive, checked against its checksum
+      download.py       `download_release`, `download_mirror_file`: files checked against their checksum
       apply.py          pure path/version logic of a release (include set, stale set,
                         completeness, required client build, version comparison)
   watch.py              process entry for detached game watcher
@@ -1800,7 +1800,11 @@ A refresh while no mirror answers keeps the downloads the stored listing knew.
 
 **For other parts of the core:** `listing.installable_releases()` returns every published release with a download
 (version, client build, size, addresses, checksum), and `download.download_release(release, progress)` returns its checked
-archive. The latter is what `apply_spt_release` uses.
+archive. The latter is what `apply_spt_release` uses. `download.download_mirror_file(MirrorFile(...), target, progress)`
+puts any other file of the mirrors at a path of the caller's choice, outside the download cache. Both work in the same
+way: a file is hashed while it is read, takes its final place only with the right checksum, and is continued after a
+stop. With checksums per chunk only the damaged chunks are fetched again by `Range`, up to three times per address. A
+server that ignores `Range` sends the whole file, which repairs all of them at once.
 
 **The stored release listing.** `core/sptrelease/cache.py` keeps the last listing as one JSON file in the user's
 cache directory (`platformdirs.user_cache_path("sptmod")/spt-releases/<key>.json`, so `XDG_CACHE_HOME` relocates it
@@ -1847,7 +1851,8 @@ so instead of promising more.
    files, so there is a state to return to.
 2. Resolve the version against the release list. Unknown version, a version of another SPT series than the installed
    one (a series change means the other runtime directory, which only the official installer does) and a version
-   without a published download all raise `SptReleaseUnavailableError` pointing at `https://sp-mod.com/installer`.
+   without a published download all raise `SptReleaseUnavailableError` pointing at `https://sp-mod.com/installer`. When
+   no mirror answered, whether there is a download is unknown, and the message says that instead.
 3. **Mod check, before anything is downloaded.** The installed mods are judged against the resolved version (see
    "Judging the installed mods"); when any of them is incompatible, `SptModsIncompatibleError` names them and the
    change stops, unless the keyword-only `allow_incompatible_mods=True` says to go ahead. The guard sits after the
@@ -2579,6 +2584,7 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   exclude set, stale deletion, build check, re-apply without a commit),
   `tests/test_spt_release_check.py` (incomplete releases),
   `tests/test_spt_release_mirrors.py` (releases on SPT's mirrors, checksums, continued downloads),
+  `tests/test_spt_mirror_files.py` (any file of the mirrors, repair of single chunks),
   `tests/test_spt_undo_targets.py`, `tests/test_spt_undo_refusals.py` and
   `tests/test_spt_second_look.py` (what an undo takes back and refuses),
   `tests/test_cli_spt.py` (`sptmod spt

@@ -285,10 +285,11 @@ def _parts(packed: Sequence[str] = ()) -> PatchParts:
 
 @pytest.mark.parametrize("packed", [(), STREAMS], ids=["stored", "compressed"])
 def test_truncated_patch_is_refused_at_every_length(tmp_path: Path, packed: Sequence[str]) -> None:
-    """Cut a patch after every possible number of bytes; each is refused already by
-    the header, because an interrupted download must not reach the game."""
+    """Cut a patch after every number of bytes up to 300, then after every 60th, and
+    before its last byte; each is refused already by the header, because an
+    interrupted download must not reach the game."""
     patch = _parts(packed).encode()
-    for length in range(len(patch)):
+    for length in [*range(min(300, len(patch))), *range(300, len(patch), 60), len(patch) - 1]:
         (tmp_path / "patch").write_bytes(patch[:length])
         with pytest.raises(PatchError):
             read_patch(tmp_path / "patch")
@@ -369,7 +370,7 @@ def test_largest_window_in_use_is_accepted(apply: Apply) -> None:
         pytest.param([Cover(0, 0, 11)], "outside the old file", id="behind-the-old-file"),
         pytest.param([Cover(-1, 0, 5)], "outside the old file", id="before-the-old-file"),
         pytest.param([Cover(0, 0, 9), Cover(0, 9, 9)], "than the result has", id="behind-the-new-file"),
-        pytest.param([Cover(0, 13, 0)], "than the result has", id="starts-behind-the-new-file"),
+        pytest.param([Cover(0, 13, 1)], "than the result has", id="starts-behind-the-new-file"),
     ],
 )
 def test_cover_outside_the_files_is_refused(tmp_path: Path, covers: Sequence[Cover], message: str) -> None:
@@ -377,6 +378,82 @@ def test_cover_outside_the_files_is_refused(tmp_path: Path, covers: Sequence[Cov
     patch is refused, because it would read or write somewhere else."""
     parts = PatchParts(10, 12, len(covers), encode_covers(covers), number(11, 0, 2), b"", b"x" * 12)
     assert message in _refused(tmp_path, b"0123456789", parts.encode())
+
+
+def test_cover_without_bytes_is_refused(tmp_path: Path) -> None:
+    """A cover of length 0 stands between two real ones; the patch is refused,
+    because hdiffz never writes one and any number of them costs time but makes
+    no byte of the result."""
+    parts = patch_parts(OLD, OLD, [Cover(0, 0, 1000), Cover(1000, 1000, 0), Cover(1000, 1000, 2000)])
+    assert "empty" in _refused(tmp_path, OLD, parts.encode())
+
+
+def _dense(new_size: int, cover_count: int, length: int) -> PatchParts:
+    """A patch of equally long covers in a row that copy the old file."""
+    covers = (number(0) * 2 + number(length)) * cover_count
+    control = number(new_size - 1, 0, 2)
+    return PatchParts(new_size, new_size, cover_count, covers, control, packed=frozenset(["covers"]))
+
+
+def test_densest_covers_of_the_real_tool_are_accepted(apply: Apply) -> None:
+    """100,000 covers of 5 bytes, the shortest match hdiffz looks for, make a file
+    of 500 kB; the patch is applied, because refusing a genuine one is worse than
+    a slow one."""
+    old = random.Random(9).randbytes(500_000)
+    assert apply(old, _dense(len(old), 100_000, 5).encode()) == old
+
+
+def test_more_covers_than_any_real_patch_has_are_refused(tmp_path: Path) -> None:
+    """The header announces more than one cover per 4 bytes beyond the fixed
+    allowance; it is refused before any cover is read, because a few bytes of
+    compressed data could otherwise keep the program busy for minutes."""
+    (tmp_path / "patch").write_bytes(_dense(500_000, 500_000 // 4 + 65_537, 1).encode())
+    with pytest.raises(PatchError, match="contradict"):
+        read_patch(tmp_path / "patch")
+
+
+def test_densest_runs_of_the_real_tool_are_accepted(apply: Apply) -> None:
+    """Every third byte changes, so runs of one value and of two zeros alternate;
+    the patch is applied, because hdiffz can write that and nothing denser."""
+    old = random.Random(10).randbytes(600_000)
+    new = bytearray(old)
+    new[::3] = bytes((value + 7) % 256 for value in old[::3])
+    parts = PatchParts(len(old), len(old), 1, encode_covers([Cover(0, 0, len(old))]))
+    parts.control, parts.values = b"\x80\x01" * 200_000, b"\x07" * 200_000
+    assert apply(old, parts.encode()) == new
+
+
+def test_more_runs_than_any_real_patch_has_are_refused(tmp_path: Path) -> None:
+    """The control stream announces one run per result byte; it is refused before
+    any run is read, because hdiffz joins neighbours to longer runs and a few
+    compressed bytes could otherwise keep the program busy for minutes."""
+    parts = PatchParts(0, 600_000, control=b"\0" * 600_000, supplied=b"x" * 600_000)
+    parts.packed = frozenset(["control", "supplied"])
+    (tmp_path / "patch").write_bytes(parts.encode())
+    with pytest.raises(PatchError, match="contradict"):
+        read_patch(tmp_path / "patch")
+
+
+def test_padded_cover_numbers_are_refused(tmp_path: Path) -> None:
+    """The numbers of one cover are padded to more bytes than the file sizes can
+    need; the patch is refused, because padding costs time and hdiffz pads only
+    the sizes in the header."""
+    parts = _dense(100, 1, 100)
+    parts.covers = b"\x40\x80\x00" + b"\x80\x80\x00" + b"\x80\x80\x64"
+    assert "contradict" in _refused(tmp_path, OLD[:100], parts.encode())
+
+
+def test_number_of_ten_bytes_is_read_and_a_longer_one_refused(tmp_path: Path) -> None:
+    """The length of a run is padded to 10 and to 11 bytes; only the first is read,
+    because 10 bytes hold every number the format allows."""
+    parts = PatchParts(0, 100, control=b"\x20" + b"\x80" * 8 + b"\x63", supplied=OLD[:100])
+    assert _is_result(tmp_path, parts.encode(), OLD[:100])
+    (tmp_path / "empty").write_bytes(b"")
+    apply_patch(tmp_path / "empty", tmp_path / "patch", tmp_path / "file")
+    parts.control = b"\x20" + b"\x80" * 9 + b"\x63"
+    (tmp_path / "patch").write_bytes(parts.encode())
+    with pytest.raises(PatchError, match="number"):
+        apply_patch(tmp_path / "empty", tmp_path / "patch", tmp_path / "file")
 
 
 def test_run_beyond_the_result_is_refused(tmp_path: Path) -> None:

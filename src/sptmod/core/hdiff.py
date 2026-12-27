@@ -19,7 +19,9 @@ size and its zstd size (0 when it is stored as it is). The streams follow:
 
 Patches are untrusted input. Nothing is allocated by a size a patch claims:
 files and streams are read in pieces of ``_STEP`` bytes, and the zstd window is
-limited to what hdiffz needs for the patches in use.
+limited to what hdiffz needs for the patches in use. The work is limited in
+proportion to the size of the result, but that size itself is only a claim of
+the patch: the caller has to judge it.
 """
 
 import os
@@ -46,8 +48,9 @@ _STEP: Final = 1 << 18
 _WINDOW_LOG_MAX: Final = 24
 _HEADER_MAX: Final = 128
 _NUMBER_LIMIT: Final = 1 << 63
-_COVER_BYTES_MAX: Final = 30
-_FILL_OF_RUN: Final = (0, 255)
+_NUMBER_BYTES_MAX: Final = 10
+_ALWAYS_ALLOWED: Final = 1 << 16
+_FILL_OF_RUN: Final = (b"\0", b"\xff")
 _RUN_OF_ONE_VALUE: Final = 2
 
 
@@ -130,26 +133,28 @@ class _Stream:
             piece += more
         return piece
 
-    def _byte(self) -> int:
-        """The next byte."""
-        if self._used == len(self._buffer):
-            self._refill()
-        self._used += 1
-        return self._buffer[self._used - 1]
-
     def number(self, tag_bits: int = 0) -> tuple[int, int]:
         """The tag in the top ``tag_bits`` bits of the next integer, and the integer."""
-        code = self._byte()
+        # Most numbers are one byte and a patch can hold millions of them.
+        if self._used == len(self._buffer):
+            self._refill()
+        code = self._buffer[self._used]
+        self._used += 1
         more = 0x80 >> tag_bits
-        tag = code >> (8 - tag_bits)
         value = code & (more - 1)
-        goes_on = code & more
-        while goes_on:
-            code = self._byte()
+        if code & more:
+            value = self._longer_number(value)
+        return code >> (8 - tag_bits), value
+
+    def _longer_number(self, value: int) -> int:
+        """Read the bytes behind the first one of an integer that has more."""
+        for _ in range(_NUMBER_BYTES_MAX - 1):
+            code = self.take(1)[0]
             value = value << 7 | code & 0x7F
-            _require(value < _NUMBER_LIMIT, "The patch holds a number that is too large.")
-            goes_on = code & 0x80
-        return tag, value
+            if code < 0x80:
+                _require(value < _NUMBER_LIMIT, "The patch holds a number that is too large.")
+                return value
+        raise PatchError("The patch holds a number that does not end.")
 
     def finish(self) -> None:
         """Make sure that the stream was used up and ends where the patch says."""
@@ -165,7 +170,7 @@ class _Differences:
         self._control = control
         self._values = values
         self._left = 0
-        self._fill: int | None = None
+        self._fill: bytes | None = None
 
     def _next_run(self) -> None:
         """Read the length of the next run and the byte it repeats, None for single values."""
@@ -174,7 +179,7 @@ class _Differences:
         if run < len(_FILL_OF_RUN):
             self._fill = _FILL_OF_RUN[run]
         else:
-            self._fill = self._values.take(1)[0] if run == _RUN_OF_ONE_VALUE else None
+            self._fill = self._values.take(1) if run == _RUN_OF_ONE_VALUE else None
 
     def take(self, count: int) -> bytes | None:
         """The next ``count`` differences, None when all of them are zero."""
@@ -184,8 +189,9 @@ class _Differences:
             if not self._left:
                 self._next_run()
             step = min(count, self._left)
-            pieces.append(self._values.take(step) if self._fill is None else bytes((self._fill,)) * step)
-            changed = changed or self._fill != 0
+            fill = self._fill
+            pieces.append(self._values.take(step) if fill is None else fill * step)
+            changed = changed or fill != b"\0"
             self._left -= step
             count -= step
         return b"".join(pieces) if changed else None
@@ -220,7 +226,9 @@ class _Patch:
             left -= gap + length
             _require(left >= 0, "The patch describes more bytes than the result has.")
             _require(0 <= old_at <= self.header.old_size - length, "The patch needs bytes outside the old file.")
-            yield None, gap
+            _require(length > 0, "The patch has an empty cover.")
+            if gap:
+                yield None, gap
             yield old_at, length
             old_at += length
         yield None, left
@@ -236,13 +244,21 @@ def _parse(file: BinaryIO) -> _Patch:
     start = len(kind) + 1
     head = _Stream(file, start, max(min(file_size, _HEADER_MAX) - start, 0), 0)
     new_size, old_size, cover_count, *sizes = (head.number()[1] for _ in range(11))
-    # Runs and covers of length zero do not occur, so no stream can need more
-    # steps than the result has bytes; this bounds the work of a broken patch.
-    limits = (cover_count * _COVER_BYTES_MAX, new_size, new_size, new_size)
+    # These limits keep the work in proportion to the result, whatever a small
+    # patch unpacks to. hdiffz looks for matches of 5 bytes or more, so it
+    # writes at most one cover per 5 bytes, and it joins neighbouring bytes to
+    # runs, so its densest runs alternate between one byte and two zeros: 2
+    # control bytes per 3 bytes. Three numbers describe a cover and need no
+    # more bytes than the larger file size takes; the distance has one bit more
+    # for its sign.
+    most_covers = min(new_size, new_size // 4 + _ALWAYS_ALLOWED)
+    most_control = min(new_size, new_size * 3 // 4 + _ALWAYS_ALLOWED)
+    cover_bytes = 3 * (max(old_size, new_size).bit_length() // 7 + 1)
+    limits = (cover_count * cover_bytes, most_control, new_size, new_size)
     start = head.position
     streams: list[_Stream] = []
     for size, packed_size, limit in zip(sizes[::2], sizes[1::2], limits, strict=True):
-        _require(size <= limit and cover_count <= new_size, "The sizes in the patch contradict each other.")
+        _require(size <= limit and cover_count <= most_covers, "The sizes in the patch contradict each other.")
         _require(not packed_size or kind == _ZSTD_KIND, "The patch does not say how it is compressed.")
         streams.append(_Stream(file, start, size, packed_size))
         start += packed_size or size
@@ -301,6 +317,11 @@ def read_patch(patch: Path) -> PatchHeader:
 
     Only the header is read, so damage further inside goes unnoticed.
 
+    ``new_size`` is only a claim. A valid patch of a few dozen bytes can name,
+    and make, a result of any size, by copying the old file over and over.
+    Compare it with the size you expect or with the free space on the disk
+    before you call ``apply_patch``.
+
     Raises:
         PatchError: the file is no patch, of an unsupported kind or incomplete.
         OSError: the file cannot be read.
@@ -316,6 +337,10 @@ def apply_patch(old: Path, patch: Path, new: Path) -> None:
     place, replacing a file that is there. On any failure, an interrupt
     included, ``new`` stays as it was and the file next to it is removed; only
     a process that is killed leaves it, its name starts with ``TEMP_PREFIX``.
+
+    There is no limit on the size of the result: this writes as many bytes as
+    the patch claims in its header, up to a full disk. The caller has to compare
+    ``read_patch(patch).new_size`` with the size it expects or the space it has.
 
     A patch holds no checksum. An original of the right size with other content
     gives a wrong result without an error.

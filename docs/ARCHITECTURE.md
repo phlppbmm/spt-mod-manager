@@ -1864,11 +1864,21 @@ release bodies answer 404). `list_spt_releases` therefore reports every release 
 `downloadable` flag, and the history undo — not a download — is the primary downgrade path. The UI and the CLI say
 so instead of promising more.
 
+**Another major version is never put in place.** A new major version needs another game client and other mods, so
+`sptrelease/apply.py:new_installation_reason(version, current)` refuses it in both directions, and nothing overrides
+that. It is the one rule: `apply_spt_release` raises its text as `SptReleaseUnavailableError` (step 2 below), the CLI
+asks it before any prompt, and `list_spt_releases` carries it per release as `new_installation_reason`, which is all
+the UI looks at. Releases of a *newer* major version are listed beside the installed series; older ones are not.
+`latest` stays the newest release without a reason, so a new major version never hides an update of the installed line.
+With an unreadable installed version there is nothing to compare, so no release carries a reason and only the build and
+mod checks stand in the way. The undo is not affected.
+
 **Applying a release** (`services.apply_spt_release`, one function for update and downgrade):
 
 1. `detect_layout`, `Repo`, `ensure_installable` — the usual auto-snapshot of profiles, mod settings and changed game
    files, so there is a state to return to.
-2. Resolve the version against the release list. Unknown version, a version of another SPT series than the installed
+2. Resolve the version against the release list. Another major version raises `SptReleaseUnavailableError` saying that
+   it needs a new installation. Unknown version, a version of another SPT series than the installed
    one (a series change means the other runtime directory, which only the official installer does) and a version
    without a published download all raise `SptReleaseUnavailableError` pointing at `https://sp-mod.com/installer`. When
    no mirror answered, whether there is a download is unknown, and the message says that instead.
@@ -2017,7 +2027,8 @@ codes `SPT_RELEASE_UNAVAILABLE` (503 in prose), `CLIENT_BUILD_MISMATCH` (409) an
 **UI:** the Settings page gains an "SPT version" section (installed version, installed EFT build, a "Check for new
 versions" button that is the only refetch inside an app run, the releases of the line with their required build,
 date and state, per row an Update / "Go back to this version" button disabled with a reason when there is no
-download, and "Undo the last SPT change"). The installed version and the EFT build are rendered from the response
+download or when the release needs a new installation, that reason also standing next to the button, and
+"Undo the last SPT change"). The installed version and the EFT build are rendered from the response
 whatever `source_ok` says, because they are read from the game folder and not from the network, and a response with
 `source_ok=false` shows its `notice` as a warning above the table instead of blanking the panel; `sptError` stays
 reserved for a call that genuinely failed. The page reads `list_spt_releases` through `frontend/src/lib/viewcache.ts`
@@ -2038,8 +2049,9 @@ available one is there, and the text names the versions and the date. Only a loo
 and the dialog says so. The logic behind all of it (`needsModCheck`, `modCheckView`, `undoView`, `confirmBlocked`)
 sits in `frontend/src/lib/spt.ts`, under the 100% `src/lib` coverage gate. The app shell
 (`src/routes/+layout.svelte`) shows a dismissible startup banner when the newest release of the line is above the
-installed version; the dismissal is stored in `localStorage` under `sptmod.dismissedSptRelease` as the version
-string, so a later release shows the banner again. A failing release list keeps the shell quiet — only the Settings
+installed version, and when a new major version is out, saying that it needs a new installation; the dismissal is
+stored in `localStorage` under `sptmod.dismissedSptRelease` as the announced version strings, separated by a space, so
+a later release shows the banner again. A failing release list keeps the shell quiet — only the Settings
 page reports it. The shell's startup check is the one call that passes `refresh: true`, and it stores its answer in
 the view cache, which is what makes the mods view and Settings share that single fetch.
 
@@ -2104,8 +2116,8 @@ not read from a live install — the first live run should confirm it.
   list, Import a mod list, Catalog cache (two actions: clear cache alone, or
   clear cache + remove downloaded mod files) and Updates. A left sub-nav links
   the sections by hash; the active entry follows `page.url.hash`. The SPT
-  version section lists the releases of the installed line with the required
-  Escape from Tarkov build and applies or undoes one (see "Updating SPT"); the
+  version section lists the releases of the installed line and of newer major
+  versions with the required Escape from Tarkov build and applies or undoes one (see "Updating SPT"); the
   app shell carries the dismissible startup notice when a newer release exists.
   The Game directory section offers "Go back to the state at setup". Its dialog
   looks the plan up again and names the mods and profiles that go, change and come
@@ -2363,8 +2375,8 @@ there lists what is implemented and what is not. What exists:
   is a radio because chips are ANDed; the Compatibility pill shows the SPT
   version as its label when one is known. It offers the installed version
   first, then one option per installable release (`installableVersions` over
-  the `list_spt_releases` answer, downloadable ones, newest first, the
-  installed one left out), then "All versions"; a version option carries
+  the `list_spt_releases` answer, downloadable ones that need no
+  new installation, newest first, the installed one left out), then "All versions"; a version option carries
   that version in the filter, which `ModsView` hands to `browse_catalog` so
   the backend judges the rows, the compatibility chip and the counts against
   it. An unreachable release source leaves the pill with the two options it

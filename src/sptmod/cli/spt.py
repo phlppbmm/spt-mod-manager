@@ -13,7 +13,7 @@ from sptmod.cli.base import handled as _handled
 from sptmod.cli.base import report_progress as _report_progress
 from sptmod.core import services
 from sptmod.core.errors import GitError, SptReleaseUnavailableError
-from sptmod.core.sptrelease.apply import compare_versions
+from sptmod.core.sptrelease.apply import compare_versions, new_installation_reason
 
 # What a version change is refused with when the release source answered and
 # published nothing this installation could change to.
@@ -41,6 +41,8 @@ def _release_state(release: services.SptReleaseInfo) -> str:
     """Describe how ``release`` stands to the installed version."""
     if release.installed:
         return "installed"
+    if release.new_installation_reason:
+        return "new installation"
     return "newer" if release.newer else "older"
 
 
@@ -98,6 +100,7 @@ def _confirm_spt_undo(yes: bool) -> None:
 def _spt_releases(wanted: str, newer: bool) -> services.SptReleaseList:
     """Return the release list, refusing ``wanted`` in the wrong direction.
 
+    Another major version is refused in both directions, before anything is asked.
     While the installed version cannot be read there is nothing to compare
     against, so both directions are allowed. Only an empty list refuses the
     change -- there is nothing to resolve the wanted version against then --
@@ -108,6 +111,9 @@ def _spt_releases(wanted: str, newer: bool) -> services.SptReleaseList:
     :func:`services.apply_spt_release` itself.
     """
     releases = services.list_spt_releases(Path.cwd())
+    reason = new_installation_reason(wanted, releases.current_version)
+    if reason:
+        raise SptReleaseUnavailableError(reason)
     if not releases.releases:
         raise SptReleaseUnavailableError(releases.notice or NO_RELEASES)
     if not releases.current_version:

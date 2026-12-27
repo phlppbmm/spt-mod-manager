@@ -25,7 +25,11 @@ export interface PillDefinition {
 export function installableVersions(releases: readonly SptReleaseInfo[]): string[] {
 	const versions: string[] = [];
 	for (const release of releases) {
-		if (release.downloadable && !versions.includes(release.version)) {
+		if (
+			release.downloadable &&
+			release.new_installation_reason === '' &&
+			!versions.includes(release.version)
+		) {
 			versions.push(release.version);
 		}
 	}

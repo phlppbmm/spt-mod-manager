@@ -3,7 +3,7 @@
 Covers the release table with its state and download columns, the installed
 client build, the confirmation, its ``--yes`` bypass and the refusals a "no"
 and a missing answer produce, the refusal of a
-version change in the wrong direction, the exit codes of an unpublished
+version change in the wrong direction or to another major version, the exit codes of an unpublished
 release, a mismatching game build and a missing version change to undo, the
 hint printed after a successful change, both forms of going back, an
 update to a release only the current release repository publishes, and how
@@ -21,7 +21,14 @@ from typer.testing import CliRunner
 
 from conftest import clean_repo_at
 from fixture_types import MakeArchive, MakeSptRelease
-from fixtures_spt import SptReleaseSource, spt_release_members, write_client_exe
+from fixtures_spt import (
+    NEXT_MAJOR,
+    PREVIOUS_MAJOR,
+    SptReleaseSource,
+    new_installation_reason,
+    spt_release_members,
+    write_client_exe,
+)
 from game_sequences import capture
 from pe_builder import write_server_exe
 from sptmod.cli import app
@@ -109,8 +116,10 @@ def test_list_shows_every_release_of_the_series_with_its_state(
 
     Each row names the version, the Escape from Tarkov build it needs, its
     publication date, how it stands to the installed version and whether it
-    can still be downloaded.
+    can still be downloaded. A newer major version is marked as one that
+    needs a new installation.
     """
+    _offer(spt_release_source, make_spt_release, NEXT_MAJOR)
     _offer(spt_release_source, make_spt_release, OLDER)
     _offer(spt_release_source, make_spt_release, INSTALLED)
     _offer(spt_release_source, make_spt_release, NEW)
@@ -122,6 +131,7 @@ def test_list_shows_every_release_of_the_series_with_its_state(
     assert exit_code == 0
     assert _rows(output) == [
         ["Version", "EFT build", "Released", "State", "Download"],
+        [NEXT_MAJOR, BUILD, "2025-01-02 03:04", "new installation", "yes"],
         [NEWEST, BUILD, "2025-01-02 03:04", "newer", "no"],
         [NEW, BUILD, "2025-01-02 03:04", "newer", "yes"],
         [INSTALLED, BUILD, "2025-01-02 03:04", "installed", "yes"],
@@ -473,6 +483,35 @@ def test_a_version_change_in_the_wrong_direction_is_refused(
 
     assert exit_code == BAD_PARAMETER
     assert expected in _text(errors)
+    assert _subjects(spt_game_dir) == ["chore: clean SPT 4.1.0"]
+
+
+@pytest.mark.parametrize(
+    ("command", "version"),
+    [("update", NEXT_MAJOR), ("downgrade", PREVIOUS_MAJOR), ("downgrade", NEXT_MAJOR)],
+    ids=["update-to-next-major", "downgrade-to-previous-major", "downgrade-to-next-major"],
+)
+def test_a_change_to_another_major_version_is_refused_without_asking(
+    spt_game_dir: Path,
+    spt_release_source: SptReleaseSource,
+    make_spt_release: MakeSptRelease,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    version: str,
+) -> None:
+    """Neither command changes the major version, not even with incompatible mods allowed.
+
+    The reason comes before any question and before the hint at the other
+    command, because no answer and no other command would make it possible.
+    """
+    _offer(spt_release_source, make_spt_release, version)
+    monkeypatch.chdir(spt_game_dir)
+
+    exit_code, output, errors = _invoke(["spt", command, version, "--allow-incompatible-mods"], "y\n")
+
+    assert exit_code == RELEASE_UNAVAILABLE
+    assert _text(errors) == f"error: {new_installation_reason(version)}"
+    assert output == ""
     assert _subjects(spt_game_dir) == ["chore: clean SPT 4.1.0"]
 
 

@@ -51,6 +51,7 @@ from sptmod.core.sptrelease.apply import (
     compare_versions,
     installed_program_files,
     missing_from_release,
+    new_installation_reason,
     release_files,
     release_is_of_other_generation,
     required_client_build,
@@ -89,7 +90,9 @@ class SptReleaseInfo:
     ``downloadable`` says whether the release still publishes an archive, and
     ``content_length`` is None when nothing tells its size;
     ``installed`` marks the version the game directory holds and ``newer``
-    every version above it.
+    every version above it. ``new_installation_reason`` says why the
+    installation cannot change to a release of another major version, and is
+    empty for every other release.
     """
 
     version: str
@@ -100,6 +103,7 @@ class SptReleaseInfo:
     content_length: int | None
     installed: bool
     newer: bool
+    new_installation_reason: str
 
 
 @dataclass(frozen=True)
@@ -109,11 +113,11 @@ class SptReleaseList:
     ``current_version`` is the installed SPT version and ``client_build`` the
     Escape from Tarkov build of the game, both read from the game directory
     and empty only when they cannot be read there. ``releases`` holds the
-    versions of the installed series, newest first, and ``latest`` is the
-    newest of them. ``source_ok`` is false when the release source could not
-    be read on this call, and ``notice`` then says so in plain words -- naming
-    that the listing shown is the one downloaded earlier, or that there is
-    none to show.
+    versions of the installed series and of newer major versions, newest first,
+    and ``latest`` is the newest one that needs no new installation.
+    ``source_ok`` is false when the release source could not be read on this
+    call, and ``notice`` then says so in plain words -- naming that the listing
+    shown is the one downloaded earlier, or that there is none to show.
     """
 
     current_version: str = ""
@@ -163,10 +167,11 @@ def list_spt_releases(
 ) -> SptReleaseList:
     """List the published SPT releases the game directory at ``path`` can use.
 
-    Only the releases of the installed series are listed, newest first,
-    because changing between series is the installer's job. While the
-    installed version cannot be read, every published release is listed.
-    Nothing is downloaded or written.
+    The releases of the installed series are listed, newest first, because
+    changing between series is the installer's job. Those of a newer major
+    version are listed too, with the reason they need a new installation.
+    While the installed version cannot be read, every published release is
+    listed. Nothing is downloaded or written.
 
     The listing is read from the stored copy and the release source is only
     asked when there is none, or when ``refresh`` says to fetch a fresh one:
@@ -292,8 +297,8 @@ def apply_spt_release(
         NotAGameDirError: ``path`` is no SPT game directory.
         SptReleaseUnavailableError: the release source cannot be read, names
             no such version, publishes no download for it, or the version
-            belongs to another SPT series than the installed one, which its
-            files tell when the installed version cannot be read.
+            belongs to another SPT series or major version than the installed
+            one, which its files tell when the installed version cannot be read.
         SptModsIncompatibleError: installed mods have no version for the
             wanted SPT version and ``allow_incompatible_mods`` is not set.
         ClientBuildMismatchError: the installed game has another Escape from
@@ -337,9 +342,11 @@ def _release_list(
     published = published_releases(client, refresh)
     releases = sorted(
         (
-            _release_info(release, current)
-            for release in published.releases
-            if not current or same_version_line(release.version, current)
+            info
+            for info in (_release_info(release, current) for release in published.releases)
+            if not current
+            or same_version_line(info.version, current)
+            or (info.newer and info.new_installation_reason)
         ),
         key=lambda info: version_key(info.version),
         reverse=True,
@@ -348,7 +355,7 @@ def _release_list(
         current_version=current,
         client_build=read_client_build(layout.root / layout.client_exe),
         releases=releases,
-        latest=releases[0].version if releases else "",
+        latest=next((info.version for info in releases if not info.new_installation_reason), ""),
         source_ok=not published.notice,
         notice=published.notice,
     )
@@ -366,6 +373,7 @@ def _release_info(release: SptRelease, current: str) -> SptReleaseInfo:
         content_length=release.content_length,
         installed=bool(current) and order == 0,
         newer=order > 0,
+        new_installation_reason=new_installation_reason(release.version, current),
     )
 
 
@@ -494,6 +502,9 @@ def _resolve_release(
         raise SptReleaseUnavailableError(
             published.notice or f"There is no published SPT {version}."
         )
+    reason = new_installation_reason(release.version, current)
+    if reason:
+        raise SptReleaseUnavailableError(reason)
     if current and not same_version_line(release.version, current):
         raise SptReleaseUnavailableError(
             f"SPT {release.version} is not part of the same SPT series as your "

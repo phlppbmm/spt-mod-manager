@@ -52,6 +52,7 @@ function release(overrides: Partial<SptReleaseInfo> = {}): SptReleaseInfo {
 		content_length: 1024,
 		installed: false,
 		newer: true,
+		new_installation_reason: '',
 		...overrides
 	};
 }

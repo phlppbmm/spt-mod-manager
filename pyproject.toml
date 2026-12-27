@@ -75,8 +75,8 @@ stubPath = "typings"
 [tool.pylint.main]
 load-plugins = ["pylint_pytest"]
 source-roots = ["src", "tests"]
-# workspace.py imports msvcrt under a sys.platform == "win32" guard (Windows-only).
-ignored-modules = ["msvcrt"]
+# workspace.py and launch/dotnet.py import these under a sys.platform == "win32" guard (Windows-only).
+ignored-modules = ["msvcrt", "winreg"]
 
 [tool.pylint.imports]
 # archive.py imports libarchive inside the 7z fallback: importing it loads the

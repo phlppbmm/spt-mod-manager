@@ -174,7 +174,7 @@ def read_ledger(repo: Repo, layout: GameLayout, commit: str = "HEAD") -> Ledger:
     ledger = Ledger(commit=commit, tree=repo.tree(commit))
     shipped: dict[tuple[str, Path], str] = {}
     prefixes = (
-        layout.mods_dir,
+        *layout.server_mod_dirs,
         PLUGINS_DIR,
         CLIENT_PATCHERS_TARGET,
         BEPINEX_CONFIG_DIR,

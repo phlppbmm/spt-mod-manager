@@ -1,7 +1,7 @@
 """Changing the SPT version of a played, modded game, and going back again."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,8 +14,8 @@ from blackbox.forge import FakeForge
 from blackbox.game import build_game, profile_document
 from blackbox.http_server import Fault
 from blackbox.json_values import Json, as_list, as_object, as_text
-from blackbox.layouts import CONFIG_ROOT, SPT_40
-from blackbox.operations import CliOperations, Operations
+from blackbox.layouts import CONFIG_ROOT, SPT_40, SPT_41, SPT_50
+from blackbox.operations import CliOperations, Operations, RpcOperations
 from blackbox.snapshot import Tree
 from blackbox.spt_releases import (
     NOTHING_TO_UNDO,
@@ -30,6 +30,18 @@ from blackbox.spt_releases import (
 )
 
 _MODS = [("BigMap", "1.4.0", "installed"), ("Looter", "3.0.0", "installed"), ("Realism", "2.1.0", "disabled")]
+
+# Nothing is older than the first release of a series, so SPT 5 is one further here.
+_SPT_50_PATCHED = replace(SPT_50, spt_version=other_version(SPT_50, 1))
+_games_with_an_older_release = pytest.mark.parametrize(
+    "game",
+    [
+        pytest.param(SPT_40, id="spt-4.0"),
+        pytest.param(SPT_41, id="spt-4.1"),
+        pytest.param(_SPT_50_PATCHED, id="spt-5.0"),
+    ],
+    indirect=True,
+)
 
 
 @dataclass(frozen=True)
@@ -109,6 +121,15 @@ def test_updates_are_undone_one_by_one(played: Played, forge: FakeForge) -> None
     played.check(played.installed, after_playing)
 
 
+@pytest.mark.parametrize(
+    "managed",
+    [
+        pytest.param((CliOperations, SPT_40), id="cli-on-spt-4.0"),
+        pytest.param((RpcOperations, SPT_41), id="rpc-on-spt-4.1"),
+        pytest.param((RpcOperations, _SPT_50_PATCHED), id="rpc-on-spt-5.0"),
+    ],
+    indirect=True,
+)
 def test_a_downgrade_is_a_change_like_any_other(played: Played, forge: FakeForge) -> None:
     """Go to an older release by download, undo that, and go there once more.
 
@@ -168,6 +189,7 @@ def test_a_release_naming_the_newer_server_folder_fits_the_older_layout(
     sptmod.check(with_version(before, SPT_40, SPT_40.spt_version, newer), [])
 
 
+@_games_with_an_older_release
 def test_the_release_in_place_is_left_alone(sptmod: Sptmod, forge: FakeForge) -> None:
     """Apply the installed release, and ask the command line for a wrong direction.
 
@@ -206,6 +228,7 @@ def _summary(listing: dict[str, Json]) -> list[tuple[Json, ...]]:
     return [tuple(as_object(entry)[name] for name in fields) for entry in as_list(listing["releases"])]
 
 
+@_games_with_an_older_release
 def test_the_release_list(sptmod: Sptmod, forge: FakeForge) -> None:
     """List the releases through RPC and CLI, refresh, and list with the source down.
 

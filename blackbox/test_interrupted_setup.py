@@ -21,7 +21,7 @@ from blackbox.game import build_game
 from blackbox.interrupted_scenario import write_protected
 from blackbox.interruption_sweep import Sweep
 from blackbox.isolation import IsolatedEnvironment
-from blackbox.layouts import SPT_41
+from blackbox.layouts import SPT_41, SPT_50, Layout
 from blackbox.scenario_processes import ScenarioProcesses
 from blackbox.stub_git import InterruptingGit
 
@@ -37,13 +37,13 @@ def unmanaged_game(tmp_path: Path, connect: Connect) -> Sptmod:
 class SetupTrial:
     """The setup of a fresh modded game, as a sweep interrupts it."""
 
-    def __init__(self, directory: Path, binary: SptmodBinary, forge: FakeForge) -> None:
+    def __init__(self, directory: Path, binary: SptmodBinary, forge: FakeForge, layout: Layout) -> None:
         """Build a game with one mod installed by hand below ``directory``."""
         environment = IsolatedEnvironment(directory, forge)
         self.processes = ScenarioProcesses(environment)
         self.git = InterruptingGit(directory / "git", environment)
         self._directory = directory
-        self._sptmod = Sptmod(binary, environment, build_game(directory / "game", SPT_41))
+        self._sptmod = Sptmod(binary, environment, build_game(directory / "game", layout))
         self._sptmod.game.place(_INSTALLED)
         self._before = self._sptmod.game.tree()
 
@@ -78,14 +78,21 @@ class SetupTrial:
         shutil.rmtree(self._directory, ignore_errors=True)
 
 
-@pytest.fixture
+@pytest.fixture(params=[pytest.param(SPT_41, id="spt-4.1"), pytest.param(SPT_50, id="spt-5.0")])
 def setup_sweep(
-    tmp_path: Path, sptmod_binary: SptmodBinary, forge: FakeForge, known_steps: dict[str, list[str]]
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    sptmod_binary: SptmodBinary,
+    forge: FakeForge,
+    known_steps: dict[str, list[str]],
 ) -> Sweep:
     """Return the sweep over the setup."""
+    layout: Layout = request.param
     numbers = count()
     return Sweep(
-        lambda: SetupTrial(tmp_path / f"trial-{next(numbers)}", sptmod_binary, forge), known_steps, "setup"
+        lambda: SetupTrial(tmp_path / f"trial-{next(numbers)}", sptmod_binary, forge, layout),
+        known_steps,
+        f"setup-{layout.spt_version}",
     )
 
 

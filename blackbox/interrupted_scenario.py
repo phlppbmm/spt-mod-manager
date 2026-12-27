@@ -30,17 +30,20 @@ from blackbox.game import (
 )
 from blackbox.isolation import IsolatedEnvironment
 from blackbox.json_values import Json, as_object
-from blackbox.layouts import CONFIG_ROOT, SPT_41
+from blackbox.layouts import ARCHIVE_PREPATCHER_ROOT, CONFIG_ROOT, SPT_41, Layout
 from blackbox.scenario_processes import ScenarioProcesses
 from blackbox.snapshot import Tree, describe_differences
+from blackbox.spt_releases import other_version
 from blackbox.stub_git import InterruptingGit
 
+# The folders are the same in every layout these scenarios run on.
 PROFILE = f"{SPT_41.profiles}/{DEFAULT_PROFILE_ID}.json"
-NEXT_SPT = replace(SPT_41, spt_version="4.1.3")
 _GUN = "68a1f0c2d4e5b6a7c8d9bbbb"
 
 KEEPER = server_mod("Keeper")
-REALISM = combined_mod("Realism", server_files={"old/rules.json": b"{}"}, client_files={"old.bundle": b"old"})
+REALISM = combined_mod(
+    "Realism", server_files={"old/rules.json": b"{}"}, client_files={"old.bundle": b"old"}
+).with_prepatcher("com.acme.realism")
 REALISM_2 = REALISM.evolve(
     "2.0.0",
     write={
@@ -48,12 +51,13 @@ REALISM_2 = REALISM.evolve(
         REALISM.client("Realism.dll"): library("Realism client 2.0.0"),
         REALISM.server("new/rules.json"): b'{"new": true}',
         REALISM.client("new.bundle"): b"new",
+        f"{ARCHIVE_PREPATCHER_ROOT}/com.acme.realism/enums.json": b"[2]",
     },
     drop=[REALISM.server("old/rules.json"), REALISM.client("old.bundle")],
 )
-PARKED = combined_mod("Parked")
+PARKED = combined_mod("Parked").with_prepatcher("com.acme.parked")
 GUNSMITH = server_mod("Gunsmith", files={"db/items/gun.json": json.dumps({_GUN: {"_id": _GUN}}).encode()})
-WANTED = combined_mod("Wanted")
+WANTED = combined_mod("Wanted").with_prepatcher("com.acme.wanted")
 BYSTANDER = client_mod("Bystander")
 FORK = combined_mod("Fork", client_files={"old.bundle": b"old"})
 FORK_2 = FORK.evolve(
@@ -72,21 +76,27 @@ class Published:
     release: PublishedRelease
 
 
-def publish(forge: FakeForge) -> Published:
+def next_release(layout: Layout) -> Layout:
+    """Return ``layout`` with the release after its own installed."""
+    return replace(layout, spt_version=other_version(layout, 1))
+
+
+def publish(forge: FakeForge, layout: Layout) -> Published:
     """Publish everything, in an order that gives every mod the same ID in each scenario."""
     for mod in (KEEPER, PARKED, GUNSMITH):
         forge.publish_version(forge.publish_mod(mod.name), mod.version, mod.archive())
     realism = forge.publish_mod("Realism")
     forge.publish_version(realism, "1.0.0", REALISM.archive())
     wanted = forge.publish_mod("Wanted")
+    newer = next_release(layout)
     return Published(
         realism_2=forge.publish_version(realism, "2.0.0", REALISM_2.archive()),
         wanted=forge.publish_version(wanted, "1.0.0", WANTED.archive()),
-        release=forge.publish_release("4.1.3", SPT_41.client_build, release_archive(NEXT_SPT)),
+        release=forge.publish_release(newer.spt_version, newer.client_build, release_archive(newer)),
     )
 
 
-def build_played_game(root: Path, binary: SptmodBinary) -> Path:
+def build_played_game(root: Path, binary: SptmodBinary, layout: Layout = SPT_41) -> Path:
     """Install the mods below ``root``, play with them, and return the game folder.
 
     The player has edited a config of a mod, a BepInEx config and the profile,
@@ -99,8 +109,8 @@ def build_played_game(root: Path, binary: SptmodBinary) -> Path:
     build.mkdir(parents=True)
     local_source: dict[str, Json] = {"folder": str(build.parent), "store_path": str(root / "local-sources.json")}
     with FakeForge() as forge:
-        publish(forge)
-        game = build_game(root / "game", SPT_41)
+        publish(forge, layout)
+        game = build_game(root / "game", layout)
         sptmod = Sptmod(binary, IsolatedEnvironment(root, forge), game)
         sptmod.arrange_rpc("init_game_dir")
         sptmod.arrange_rpc("sync_catalog")
@@ -121,11 +131,12 @@ def build_played_game(root: Path, binary: SptmodBinary) -> Path:
 
 @dataclass(frozen=True)
 class State:
-    """Everything an operation may change: files, mod list and SPT version."""
+    """Everything an operation may change: files, mod list and SPT version; ``layout`` is the game's."""
 
     files: Tree
     mods: frozenset[ModLine]
     spt_version: str
+    layout: Layout = SPT_41
 
     def with_mod(self, name: str, version: str, state: str) -> "State":
         """Return this state with the line of one mod added or replaced."""
@@ -163,8 +174,8 @@ class Operation:
     edits: Mapping[str, bytes] = field(default_factory=dict[str, bytes])
 
 
-def _files(mod: ModBuild) -> dict[str, bytes]:
-    return mod.installed(SPT_41)
+def _files(mod: ModBuild, state: State) -> dict[str, bytes]:
+    return mod.installed(state.layout)
 
 
 def _cleaned(old: State) -> State:
@@ -174,39 +185,39 @@ def _cleaned(old: State) -> State:
 
 
 def _changed_spt(old: State) -> State:
-    programs = spt_program_files(NEXT_SPT)
-    files = old.files.with_files(programs, executable=[f"{SPT_41.runtime}/SPT.Server.Linux"])
-    return replace(old, files=files, spt_version="4.1.3")
+    newer = next_release(old.layout)
+    files = old.files.with_files(spt_program_files(newer), executable=[f"{newer.runtime}/SPT.Server.Linux"])
+    return replace(old, files=files, spt_version=newer.spt_version)
 
 
 INSTALL = Operation(
     "install_mod",
-    lambda old: old.with_files(old.files.with_files(_files(WANTED))).with_mod("Wanted", "1.0.0", "installed"),
+    lambda old: old.with_files(old.files.with_files(_files(WANTED, old))).with_mod("Wanted", "1.0.0", "installed"),
     {"mod_id_or_name": "Wanted"},
 )
 UPDATE = Operation(
     "update_mod",
-    lambda old: old.with_files(old.files.without(_files(REALISM)).with_files(_files(REALISM_2))).with_mod(
+    lambda old: old.with_files(old.files.without(_files(REALISM, old)).with_files(_files(REALISM_2, old))).with_mod(
         "Realism", "2.0.0", "updated"
     ),
     {"name": "Realism"},
 )
 REMOVE = Operation(
     "remove_mod",
-    lambda old: old.with_files(old.files.without(_files(REALISM))).with_mod("Realism", "1.0.0", "removed"),
+    lambda old: old.with_files(old.files.without(_files(REALISM, old))).with_mod("Realism", "1.0.0", "removed"),
     {"name": "Realism"},
 )
 DISABLE = Operation(
     "disable_mod",
-    lambda old: old.with_files(old.files.without(_files(REALISM))).with_mod("Realism", "1.0.0", "disabled"),
+    lambda old: old.with_files(old.files.without(_files(REALISM, old))).with_mod("Realism", "1.0.0", "disabled"),
     {"name": "Realism"},
 )
 ENABLE = Operation(
     "enable_mod",
-    lambda old: old.with_files(old.files.with_files(_files(PARKED))).with_mod("Parked", "1.0.0", "enabled"),
+    lambda old: old.with_files(old.files.with_files(_files(PARKED, old))).with_mod("Parked", "1.0.0", "enabled"),
     {"name": "Parked"},
 )
-CHANGE_SPT = Operation("apply_spt_release", _changed_spt, {"version": "4.1.3"})
+CHANGE_SPT = Operation("apply_spt_release", _changed_spt, {"version": next_release(SPT_41).spt_version})
 CHANGE_SPT_AFTER_PLAYING = replace(
     CHANGE_SPT, edits={f"{CONFIG_ROOT}/com.keeper.cfg": b"[General]\r\nRange = 7\r\n"}
 )
@@ -214,7 +225,7 @@ CLEAN_PROFILE = Operation("clean_profile", _cleaned, {"mod_name": "Gunsmith"})
 REMOVE_AND_CLEAN = Operation(
     "remove_mod",
     lambda old: _cleaned(old)
-    .with_files(_cleaned(old).files.without(_files(GUNSMITH)))
+    .with_files(_cleaned(old).files.without(_files(GUNSMITH, old)))
     .with_mod("Gunsmith", "1.0.0", "removed"),
     {"name": "Gunsmith", "clean_profiles": True},
 )
@@ -249,15 +260,22 @@ class PlayedGame:
         old: The state before the operation.
     """
 
-    def __init__(self, directory: Path, binary: SptmodBinary, forge: FakeForge, published: Published) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        binary: SptmodBinary,
+        forge: FakeForge,
+        published: Published,
+        layout: Layout,
+    ) -> None:
         """Bind the game and the home already lying below ``directory``."""
         environment = IsolatedEnvironment(directory, forge)
         self.processes = ScenarioProcesses(environment)
         self.git = InterruptingGit(directory / "git", environment)
-        self.sptmod = Sptmod(binary, environment, GameFolder(directory / "game", SPT_41))
+        self.sptmod = Sptmod(binary, environment, GameFolder(directory / "game", layout))
         self.forge = forge
         self.published = published
-        self.old = State(Tree({}), frozenset(), "")
+        self.old = State(Tree({}), frozenset(), "", layout)
         self._directory = directory
 
     @property
@@ -268,7 +286,9 @@ class PlayedGame:
     def state(self) -> State:
         """Read the current state."""
         status = as_object(self.sptmod.rpc("status").data)
-        return State(self.game.tree(), frozenset(self.sptmod.mods()), str(status["spt_version"]))
+        return State(
+            self.game.tree(), frozenset(self.sptmod.mods()), str(status["spt_version"]), self.game.layout
+        )
 
     def download_path(self, operation: Operation) -> str:
         """Return the server path of the file ``operation`` downloads."""
@@ -325,7 +345,8 @@ class PlayedGame:
         shutil.rmtree(self._directory, ignore_errors=True)
 
     def _with_bystander(self, state: State) -> State:
-        return state.with_files(state.files.with_files(_files(BYSTANDER))).with_mod("Bystander", "1.0.0", "installed")
+        files = state.files.with_files(_files(BYSTANDER, state))
+        return state.with_files(files).with_mod("Bystander", "1.0.0", "installed")
 
 
 class PlayedGames:
@@ -336,15 +357,24 @@ class PlayedGames:
         directory: An empty folder for the copies.
         binary: The program under test.
         forge: The fake Forge all copies use.
+        layout: The layout the template was built with.
     """
 
-    def __init__(self, template: Path, directory: Path, binary: SptmodBinary, forge: FakeForge) -> None:
+    def __init__(
+        self,
+        template: Path,
+        directory: Path,
+        binary: SptmodBinary,
+        forge: FakeForge,
+        layout: Layout = SPT_41,
+    ) -> None:
         """Publish the mods, and read the state all copies start from."""
         self._template = template
         self._directory = directory
         self._binary = binary
         self._forge = forge
-        self._published = publish(forge)
+        self._layout = layout
+        self._published = publish(forge, layout)
         self._numbers = count()
         self._copies: list[PlayedGame] = []
         self._original = self._bind(directory / "original")
@@ -357,7 +387,7 @@ class PlayedGames:
         root = self._template.parent
         return Operation(
             "install_local_source",
-            lambda old: old.with_files(old.files.without(_files(FORK)).with_files(_files(FORK_2))).with_mod(
+            lambda old: old.with_files(old.files.without(_files(FORK, old)).with_files(_files(FORK_2, old))).with_mod(
                 "Fork", "2.0.0", "installed"
             ),
             {"mod": "Fork", "folder": str(root / "project"), "store_path": str(root / "local-sources.json")},
@@ -385,7 +415,7 @@ class PlayedGames:
 
     def _bind(self, directory: Path) -> PlayedGame:
         shutil.copytree(self._template, directory / "game", symlinks=True)
-        game = PlayedGame(directory, self._binary, self._forge, self._published)
+        game = PlayedGame(directory, self._binary, self._forge, self._published, self._layout)
         self._copies.append(game)
         return game
 

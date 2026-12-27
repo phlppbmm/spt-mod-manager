@@ -280,6 +280,14 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   `GameLayout.is_il2cpp` says so when any of `GameAssembly.dll`,
   `BepInEx/core/BepInEx.Unity.IL2CPP.dll` or `BepInEx/plugins/sptushonka`
   exists (`whitelist.is_il2cpp_dir`). No version number is asked.
+- `SPT_Runtime/user/patchers/<ModGuid>/` holds server prepatchers of mods: one
+  JSON file with enum values each. The server applies every folder there at its
+  start, whether the mod is in `user/mods` or not, and refuses to start on one
+  without exactly one JSON file. In a folder of SPT 5 it is a mod location like
+  `user/mods` (`GameLayout.server_mod_dirs`), so a prepatcher goes and comes with
+  its mod. SPT 4.1 loads them too, but there sptmod leaves the folder alone:
+  files that are there already would count as copied in by hand and block the
+  next operation.
 - 4.x `core.json` has NO `sptVersion` field. Version chain:
   core.json → PE version resource of `SPT.Server.exe` (stdlib reader, 8 MB
   read cap) → stored answer in the game repo's git config key
@@ -317,8 +325,9 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   re-ignore keep caches, logs, certificates, profile backups and `.sptmod-*`
   out. Re-including a directory entry alone tracks nothing, so subdirectories
   no line re-includes stay invisible.
-- A folder of SPT 5 gets five more lines (`WHITELIST_IL2CPP`): `/version.dll`,
-  everything in `/dotnet/`, and the zip directly in `BepInEx/unity-libs/`.
+- A folder of SPT 5 gets seven more lines (`WHITELIST_IL2CPP`): `/version.dll`,
+  everything in `/dotnet/`, the zip directly in `BepInEx/unity-libs/`, and
+  `<runtime>/user/patchers/**` of the mods.
   BepInEx unpacks that zip next to it at the first start; those DLLs, `interop/`,
   `cache/` and the logs stay ignored. The text for SPT 4 is unchanged to the
   byte, so a managed folder gets no new commit, and a player's own `version.dll`
@@ -348,7 +357,8 @@ _data/mods/             untracked corpus of 21 real mod archives for local runs
   is there and was never recorded, and it is no version change, so the SPT undo
   never selects it. The same goes for a folder of SPT 5 whose BepInEx core was
   recorded without `version.dll` (`lacks_il2cpp_files`): an older sptmod set it
-  up. Untracked files below mod prefixes keep their adopt
+  up. A rewritten `.gitignore` with nothing else to record goes there as well.
+  Untracked files below mod prefixes keep their adopt
   behaviour.
 - Before any git call, `repo.ensure_git_available()` checks that git exists and
   runs (`shutil.which` plus one `git --version` probe, remembered per process;
@@ -392,8 +402,8 @@ change and profile cleanup that writes game files goes through it.
 
 ### Who owns a file
 
-`read_ledger` replays the history up to a commit, oldest first, over the mods
-directory, `BepInEx/plugins`, `BepInEx/patchers` and `BepInEx/config`. Per path
+`read_ledger` replays the history up to a commit, oldest first, over the server
+mod directories, `BepInEx/plugins`, `BepInEx/patchers` and `BepInEx/config`. Per path
 it keeps a stack of layers: the owner, the content last recorded while the layer
 was on top, and the content the mod itself delivered. The top layer is the
 owner. An empty owner stands for content no mod accounts for. Nothing is stored;
@@ -594,7 +604,7 @@ What cannot be recorded:
 - A file outside the mods whose name git cannot record is named in `warnings`.
 - A managed folder that is a link, or that holds a `.git` of its own directly
   (the runtime folder, its `user` or `user/mods`, `BepInEx` and its subfolders,
-  `dotnet` of SPT 5),
+  `dotnet` and `user/patchers` of SPT 5),
   refuses the setup and is named.
 
 `InitResult` carries `pre_existing_mods` (the mods that can be managed), `adopted`
@@ -604,7 +614,9 @@ managed, whatever `adopt` says; one odd mod never ends the setup.
 ### Adoption
 
 `adopt_mod` takes a mod folder or a loose file below the server mods,
-`BepInEx/plugins` or `BepInEx/patchers`. SPT's own client files are no mods. Name,
+`BepInEx/plugins` or `BepInEx/patchers`. A prepatcher of SPT 5 that was put there by
+hand is a mod of its own, named by its folder, like the client half of a server mod.
+SPT's own client files are no mods. Name,
 version and GUID come from `package.json`. What is missing there comes from the folder
 or file name and the main DLL: what its plugin attribute declares goes before the version
 resource, which is often a default. The version is `0.0.0` when nothing names one. Passed values win. A name that an installed or disabled mod
@@ -629,7 +641,9 @@ mods that come back or were changed since, the profiles that change or come back
 (`profiles`) and the profiles that were not there at setup and go
 (`profiles_removed`). A folder an older version set up has no recorded state; the
 plan then gives that as the reason. The files new in SPT 5 stay as they are when an
-sptmod that did not know them recorded the state at setup.
+sptmod that did not know them recorded the state at setup. The same holds for server
+prepatchers that came with no archive; the trailer `Server-Patchers` of the recorded
+state says that the setup looked for them.
 
 The return never refuses because of files sptmod does not manage. It does refuse,
 and the plan says so, while a recorded file that has changed cannot be read, because
@@ -873,11 +887,16 @@ download cache.
   server mods often ship WITHOUT package.json — metadata then falls back to
   `--name`/`--version` overrides or the plan entry's version.
 - `BepInEx/patchers/` is a recognized client anchor besides `plugins/`.
+- `user/patchers` with a trusted prefix is a server anchor for a folder of SPT 5
+  only (`find_anchor(has_server_patchers=)`). For SPT 4 it is passed over: the
+  rest of the archive is installed, and one with nothing else is refused.
+- Files outside every anchor, such as a program in the archive root, are not
+  installed and not mentioned.
 - A hybrid archive must anchor both halves or fail — never silently install
   the client half only.
 - Files below `BepInEx/config` are no mod files; `ArchiveLayout.settings` lists them
   for the warning of the install.
-- Canonical internal target is `SPT/user/mods`; services translate it to the
+- Canonical internal targets are `SPT/user/mods` and `SPT/user/patchers`; services translate them to the
   detected runtime dir on copy (`for_game_layout` in services/common.py).
 - Extraction: traversal-validated member names for all formats; encrypted
   archives raise typed `ArchiveError`; rar via rarfile with the bsdtar
@@ -2566,6 +2585,8 @@ cd src-tauri && cargo llvm-cov       # Rust coverage - reported only, no enforce
   status, the whole file tree and the mod list after each step. It must not
   import `sptmod` or anything from `tests/`: the Rust port has to run it
   unchanged. CI runs it against the source CLI and against the frozen sidecar.
+  Its games have the layouts of SPT 4.0, 4.1 and 5.0; the last one as it is after the
+  first start (`blackbox/test_spt5.py` holds what only SPT 5 has).
   A scenario for an open bug is a strict xfail naming its bead
   (`blackbox/known_bugs.py`); whoever fixes the bug removes the marker.
   Two scenarios run stubs under SPT's real process names for a few seconds, so a

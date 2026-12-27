@@ -501,7 +501,7 @@ def _kept_folders(layout: GameLayout) -> frozenset[Path]:
             Path("."),
             layout.runtime_dir,
             layout.mods_dir.parent,
-            layout.mods_dir,
+            *layout.server_mod_dirs,
             layout.profiles_dir,
             BEPINEX_DIR,
             PLUGINS_DIR,

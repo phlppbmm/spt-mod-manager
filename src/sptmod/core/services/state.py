@@ -368,8 +368,10 @@ def _first_recorded(repo: Repo, changed: list[Path]) -> list[Path]:
 
     That is the case exactly when the server executable is there and was never
     recorded, or the same for the files new in SPT 5; the rewritten whitelist
-    itself goes with them.
+    itself goes with them. Rewritten on its own, it is no update of SPT either.
     """
+    if changed == [Path(".gitignore")]:
+        return changed
     head = repo.head()
     recorded = repo.tree(head) if head else {}
     programs = (IL2CPP_PROXY_FILE,) if lacks_il2cpp_files(recorded) else detect_layout(repo.path).server_programs
